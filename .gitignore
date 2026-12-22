@@ -1,0 +1,9 @@
+node_modules/
+dist/
+target/
+.tmp/
+.e2e/
+.agents/
+.soho/
+*.tgz
+.DS_Store
