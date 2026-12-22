@@ -1,0 +1,120 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, expect, test as base } from "e2e";
+import type { TauriFixtures } from "e2e-tauri";
+
+const test = base.extend<TauriFixtures>();
+
+// One app serves the whole run. Resetting after each test, not before, lets the
+// first test see the app as the engine's start left it.
+afterEach(async ({ app }) => {
+  await app.clearState();
+});
+
+// Notes stay on disk between tests, so each test writes one of its own.
+const newNote = () => `Buy milk ${randomUUID()}`;
+
+test("starts with the Demo workspace open and the light theme", async ({ screen }) => {
+  await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
+  await expect(screen.getByRole("textbox", "New note")).toBeEnabled();
+  await expect(screen.getByRole("button", "Add")).toBeEnabled();
+  await expect(
+    screen.getByRole("button", "Dark theme", { pressed: false }),
+  ).toBeVisible();
+});
+
+test("adds a note to the list and to the app's data", async ({
+  screen,
+  tauri,
+}) => {
+  const note = newNote();
+  await screen.getByRole("textbox", "New note").fill(note);
+  await screen.getByRole("button", "Add").tap();
+
+  const notes = screen.getByRole("list", "Notes");
+  await expect(
+    notes.getByRole("listitem").filter({ hasText: note }),
+  ).toHaveCount(1);
+  await expect(screen.getByRole("textbox", "New note")).toHaveValue("");
+  expect(await tauri.invoke("list_notes")).toContain(note);
+});
+
+test("a restart keeps the theme and the notes", async ({ app, screen }) => {
+  const note = newNote();
+  await screen.getByRole("textbox", "New note").fill(note);
+  await screen.getByRole("button", "Add").tap();
+  await expect(screen.getByText(note)).toBeVisible();
+  await screen.getByRole("button", "Dark theme", { pressed: false }).tap();
+  // Only a page that started over loses what was typed and not added.
+  const field = screen.getByRole("textbox", "New note");
+  await field.fill("A draft");
+  await expect(field).toHaveValue("A draft");
+
+  await app.restart();
+
+  await expect(field).toHaveValue("");
+  await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
+  await expect(
+    screen.getByRole("button", "Dark theme", { pressed: true }),
+  ).toBeVisible();
+  await expect(screen.getByText(note)).toBeVisible();
+});
+
+// `clearState` is the engine's `session.reset`: it clears what the page
+// stored, not the app's own files.
+test("a reset clears the theme and keeps the notes", async ({
+  app,
+  screen,
+  tauri,
+}) => {
+  const note = newNote();
+  await screen.getByRole("textbox", "New note").fill(note);
+  await screen.getByRole("button", "Add").tap();
+  await expect(screen.getByText(note)).toBeVisible();
+  await screen.getByRole("button", "Dark theme", { pressed: false }).tap();
+  await expect(
+    screen.getByRole("button", "Dark theme", { pressed: true }),
+  ).toBeVisible();
+
+  await app.clearState();
+
+  await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
+  await expect(
+    screen.getByRole("button", "Dark theme", { pressed: false }),
+  ).toBeVisible();
+  await expect(screen.getByText(note)).toBeVisible();
+  expect(await tauri.invoke("list_notes")).toContain(note);
+});
+
+test("a disabled field takes no action", async ({ screen, tauri }) => {
+  await tauri.invoke("close_workspace");
+  await expect(screen.getByRole("status")).toHaveText("No workspace open");
+
+  const field = screen.getByRole("textbox", "New note");
+  await expect(field).toBeDisabled();
+  let refusal: unknown;
+  try {
+    await field.fill("Too early", { timeout: 1_000 });
+  } catch (error) {
+    refusal = error;
+  }
+  expect(String(refusal)).toContain("disabled");
+  await expect(field).toHaveValue("");
+});
+
+// Fails when nothing of the window is on the screen: the system then stops the
+// page, and whatever waits for an animation waits forever.
+test("the page draws its animations during the run", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const fade = document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 200);
+    fade.finished.then(() => {
+      const done = document.createElement("p");
+      done.textContent = "Animation finished";
+      document.body.append(done);
+    });
+    return "started";
+  })()`);
+  await expect(screen.getByText("Animation finished")).toBeVisible();
+});

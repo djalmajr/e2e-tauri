@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notes</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font: 16px/1.5 system-ui, sans-serif;
+        color: #1c1c1e;
+        background: #ffffff;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        color: #f2f2f7;
+        background: #1c1c1e;
+      }
+      body {
+        max-width: 32rem;
+        margin: 0 auto;
+        padding: 1.5rem;
+      }
+      header,
+      form {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+      h1 {
+        flex: 1;
+        margin: 0;
+        font-size: 1.5rem;
+      }
+      input {
+        flex: 1;
+        min-width: 0;
+      }
+      input,
+      button {
+        font: inherit;
+        padding: 0.25rem 0.75rem;
+      }
+      li {
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Notes</h1>
+      <button id="theme" type="button" aria-pressed="false">Dark theme</button>
+    </header>
+    <p id="status" role="status">No workspace open</p>
+    <form id="form">
+      <label for="text">New note</label>
+      <input id="text" autocomplete="off" required disabled />
+      <button id="add" disabled>Add</button>
+    </form>
+    <p id="error" role="alert" hidden></p>
+    <ul id="notes" aria-label="Notes"></ul>
+
+    <script type="module">
+      const { invoke } = window.__TAURI__.core;
+      const { listen } = window.__TAURI__.event;
+      const byId = (id) => document.getElementById(id);
+
+      function showTheme() {
+        const dark = localStorage.getItem("theme") === "dark";
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        byId("theme").setAttribute("aria-pressed", String(dark));
+      }
+
+      function showNotes(notes) {
+        byId("notes").replaceChildren(
+          ...notes.map((note) => {
+            const item = document.createElement("li");
+            item.textContent = note;
+            return item;
+          }),
+        );
+      }
+
+      function showError(message) {
+        byId("error").textContent = message;
+        byId("error").hidden = message === "";
+      }
+
+      byId("theme").addEventListener("click", () => {
+        const dark = localStorage.getItem("theme") === "dark";
+        localStorage.setItem("theme", dark ? "light" : "dark");
+        showTheme();
+      });
+
+      byId("form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        try {
+          showNotes(await invoke("add_note", { text: byId("text").value }));
+          byId("text").value = "";
+          showError("");
+        } catch (error) {
+          showError(String(error));
+        }
+      });
+
+      showTheme();
+      await listen("workspace-changed", ({ payload: { name, notes } }) => {
+        byId("text").disabled = byId("add").disabled = name === null;
+        showNotes(notes);
+        byId("status").textContent =
+          name === null ? "No workspace open" : `Workspace: ${name}`;
+      });
+      // From here on the page shows any workspace that is opened.
+      document.documentElement.dataset.listening = "true";
+    </script>
+  </body>
+</html>
