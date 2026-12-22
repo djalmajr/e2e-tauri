@@ -2,30 +2,30 @@
  * Spawn-mode lifecycle for the isolated e2e instance.
  *
  * The configured launch command owns port refusal, isolation env and the
- * PID-reuse-safe tree teardown. Spawn mode waits for its readiness marker
+ * teardown of its own process tree. Spawn mode waits for its readiness marker
  * on stdout/stderr; the engine's identity guard and `ready` expression in
  * `init` are the second stage.
  *
- * `finish` sends SIGTERM to the script's PID only — the script's EXIT trap
- * tears down its own tree — after verifying the PID still belongs to the
- * child spawned here (start time from `/proc/<pid>/stat` or `ps`). If needed,
- * it escalates to SIGKILL under the same guard and waits a bounded time before
- * verifying the configured ports are free. It is idempotent and never
- * signals anything else.
+ * Only the spawned child is ever signalled, and only before its `exit` event:
+ * until then Node has not reaped it, so its PID cannot belong to anyone else.
+ * `exit` alone marks the end of the child. `close` also waits for every
+ * descendant that inherited the output, so it only gets a short grace period
+ * to complete the log.
  *
- * If the runner is interrupted after `prepare`, hooks registered in
- * `start` forward SIGTERM to the child (on SIGINT/SIGTERM/exit); `finish`
- * removes them.
+ * `finish` sends SIGTERM (the command's own trap tears down its tree),
+ * escalates to SIGKILL, then verifies the configured ports are free. It
+ * rejects when the child survives, or when a port of an instance that became
+ * ready is still in use: the app may have outlived its command. A repeated
+ * call returns the first outcome.
+ *
+ * If the runner is interrupted after the spawn, process hooks signal the
+ * child (on SIGINT/SIGTERM/exit). They stay until the child's exit is proved.
  */
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import {
-  createWriteStream,
-  mkdirSync,
-  readFileSync,
-  type WriteStream,
-} from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { dirname } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 /** Text a launch command prints when the app is up, unless configured. */
 export const DEFAULT_READY_MARKER = "E2E_TAURI_READY";
@@ -62,54 +62,11 @@ export interface SpawnLifecycleOptions {
   /** Bound for the post-exit port-free poll. */
   readonly portFreeTimeoutMs?: number;
   readonly processRef?: ProcessHookTarget;
-  /** Start-time source; defaults to `/proc/<pid>/stat` field 22. */
-  readonly readStartTime?: (pid: number) => string | null;
+  /** Told about leftovers that do not fail `finish`; also written to the log. */
+  readonly onWarning?: (message: string) => void;
 }
 
 export class SpawnError extends Error {}
-
-/** Field 22 (starttime) of `/proc/<pid>/stat` text, or null when absent. */
-export function parseProcStartTime(statText: string): string | null {
-  // After stripping "pid (comm) ", $1 is state (field 3) and $20 in awk
-  // terms is starttime (field 22) — index 19 here. Anchoring on the
-  // LAST ')' keeps a comm with spaces/parens from shifting the fields.
-  const close = statText.lastIndexOf(") ");
-  if (close < 0) return null;
-  const rest = statText.slice(close + 2).trim().split(/\s+/);
-  return rest[19] ?? null;
-}
-
-export function readProcStartTime(
-  pid: number,
-  readFile?: (path: string) => string,
-): string | null {
-  try {
-    const read = readFile ?? defaultReadFile;
-    return parseProcStartTime(read(`/proc/${pid}/stat`));
-  } catch {
-    return null;
-  }
-}
-
-function defaultReadFile(path: string): string {
-  // Synchronous read: the PID/start-time guard must be decided inline
-  // (also from the process `exit` hook, where async work cannot run).
-  return readFileSync(path, "utf8");
-}
-
-/** Portable PID start-time guard: /proc when available, ps elsewhere. */
-export function readProcessStartTime(pid: number): string | null {
-  const proc = readProcStartTime(pid);
-  if (proc !== null) return proc;
-  try {
-    const value = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], {
-      encoding: "utf8",
-    }).trim();
-    return value === "" ? null : value;
-  } catch {
-    return null;
-  }
-}
 
 /** True when a TCP connect to host:port is refused (nothing listening). */
 export function isPortFree(
@@ -135,37 +92,62 @@ export function isPortFree(
 const sleep = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
-interface CloseInfo {
+/** Characters of output kept for error messages and for the marker search. */
+const TAIL_LIMIT = 8_000;
+/** How long the output may stay open after the child's own exit. */
+const OUTPUT_GRACE_MS = 500;
+/** Part of a `finish` budget left for the output grace period and overhead. */
+const FINISH_MARGIN_MS = 1_000;
+const MIN_STEP_MS = 100;
+
+/** Whether `promise` settles within `ms`; leaves no timer behind. */
+async function settlesWithin(
+  promise: Promise<unknown>,
+  ms: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface ExitInfo {
   readonly code: number | null;
   readonly signal: string | null;
 }
 
+interface FinishBounds {
+  readonly termMs: number;
+  readonly killMs: number;
+  readonly portsMs: number;
+}
+
 export class SpawnLifecycle {
-  readonly #options: Required<Omit<SpawnLifecycleOptions,
-    "args" | "cwd" | "env" | "ports" | "processRef" | "readStartTime">> & {
-    readonly args: readonly string[];
+  readonly #options: Required<Omit<SpawnLifecycleOptions, "cwd">> & {
     readonly cwd?: string;
-    readonly env: Readonly<Record<string, string>>;
-    readonly ports: readonly LifecyclePort[];
-    readonly processRef: ProcessHookTarget;
-    readonly readStartTime: (pid: number) => string | null;
   };
 
+  /** Null until a process really exists. */
   #child: ChildProcess | null = null;
-  #pid: number | null = null;
-  #startTime: string | null = null;
   #logStream: WriteStream | null = null;
   #logClosed: Promise<void> | null = null;
   #tail = "";
-  #started = false;
   /** The readiness marker was seen: the instance (and its ports) were ours. */
   #ready = false;
-  #finished = false;
-  #closeInfo: CloseInfo | null = null;
-  #closePromise: Promise<CloseInfo> | null = null;
-  #resolveClose: ((info: CloseInfo) => void) | null = null;
-  #interruptHandler: (() => void) | null = null;
-  #interruptTerminationFailed = false;
+  #exitInfo: ExitInfo | null = null;
+  #outputClosed = false;
+  readonly #exit = Promise.withResolvers<void>();
+  readonly #close = Promise.withResolvers<void>();
+  #hooks: ReadonlyMap<string, () => void> | null = null;
+  #startResult: Promise<{ pid: number; logPath: string }> | null = null;
+  #finishResult: Promise<void> | null = null;
 
   constructor(options: SpawnLifecycleOptions) {
     this.#options = {
@@ -180,13 +162,13 @@ export class SpawnLifecycle {
       ports: options.ports ?? [],
       portFreeTimeoutMs: options.portFreeTimeoutMs ?? 5_000,
       processRef: options.processRef ?? process,
-      readStartTime: options.readStartTime ?? readProcessStartTime,
+      onWarning: options.onWarning ?? (() => {}),
     };
   }
 
   /** PID of the spawned child (kept after exit/finish for reporting). */
   get pid(): number | null {
-    return this.#pid;
+    return this.#child?.pid ?? null;
   }
 
   get logPath(): string {
@@ -194,280 +176,282 @@ export class SpawnLifecycle {
   }
 
   get exited(): boolean {
-    return this.#closeInfo !== null;
+    return this.#exitInfo !== null;
   }
 
   /**
-   * Spawn the child and wait for the readiness marker. On early exit,
-   * failure carries the exit code/signal, the log path and the output
-   * tail. On timeout the child is terminated first.
+   * Spawn the child and wait for the readiness marker. A failure carries
+   * its reason, the log path and the output tail. On timeout or abort the
+   * child is terminated first. A repeated call returns the first outcome.
    */
-  async start(): Promise<{ pid: number; logPath: string }> {
-    if (this.#started && this.#pid !== null) {
-      return { pid: this.#pid, logPath: this.#options.logFile };
-    }
+  start(signal?: AbortSignal): Promise<{ pid: number; logPath: string }> {
+    this.#startResult ??= this.#start(signal);
+    return this.#startResult;
+  }
+
+  async #start(
+    signal?: AbortSignal,
+  ): Promise<{ pid: number; logPath: string }> {
     const opts = this.#options;
+    if (signal?.aborted) {
+      throw new SpawnError("tauri spawn: cancelled before the command started");
+    }
     mkdirSync(dirname(opts.logFile), { recursive: true });
     const logStream = createWriteStream(opts.logFile, { flags: "w" });
     this.#logStream = logStream;
     this.#logClosed = new Promise<void>((resolve) => {
       logStream.once("close", resolve);
     });
-    logStream.on("error", (err) => {
-      this.#tail = `${this.#tail}\n${err.message}`.slice(-8_000);
-    });
+    logStream.on("error", (err) => this.#appendTail(`\n${err.message}`));
 
-    let markerResolve: (() => void) | null = null;
-    const markerSeen = new Promise<void>((resolve) => {
-      markerResolve = resolve;
+    const failed = Promise.withResolvers<Error>();
+    const marker = Promise.withResolvers<void>();
+    let child: ChildProcess;
+    try {
+      child = spawn(opts.command, [...opts.args], {
+        cwd: opts.cwd,
+        env: { ...process.env, ...opts.env },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      // Some system errors are thrown instead of emitted.
+      throw await this.#spawnFailure(err as Error);
+    }
+    // Stays attached: a failed `kill` is also reported as an `error` event.
+    child.on("error", (err) => {
+      if (child.pid === undefined) failed.resolve(err);
     });
-    const onData = (chunk: Buffer) => {
-      const text = chunk.toString();
-      this.#logStream?.write(text);
-      this.#tail = (this.#tail + text).slice(-8_000);
-      // Search the tail, not the chunk: a pipe can split the marker.
-      if (markerResolve !== null && this.#tail.includes(opts.readyMarker)) {
-        const resolve = markerResolve;
-        markerResolve = null;
-        resolve();
-      }
-    };
-
-    const child = spawn(opts.command, [...opts.args], {
-      cwd: opts.cwd,
-      env: { ...process.env, ...opts.env },
-      stdio: ["ignore", "pipe", "pipe"],
+    child.once("exit", (code, exitSignal) => {
+      this.#exitInfo = { code, signal: exitSignal };
+      this.#exit.resolve();
     });
+    child.once("close", () => {
+      this.#outputClosed = true;
+      this.#close.resolve();
+    });
+    this.#watchOutput(child.stdout, marker.resolve);
+    this.#watchOutput(child.stderr, marker.resolve);
+    if (child.pid === undefined) {
+      throw await this.#spawnFailure(await failed.promise);
+    }
     this.#child = child;
-    this.#pid = child.pid ?? null;
-    this.#closePromise = new Promise<CloseInfo>((resolve) => {
-      this.#resolveClose = resolve;
-    });
-    child.once("close", (code, signal) => {
-      this.#closeInfo = { code, signal };
-      this.#resolveClose?.(this.#closeInfo);
-    });
-    child.stdout?.on("data", onData);
-    child.stderr?.on("data", onData);
-
-    if (this.#pid === null) {
-      const info = await this.#closePromise;
-      await this.#cleanupAfterFailedStart();
-      throw new SpawnError(
-        `tauri spawn: child failed to start (exit code ${info.code}, signal ${info.signal}); log: ${opts.logFile}\n--- output tail ---\n${this.#tail || "(no output)"}`,
-      );
-    }
-
-    // Capture the start time right after spawn (retry briefly: /proc
-    // entry appears with the process; a fast-exiting child may leave
-    // it null, which the guard then treats as "cannot prove reuse").
-    for (let attempt = 0; attempt < 50 && this.#startTime === null; attempt++) {
-      this.#startTime = opts.readStartTime(this.#pid);
-      if (this.#startTime !== null || this.#closeInfo !== null) break;
-      await sleep(10);
-    }
-
-    this.#started = true;
     this.#registerInterruptHooks();
 
-    let startTimer: ReturnType<typeof setTimeout> | null = null;
-    const timeout = new Promise<never>((_, reject) => {
-      startTimer = setTimeout(() => {
-        reject(
-          new SpawnError(
-            `tauri spawn: readiness marker ${JSON.stringify(opts.readyMarker)} not seen within ${opts.startTimeoutMs}ms; log: ${opts.logFile}\n--- output tail ---\n${this.#tail || "(no output)"}`,
-          ),
-        );
-      }, opts.startTimeoutMs);
-    });
+    const cancelled = Promise.withResolvers<void>();
+    const onAbort = () => cancelled.resolve();
+    signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const winner = await Promise.race([
-        markerSeen.then(() => "ready" as const),
-        this.#closePromise.then(() => "closed" as const),
-        timeout,
-      ]);
-      if (winner === "ready") {
-        this.#ready = true;
-        return { pid: this.#pid, logPath: opts.logFile };
-      }
-      // Child closed before readiness: `close` fires after stdio
-      // flushes, so the tail/log are complete.
-      const info = this.#closeInfo;
-      await this.#cleanupAfterFailedStart();
-      throw new SpawnError(
-        `tauri spawn: child exited before readiness (exit code ${info?.code ?? "?"}, signal ${info?.signal ?? "none"}); log: ${opts.logFile}\n--- output tail ---\n${this.#tail || "(no output)"}`,
+      const settled = await settlesWithin(
+        Promise.race([marker.promise, this.#exit.promise, cancelled.promise]),
+        opts.startTimeoutMs,
       );
-    } catch (err) {
-      if (err instanceof SpawnError && err.message.startsWith("tauri spawn: readiness marker")) {
-        // Timeout: tear the child down (bounded) before failing, so a
-        // timed-out start leaves nothing running. Do not hide a failed
-        // termination behind the original readiness error.
-        const outcome = await this.#terminateChild();
-        await this.#cleanupAfterFailedStart();
-        if (outcome !== "exited") {
-          const detail =
-            outcome === "guard-failed"
-              ? `termination outcome: guard-failed (PID start-time guard changed); child may still be running`
-              : `termination outcome: timeout (child still alive after SIGKILL)`;
-          throw new SpawnError(`${err.message}\n${detail}; log: ${opts.logFile}`);
-        }
+      // The marker can still sit in the pipe when `exit` arrives.
+      if (settled && !this.#ready && !signal?.aborted) {
+        await settlesWithin(
+          Promise.race([marker.promise, this.#close.promise, cancelled.promise]),
+          OUTPUT_GRACE_MS,
+        );
       }
-      throw err;
     } finally {
-      if (startTimer !== null) clearTimeout(startTimer);
+      signal?.removeEventListener("abort", onAbort);
     }
+    if (signal?.aborted) {
+      throw await this.#abandonStart("cancelled before readiness");
+    }
+    if (this.#ready) return { pid: child.pid, logPath: opts.logFile };
+    const info = this.#exitInfo;
+    throw await this.#abandonStart(
+      info !== null
+        ? `child exited before readiness (exit code ${info.code ?? "?"}, signal ${info.signal ?? "none"})`
+        : `readiness marker ${JSON.stringify(opts.readyMarker)} not seen within ${opts.startTimeoutMs}ms`,
+    );
   }
 
   /**
-   * SIGTERM the child (guarded), wait bounded for exit, verify ports
-   * free. Idempotent: repeated calls after a successful finish (or
-   * before any start) resolve immediately.
+   * Terminate the child and verify its ports are free, within `timeoutMs`
+   * when given. Resolves at once when nothing was started.
    */
-  async finish(): Promise<void> {
-    if (this.#finished) return;
-    this.#finished = true;
-    this.#removeInterruptHooks();
-    if (this.#child === null || this.#pid === null) {
-      await this.#endLog();
-      return;
-    }
-    if (this.#closeInfo === null) {
-      const outcome = await this.#terminateChild();
-      if (outcome === "guard-failed") {
-        // The PID no longer proves to be the child we spawned (reused):
-        // signalling it would hit a stranger. Detach without waiting unless
-        // an interrupt already proved that the guard failed.
-        await this.#endLog();
-        if (this.#interruptTerminationFailed) {
-          throw new SpawnError(
-            `tauri spawn finish: pid ${this.#pid} termination guard failed after interrupt; log: ${this.#options.logFile}`,
+  finish(options: { readonly timeoutMs?: number } = {}): Promise<void> {
+    if (this.#child === null) return Promise.resolve();
+    this.#finishResult ??= this.#finish(this.#finishBounds(options.timeoutMs));
+    return this.#finishResult;
+  }
+
+  #finishBounds(timeoutMs?: number): FinishBounds {
+    const { finishTimeoutMs, portFreeTimeoutMs } = this.#options;
+    const share = (part: number, limit: number) =>
+      timeoutMs === undefined
+        ? limit
+        : Math.min(
+            limit,
+            Math.max(
+              MIN_STEP_MS,
+              Math.round((timeoutMs - FINISH_MARGIN_MS) * part),
+            ),
           );
-        }
-        return;
-      }
-      if (outcome === "timeout") {
-        await this.#endLog();
-        throw new SpawnError(
-          `tauri spawn finish: pid ${this.#pid} did not exit within ${this.#options.finishTimeoutMs}ms after SIGTERM; SIGKILL escalation left it alive; log: ${this.#options.logFile}`,
-        );
-      }
+    return {
+      termMs: share(0.6, finishTimeoutMs),
+      killMs: share(0.2, finishTimeoutMs),
+      portsMs: share(0.2, portFreeTimeoutMs),
+    };
+  }
+
+  async #finish(bounds: FinishBounds): Promise<void> {
+    const { logFile, onWarning } = this.#options;
+    if (!(await this.#terminateChild(bounds.termMs, bounds.killMs))) {
+      await this.#endLog();
+      throw new SpawnError(
+        `tauri spawn finish: pid ${this.pid} did not exit within ${bounds.termMs}ms after SIGTERM; SIGKILL escalation left it alive; log: ${logFile}`,
+      );
     }
-    await this.#endLog();
+    this.#removeInterruptHooks();
+    const outputHeld = await this.#releaseOutput();
     // A child that exited before readiness never owned the ports (the
     // script refuses to start when they are taken), so a bound port then
     // belongs to someone else and is not ours to report.
-    if (this.#ready) await this.#verifyPortsFree();
-  }
-
-  /** Bounded SIGTERM/SIGKILL+wait used by finish and start timeout. */
-  async #terminateChild(): Promise<"exited" | "timeout" | "guard-failed"> {
-    if (this.#child === null || this.#pid === null) return "exited";
-    if (this.#closeInfo !== null) return "exited";
-    if (!this.#signalChildIfOurs("SIGTERM")) return "guard-failed";
-    const timeoutMs = this.#options.finishTimeoutMs;
-    if ((await this.#waitForClose(timeoutMs)) === "exited") return "exited";
-    if (this.#closeInfo !== null) return "exited";
-    // A process that ignores SIGTERM must not survive a failed start or
-    // finish. Use the same identity guard for the escalation.
-    if (!this.#signalChildIfOurs("SIGKILL")) return "guard-failed";
-    return this.#waitForClose(timeoutMs);
-  }
-
-  async #waitForClose(timeoutMs: number): Promise<"exited" | "timeout"> {
-    if (this.#closeInfo !== null) return "exited";
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const timeout = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), timeoutMs);
-    });
-    try {
-      return await Promise.race([
-        (this.#closePromise ?? Promise.resolve({ code: null, signal: null })).then(
-          () => "exited" as const,
-        ),
-        timeout,
-      ]);
-    } finally {
-      if (timer !== null) clearTimeout(timer);
+    const bound = this.#ready ? await this.#portsStillBound(bounds.portsMs) : [];
+    if (bound.length > 0) {
+      await this.#endLog();
+      throw new SpawnError(
+        `tauri spawn finish: ports still bound after the command (pid ${this.pid}) exited: ${bound
+          .map((p) => `${p.host}:${p.port}`)
+          .join(", ")}; the app it opened may still be running; log: ${logFile}`,
+      );
     }
+    if (outputHeld) {
+      // Not a failure: compilers leave cache servers behind.
+      const warning = `tauri spawn finish: a process started by the command (pid ${this.pid}) still holds its output and may still be running; log: ${logFile}`;
+      this.#logStream?.write(`\n${warning}\n`);
+      await this.#endLog();
+      onWarning(warning);
+      return;
+    }
+    await this.#endLog();
+  }
+
+  #watchOutput(
+    stream: ChildProcess["stdout"],
+    onMarker: () => void,
+  ): void {
+    // One decoder and one search buffer per stream, so that neither a split
+    // character nor the other stream's output can break the marker.
+    const decoder = new StringDecoder("utf8");
+    let recent = "";
+    stream?.on("data", (chunk: Buffer) => {
+      this.#logStream?.write(chunk);
+      const text = decoder.write(chunk);
+      this.#appendTail(text);
+      if (this.#ready) return;
+      const searched = recent + text;
+      if (searched.includes(this.#options.readyMarker)) {
+        this.#ready = true;
+        onMarker();
+      }
+      recent = searched.slice(-TAIL_LIMIT);
+    });
+  }
+
+  #appendTail(text: string): void {
+    this.#tail = (this.#tail + text).slice(-TAIL_LIMIT);
+  }
+
+  #startError(reason: string): SpawnError {
+    return new SpawnError(
+      `tauri spawn: ${reason}; log: ${this.#options.logFile}\n--- output tail ---\n${this.#tail || "(no output)"}`,
+    );
+  }
+
+  async #spawnFailure(err: Error): Promise<SpawnError> {
+    const { command, cwd } = this.#options;
+    // A missing cwd is reported as if the command were missing: name both.
+    const reason = `cannot start command ${JSON.stringify(command)} in ${JSON.stringify(cwd ?? process.cwd())}: ${err.message}`;
+    this.#logStream?.write(`${reason}\n`);
+    await this.#endLog();
+    return this.#startError(reason);
+  }
+
+  /** Leave nothing of ours running after a failed start, or say what is. */
+  async #abandonStart(reason: string): Promise<SpawnError> {
+    const { finishTimeoutMs } = this.#options;
+    let detail = "";
+    if (await this.#terminateChild(finishTimeoutMs, finishTimeoutMs)) {
+      this.#removeInterruptHooks();
+      if (await this.#releaseOutput()) {
+        detail = `; a process started by the command (pid ${this.pid}) still holds its output and may still be running`;
+      }
+    } else {
+      detail = `; pid ${this.pid} is still alive after SIGKILL`;
+    }
+    await this.#endLog();
+    return this.#startError(`${reason}${detail}`);
+  }
+
+  /** SIGTERM, then SIGKILL, each with a bounded wait. True once it exited. */
+  async #terminateChild(termMs: number, killMs: number): Promise<boolean> {
+    this.#signalChild("SIGTERM");
+    if (await settlesWithin(this.#exit.promise, termMs)) return true;
+    this.#signalChild("SIGKILL");
+    return settlesWithin(this.#exit.promise, killMs);
+  }
+
+  /** Synchronous: also runs from the process `exit` hook. */
+  #signalChild(signal: "SIGTERM" | "SIGKILL"): void {
+    if (this.#child === null || this.#exitInfo !== null) return;
+    this.#child.kill(signal);
   }
 
   /**
-   * Signal iff the pid still carries the start time recorded at spawn.
-   * Returns false when the start time is missing or differs (PID reused
-   * by a stranger). Synchronous: also safe from the process `exit` hook.
+   * After the child's exit, wait briefly for its output to end and then let
+   * go of it. True when a descendant was still holding it open.
    */
-  #signalChildIfOurs(signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): boolean {
-    if (this.#pid === null) return false;
-    if (this.#startTime === null) return false;
-    const current = this.#options.readStartTime(this.#pid);
-    if (current === null || current !== this.#startTime) return false;
-    try {
-      process.kill(this.#pid, signal);
-    } catch {
-      // Already gone (ESRCH): the close wait decides the outcome.
-    }
+  async #releaseOutput(): Promise<boolean> {
+    if (this.#outputClosed) return false;
+    if (await settlesWithin(this.#close.promise, OUTPUT_GRACE_MS)) return false;
+    this.#child?.stdout?.destroy();
+    this.#child?.stderr?.destroy();
     return true;
   }
 
-  async #verifyPortsFree(): Promise<void> {
-    const ports = this.#options.ports;
-    if (ports.length === 0) return;
-    const deadline = Date.now() + this.#options.portFreeTimeoutMs;
-    let bound = ports.filter((p) => p.port > 0);
-    while (bound.length > 0 && Date.now() < deadline) {
-      const still: LifecyclePort[] = [];
-      for (const p of bound) {
-        if (!(await isPortFree(p.host, p.port))) still.push(p);
-      }
-      bound = still;
-      if (bound.length > 0) await sleep(200);
-    }
-    if (bound.length > 0) {
-      throw new SpawnError(
-        `tauri spawn finish: ports still bound after child exit: ${bound
-          .map((p) => `${p.host}:${p.port}`)
-          .join(", ")}; log: ${this.#options.logFile}`,
+  async #portsStillBound(timeoutMs: number): Promise<LifecyclePort[]> {
+    const deadline = Date.now() + timeoutMs;
+    let bound = this.#options.ports.filter((p) => p.port > 0);
+    for (;;) {
+      const probeMs = Math.min(500, Math.max(MIN_STEP_MS, deadline - Date.now()));
+      const free = await Promise.all(
+        bound.map((p) => isPortFree(p.host, p.port, probeMs)),
       );
+      bound = bound.filter((_, index) => !free[index]);
+      const left = deadline - Date.now();
+      if (bound.length === 0 || left <= 0) return bound;
+      await sleep(Math.min(200, left));
     }
   }
 
   #registerInterruptHooks(): void {
-    if (this.#interruptHandler !== null) return;
-    this.#interruptTerminationFailed = false;
-    const handler = () => {
-      if (!this.#signalChildIfOurs("SIGTERM") && this.#closeInfo === null) {
-        // An exit hook cannot await the bounded escalation. Remember the
-        // guard failure so finish can report it instead of dropping it.
-        this.#interruptTerminationFailed = true;
-      }
-    };
-    this.#interruptHandler = handler;
-    for (const event of ["SIGINT", "SIGTERM", "exit"]) {
-      this.#options.processRef.on(event, handler);
+    const forward = () => this.#signalChild("SIGTERM");
+    this.#hooks = new Map([
+      ["SIGINT", forward],
+      ["SIGTERM", forward],
+      // Never SIGKILL here: a script killed halfway leaves its app running,
+      // while one that got SIGTERM finishes its teardown after the runner.
+      ["exit", forward],
+    ]);
+    for (const [event, hook] of this.#hooks) {
+      this.#options.processRef.on(event, hook);
     }
   }
 
   #removeInterruptHooks(): void {
-    if (this.#interruptHandler === null) return;
     const ref = this.#options.processRef;
     const off = ref.off ?? ref.removeListener;
-    if (off !== undefined) {
-      for (const event of ["SIGINT", "SIGTERM", "exit"]) {
-        off.call(ref, event, this.#interruptHandler);
-      }
-    }
-    this.#interruptHandler = null;
-  }
-
-  async #cleanupAfterFailedStart(): Promise<void> {
-    this.#removeInterruptHooks();
-    await this.#endLog();
+    for (const [event, hook] of this.#hooks ?? []) off?.call(ref, event, hook);
+    this.#hooks = null;
   }
 
   async #endLog(): Promise<void> {
     const stream = this.#logStream;
     this.#logStream = null;
-    if (stream !== null) stream.end();
+    stream?.end();
     await this.#logClosed;
   }
 }

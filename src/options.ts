@@ -15,7 +15,8 @@ export interface TauriLaunchOptions {
   readonly readyMarker?: string;
   /**
    * Local ports the command binds besides the bridge, such as a dev
-   * server. They must be free again after the command exits.
+   * server. They must be free again after the command exits, on both
+   * `127.0.0.1` and `::1`.
    */
   readonly ports?: readonly number[];
 }
@@ -35,12 +36,18 @@ export interface TauriEngineOptions {
   readonly nodeCap?: number;
   /** Title that proves the bridge belongs to the isolated e2e instance. */
   readonly expectedTitle: string;
-  /** JavaScript expression which must evaluate to true when the page is ready. */
+  /**
+   * JavaScript expression that is truthy when the page is ready. It is
+   * evaluated synchronously: a promise counts as true whatever it resolves
+   * to, so asynchronous work belongs in `afterReady`.
+   */
   readonly ready: string;
   /**
    * Runs on every fresh page (start, `session.restart` and `session.reset`)
    * once `ready` holds, such as to open a workspace. It has
-   * `readyTimeoutMs` to finish; a rejection fails with INVALID_STATE.
+   * `readyTimeoutMs` to finish, or what is left of the operation's own
+   * budget when that is less; a rejection fails with INVALID_STATE and a
+   * cancelled run with CANCELLED.
    */
   readonly afterReady?: (page: TauriAfterReadyContext) => Promise<void> | void;
   /** `spawn` (default) starts this command; `attach` never touches processes. */

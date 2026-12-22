@@ -6,8 +6,16 @@ import { tauri, type TauriAfterReadyContext } from "../src/index.ts";
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 
-function startFakeBridge(): { port: number; events: string[] } {
+function startFakeBridge(): {
+  port: number;
+  events: string[];
+  scripts: string[];
+  /** Reads sent while true get no answer. */
+  silence: { on: boolean };
+} {
   const events: string[] = [];
+  const scripts: string[] = [];
+  const silence = { on: false };
   let pageMark: string | null = null;
   server = Bun.serve({
     port: 0,
@@ -23,6 +31,8 @@ function startFakeBridge(): { port: number; events: string[] } {
           args?: { script?: string };
         };
         const script = msg.args?.script ?? "";
+        if (msg.command !== "list_windows") scripts.push(script);
+        if (silence.on) return;
         const reply = (data: unknown) =>
           ws.send(JSON.stringify({ id: msg.id, success: true, data }));
         if (msg.command === "list_windows") {
@@ -63,7 +73,7 @@ function startFakeBridge(): { port: number; events: string[] } {
       },
     },
   });
-  return { port: server.port as number, events };
+  return { port: server.port as number, events, scripts, silence };
 }
 
 afterEach(() => {
@@ -161,5 +171,201 @@ describe("afterReady", () => {
     });
     const err = await engine.init!(info(run.signal)).catch((e: unknown) => e);
     expect((err as EngineError).code).toBe("CANCELLED");
+  });
+});
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const operation = (signal: AbortSignal, timeoutMs = 10_000) =>
+  ({ signal, timeoutMs }) as never;
+
+/** An engine past `init` whose next hook run is `hook`. */
+async function readyEngine(
+  fake: { port: number },
+  hook: (page: TauriAfterReadyContext) => Promise<void>,
+  extra: { readyTimeoutMs?: number } = {},
+) {
+  let armed = false;
+  const engine = engineWith(
+    fake.port,
+    async (page) => {
+      if (armed) await hook(page);
+    },
+    extra,
+  );
+  await engine.init!(info());
+  armed = true;
+  return engine;
+}
+
+describe("cancellation and budget of restart and reset", () => {
+  for (const kind of ["restart", "reset"] as const) {
+    // Mutation captured: not passing the operation's signal to the hook.
+    test(`cancelling ${kind} during afterReady is CANCELLED and stops the page calls`, async () => {
+      const fake = startFakeBridge();
+      const entered = Promise.withResolvers<void>();
+      const engine = await readyEngine(fake, async (page) => {
+        for (;;) {
+          await page.evalJs("poll()");
+          entered.resolve();
+          await pause(20);
+        }
+      });
+      const run = new AbortController();
+      const done = engine.session![kind]!(operation(run.signal)).catch((e: unknown) => e);
+      await entered.promise;
+      const cancelledAt = performance.now();
+      run.abort();
+      const err = await done;
+      expect(performance.now() - cancelledAt).toBeLessThan(500);
+      expect((err as EngineError).code).toBe("CANCELLED");
+      await pause(50); // A call sent before the abort may still be arriving.
+      const calls = fake.scripts.length;
+      await pause(200);
+      expect(fake.scripts.length).toBe(calls);
+      await engine.dispose!({} as never);
+    });
+
+    // Mutation captured: not passing the signal to the reload.
+    test(`cancelling ${kind} during the reload is CANCELLED and stops the page calls`, async () => {
+      const fake = startFakeBridge();
+      let hookRuns = 0;
+      const engine = await readyEngine(fake, async () => {
+        hookRuns += 1;
+      });
+      fake.silence.on = true;
+      const run = new AbortController();
+      const done = engine.session![kind]!(operation(run.signal)).catch((e: unknown) => e);
+      await pause(50);
+      const calls = fake.scripts.length;
+      const cancelledAt = performance.now();
+      run.abort();
+      const err = await done;
+      expect(performance.now() - cancelledAt).toBeLessThan(500);
+      expect((err as EngineError).code).toBe("CANCELLED");
+      await pause(300);
+      expect(fake.scripts.length).toBe(calls);
+      expect(hookRuns).toBe(0);
+      await engine.dispose!({} as never);
+    });
+
+    // Mutation captured: ignoring the operation's timeoutMs in the hook.
+    test(`${kind} bounds afterReady by what is left of the operation`, async () => {
+      const fake = startFakeBridge();
+      const engine = await readyEngine(fake, () => new Promise<void>(() => {}));
+      const started = performance.now();
+      const err = await engine.session![kind]!(
+        operation(new AbortController().signal, 700),
+      ).catch((e: unknown) => e);
+      expect(performance.now() - started).toBeLessThan(1_500);
+      expect((err as EngineError).code).toBe("INVALID_STATE");
+      expect((err as Error).message).toContain("did not finish within");
+      await engine.dispose!({} as never);
+    });
+
+    // Mutation captured: ignoring the operation's timeoutMs in the reload.
+    test(`${kind} bounds the reload by the operation's budget`, async () => {
+      const fake = startFakeBridge();
+      const engine = await readyEngine(fake, async () => {});
+      fake.silence.on = true;
+      const started = performance.now();
+      const err = await engine.session![kind]!(
+        operation(new AbortController().signal, 300),
+      ).catch((e: unknown) => e);
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect((err as EngineError).code).toBe("INVALID_STATE");
+      await engine.dispose!({} as never);
+    });
+  }
+
+  // Mutation captured: not passing the run's signal to the resetOnStart reload.
+  test("cancelling init during the resetOnStart reload is CANCELLED", async () => {
+    const fake = startFakeBridge();
+    const engine = engineWith(fake.port, undefined, { resetOnStart: true });
+    const run = new AbortController();
+    const done = engine.init!(info(run.signal)).catch((e: unknown) => e);
+    while (!fake.events.includes("reload")) await pause(5);
+    fake.silence.on = true;
+    const cancelledAt = performance.now();
+    run.abort();
+    expect(((await done) as EngineError).code).toBe("CANCELLED");
+    expect(performance.now() - cancelledAt).toBeLessThan(500);
+  });
+});
+
+describe("afterReady leaves nothing behind", () => {
+  // Mutation captured: running the hook although the operation is cancelled.
+  test("a signal aborted as the page gets ready keeps the hook from running", async () => {
+    const fake = startFakeBridge();
+    let runs = 0;
+    const engine = await readyEngine(fake, async () => {
+      runs += 1;
+    });
+    // Abort between the answer that proves the fresh page and the hook.
+    const run = new AbortController();
+    const remove = run.signal.removeEventListener.bind(run.signal);
+    run.signal.removeEventListener = ((type: string, fn: () => void) => {
+      remove(type, fn);
+      if (fake.scripts.at(-1)?.includes("mark: window.__e2eTauriPageMark")) run.abort();
+    }) as never;
+    const err = await engine.session!.restart!(operation(run.signal)).catch(
+      (e: unknown) => e,
+    );
+    expect(run.signal.aborted).toBe(true);
+    expect((err as EngineError).code).toBe("CANCELLED");
+    expect(runs).toBe(0);
+    await engine.dispose!({} as never);
+  });
+
+  // Mutation captured: removing the abort check in invoke.
+  test("invoke is refused after the deadline", async () => {
+    const fake = startFakeBridge();
+    let late: Promise<unknown> = Promise.resolve();
+    const engine = engineWith(
+      fake.port,
+      (page) =>
+        new Promise<void>(() => {
+          page.signal.addEventListener("abort", () => {
+            late = page.invoke("open_workspace").catch((e: unknown) => e);
+          });
+        }),
+      { readyTimeoutMs: 300 },
+    );
+    await engine.init!(info()).catch(() => {});
+    expect(((await late) as Error).message).toContain("did not finish within");
+    expect(fake.scripts.join("\n")).not.toContain("open_workspace");
+  });
+
+  // Mutation captured: removing the clearTimeout, or the listener removal.
+  test("a finished hook leaves no timer and no listener on the run's signal", async () => {
+    const fake = startFakeBridge();
+    let hookSignal: AbortSignal | null = null;
+    const engine = engineWith(
+      fake.port,
+      async (page) => {
+        hookSignal = page.signal;
+      },
+      { readyTimeoutMs: 400 },
+    );
+    const run = new AbortController();
+    const live = new Set<unknown>();
+    const add = run.signal.addEventListener.bind(run.signal);
+    const remove = run.signal.removeEventListener.bind(run.signal);
+    let added = 0;
+    run.signal.addEventListener = ((type: string, fn: () => void, opts?: object) => {
+      added += 1;
+      live.add(fn);
+      add(type, fn, opts);
+    }) as never;
+    run.signal.removeEventListener = ((type: string, fn: () => void) => {
+      live.delete(fn);
+      remove(type, fn);
+    }) as never;
+    await engine.init!(info(run.signal));
+    expect(added).toBeGreaterThan(0);
+    expect(live.size).toBe(0);
+    await pause(500);
+    expect((hookSignal as AbortSignal | null)?.aborted).toBe(false);
+    await engine.dispose!({} as never);
   });
 });

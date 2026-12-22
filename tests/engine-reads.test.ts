@@ -23,7 +23,8 @@ type Mode =
   | "mark-not-written"
   | "mark-ok-never-fresh"
   | "late-window"
-  | "never-window";
+  | "never-window"
+  | "evaluates";
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 
@@ -76,6 +77,15 @@ function startFakeBridge(mode: Mode): {
           return;
         }
         const respond = () => {
+          if (mode === "evaluates") {
+            // What the page's own engine makes of the expression.
+            try {
+              reply(new Function(`return (${script});`)());
+            } catch (err) {
+              fail((err as Error).message);
+            }
+            return;
+          }
           if (script.includes("localStorage.clear()")) {
             state.events.push("clear");
           }
@@ -394,5 +404,56 @@ describe("reload freshness requires the mark", () => {
     await engine.init!(info);
     expect(await codeOf(engine.session!.restart!({} as never))).toBe("INVALID_STATE");
     await engine.dispose!({} as never).catch(() => {});
+  });
+});
+
+describe("ready expression", () => {
+  const initWith = async (ready: string) => {
+    const fake = startFakeBridge("evaluates");
+    const engine = tauri({
+      bridgePort: fake.port,
+      readyTimeoutMs: 600,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready,
+    });
+    const code = await codeOf(engine.init!(info));
+    await engine.dispose!({} as never);
+    return code;
+  };
+
+  // Mutations captured: dropping the inner parentheses (the comma), the
+  // newline (the comment) or the Boolean (the truthy value).
+  for (const [ready, code] of [
+    ["true, false", "INVALID_STATE"],
+    ["false, true", "RESOLVED"],
+    ["true // up", "RESOLVED"],
+    ["'up'", "RESOLVED"],
+    ["0", "INVALID_STATE"],
+  ] as const) {
+    test(`${ready} -> ${code}`, async () => {
+      expect(await initWith(ready)).toBe(code);
+    });
+  }
+});
+
+describe("cancelling init", () => {
+  // Mutation captured: a window wait that ignores the signal.
+  test("while the window is missing reports CANCELLED promptly", async () => {
+    const fake = startFakeBridge("never-window");
+    const engine = tauri({
+      bridgePort: fake.port,
+      readyTimeoutMs: 4_000,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+    });
+    const run = new AbortController();
+    const done = codeOf(engine.init!({ signal: run.signal, log: () => {} } as never));
+    while (fake.state.windowCalls < 2) await new Promise((r) => setTimeout(r, 5));
+    const cancelledAt = performance.now();
+    run.abort();
+    expect(await done).toBe("CANCELLED");
+    expect(performance.now() - cancelledAt).toBeLessThan(500);
   });
 });

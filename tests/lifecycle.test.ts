@@ -1,12 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createServer, type Server } from "node:net";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  parseProcStartTime,
-  readProcessStartTime,
   SpawnLifecycle,
   type ProcessHookTarget,
 } from "../src/lifecycle.ts";
@@ -125,17 +124,6 @@ async function waitUntil(
   return predicate();
 }
 
-describe("parseProcStartTime", () => {
-  test("reads field 22 after the last ')' (comm with spaces/parens)", () => {
-    // pid (comm) state ppid ... starttime is field 22 overall.
-    const fields = Array.from({ length: 20 }, (_, i) => `f${i + 3}`);
-    fields[19] = "START42";
-    const stat = `123 (weird (comm) name) ${fields.join(" ")}`;
-    expect(parseProcStartTime(stat)).toBe("START42");
-    expect(parseProcStartTime("garbage")).toBeNull();
-  });
-});
-
 async function occupyPort(): Promise<{ server: Server; port: number }> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -145,14 +133,6 @@ async function occupyPort(): Promise<{ server: Server; port: number }> {
 }
 
 describe("SpawnLifecycle", () => {
-  test("finish does not signal a child when its start time is unknown", async () => {
-    const { lifecycle } = fakeChild(READY, { readStartTime: () => null });
-    await lifecycle.start();
-    const pid = trackPid(lifecycle);
-    await lifecycle.finish();
-    expect(pidAlive(pid)).toBe(true);
-  });
-
   test("readiness and finish timers do not keep the runner alive", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tauri-lifecycle-timer-"));
     dirs.push(dir);
@@ -321,50 +301,6 @@ describe("SpawnLifecycle", () => {
     expect(lifecycle.exited).toBe(true);
   });
 
-  test("finish refuses to signal a PID whose start time changed (PID-reuse guard)", async () => {
-    // Mutation guard: dropping the start-time check in finish makes
-    // this test fail — the fake child would receive SIGTERM and die.
-    let calls = 0;
-    const { lifecycle } = fakeChild(READY, {
-      readStartTime: (pid) => {
-        calls += 1;
-        if (calls === 1) {
-          // Real capture at spawn.
-          return readProcessStartTime(pid);
-        }
-        return "999999999999"; // a stranger now owns the PID
-      },
-    });
-    await lifecycle.start();
-    const pid = trackPid(lifecycle);
-    await lifecycle.finish();
-    expect(pidAlive(pid)).toBe(true);
-    // Hooks are gone after finish even on the guard path.
-    await lifecycle.finish();
-    expect(pidAlive(pid)).toBe(true);
-  });
-
-  test("interrupt guard failure is reported by finish", async () => {
-    const emitter = new EventEmitter();
-    const processRef: ProcessHookTarget = {
-      on: (event, listener) => emitter.on(event, listener),
-      off: (event, listener) => emitter.off(event, listener),
-    };
-    let calls = 0;
-    const { lifecycle } = fakeChild(READY, {
-      processRef,
-      readStartTime: (pid) => {
-        calls += 1;
-        return calls === 1 ? readProcessStartTime(pid) : "999999999999";
-      },
-    });
-    await lifecycle.start();
-    const pid = trackPid(lifecycle);
-    emitter.emit("SIGINT");
-    await expect(lifecycle.finish()).rejects.toThrow("guard failed after interrupt");
-    expect(pidAlive(pid)).toBe(true);
-  });
-
   test("SIGINT/SIGTERM handler forwards SIGTERM to the child (interrupt hook)", async () => {
     // Mutation guard: skipping hook registration makes this test fail
     // — the fake child stays alive after the interrupt.
@@ -390,3 +326,367 @@ describe("SpawnLifecycle", () => {
   });
 });
 
+/** Waits for a pid file written by a fixture and tracks the PID for cleanup. */
+async function trackedPidFrom(file: string): Promise<number> {
+  const read = () => {
+    try {
+      return Number(readFileSync(file, "utf8"));
+    } catch {
+      return 0;
+    }
+  };
+  expect(await waitUntil(() => read() > 0)).toBe(true);
+  const pid = read();
+  livePids.push(pid);
+  return pid;
+}
+
+function pidFile(): string {
+  const dir = mkdtempSync(join(tmpdir(), "tauri-lifecycle-pid-"));
+  dirs.push(dir);
+  return join(dir, "pid");
+}
+
+/** The "app": inherits the output, optionally listens, ignores its parent. */
+const app = (file: string, listenHost?: string) => `
+import os, socket, sys, time
+${
+  listenHost === undefined
+    ? ""
+    : `s = socket.socket(${listenHost.includes(":") ? "socket.AF_INET6" : "socket.AF_INET"})
+s.bind((${JSON.stringify(listenHost)}, int(sys.argv[1])))
+s.listen()`
+}
+with open(${JSON.stringify(`${file}.tmp`)}, "w") as f:
+    f.write(str(os.getpid()))
+os.rename(${JSON.stringify(`${file}.tmp`)}, ${JSON.stringify(file)})
+print("E2E_TAURI_READY", flush=True)
+time.sleep(60)
+`;
+
+/** A shell with no trap in front of the app: it dies, the app stays. */
+function shellWithApp(
+  file: string,
+  port: number,
+  listenHost?: string,
+  extra: Partial<ConstructorParameters<typeof SpawnLifecycle>[0]> = {},
+) {
+  return fakeChild("", {
+    command: "/bin/sh",
+    args: ["-c", 'python3 -c "$0" "$1" & wait', app(file, listenHost), String(port)],
+    ...extra,
+  });
+}
+
+async function freePort(): Promise<number> {
+  const { server, port } = await occupyPort();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+function fakeProcess(): { emitter: EventEmitter; processRef: ProcessHookTarget } {
+  const emitter = new EventEmitter();
+  return {
+    emitter,
+    processRef: {
+      on: (event, listener) => emitter.on(event, listener),
+      off: (event, listener) => emitter.off(event, listener),
+    },
+  };
+}
+
+const messageOf = (promise: Promise<unknown>): Promise<string> =>
+  promise.then(
+    () => "RESOLVED",
+    (err: unknown) => (err as Error).message,
+  );
+
+describe("the command dies and the app stays", () => {
+  // Mutation captured: resolving without the port check once the child exited.
+  for (const death of ["interrupt", "crash", "finish"] as const) {
+    test(`finish names the port and the log after the command's death by ${death}`, async () => {
+      const file = pidFile();
+      const port = await freePort();
+      const { emitter, processRef } = fakeProcess();
+      const warnings: string[] = [];
+      const { lifecycle, logFile } = shellWithApp(file, port, "127.0.0.1", {
+        ports: [{ host: "127.0.0.1", port }],
+        portFreeTimeoutMs: 300,
+        processRef,
+        onWarning: (message) => warnings.push(message),
+      });
+      const { pid } = await lifecycle.start();
+      livePids.push(pid);
+      const appPid = await trackedPidFrom(file);
+      if (death === "interrupt") emitter.emit("SIGTERM");
+      if (death === "crash") process.kill(pid, "SIGKILL");
+      if (death !== "finish") {
+        expect(await waitUntil(() => lifecycle.exited)).toBe(true);
+      }
+      const message = await messageOf(lifecycle.finish());
+      expect(message).toContain(`127.0.0.1:${port}`);
+      expect(message).toContain(`pid ${pid}`);
+      expect(message).toContain("may still be running");
+      expect(message).toContain(logFile);
+      expect(warnings).toEqual([]);
+      expect(pidAlive(appPid)).toBe(true);
+      // Mutation captured: a second attempt instead of the first outcome.
+      process.kill(appPid, "SIGKILL");
+      expect(await waitUntil(() => !pidAlive(appPid))).toBe(true);
+      expect(await messageOf(lifecycle.finish())).toBe(message);
+    }, 10_000);
+  }
+
+  // Mutation captured: waiting for `close`, or dropping the warning.
+  test("a descendant holding only the output is a warning, not a failure", async () => {
+    const file = pidFile();
+    const warnings: string[] = [];
+    const { lifecycle, logFile } = shellWithApp(file, 0, undefined, {
+      onWarning: (message) => warnings.push(message),
+    });
+    const { pid } = await lifecycle.start();
+    livePids.push(pid);
+    await trackedPidFrom(file);
+    const started = performance.now();
+    await lifecycle.finish();
+    expect(performance.now() - started).toBeLessThan(2_000);
+    await lifecycle.finish();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("still holds its output");
+    expect(readFileSync(logFile, "utf8")).toContain(warnings[0] as string);
+  });
+
+  test("a clean finish gives no warning", async () => {
+    const warnings: string[] = [];
+    const { lifecycle } = fakeChild(READY, {
+      onWarning: (message) => warnings.push(message),
+    });
+    await lifecycle.start();
+    trackPid(lifecycle);
+    await lifecycle.finish();
+    expect(warnings).toEqual([]);
+  });
+
+  // Mutation captured: waiting for `close` before readiness.
+  test("an exit before readiness fails promptly while a descendant holds the output", async () => {
+    const file = pidFile();
+    const { lifecycle } = fakeChild("", {
+      command: "/bin/sh",
+      args: [
+        "-c",
+        'python3 -c "$0" & while [ ! -f "$1" ]; do sleep 0.05; done; exit 4',
+        app(file).replace("E2E_TAURI_READY", "not the marker"),
+        file,
+      ],
+      startTimeoutMs: 8_000,
+    });
+    const started = performance.now();
+    const message = await messageOf(lifecycle.start());
+    expect(performance.now() - started).toBeLessThan(4_000);
+    await trackedPidFrom(file);
+    expect(message).toContain("exit code 4");
+    expect(message).toContain("still holds its output");
+    await lifecycle.finish();
+  }, 10_000);
+});
+
+describe("finish budget", () => {
+  // Mutation captured: ignoring timeoutMs.
+  test("a child ignoring SIGTERM is dead within a 3000ms budget", async () => {
+    const { lifecycle } = fakeChild(IGNORE_TERM, { finishTimeoutMs: 30_000 });
+    await lifecycle.start();
+    const pid = trackPid(lifecycle);
+    const started = performance.now();
+    await Promise.race([
+      lifecycle.finish({ timeoutMs: 3_000 }),
+      new Promise((resolve) => setTimeout(resolve, 3_000)),
+    ]);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(pidAlive(pid)).toBe(false);
+  });
+
+  // Mutation captured: a share without its minimum (SIGKILL would come at once).
+  test("a budget below the margin still gives SIGTERM time to work", async () => {
+    const { lifecycle, logFile } = fakeChild(`
+import signal, sys, time
+def bye(*_):
+    time.sleep(0.03)
+    print("CLEAN EXIT", flush=True)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, bye)
+print("E2E_TAURI_READY", flush=True)
+while True:
+    time.sleep(0.01)
+`);
+    await lifecycle.start();
+    trackPid(lifecycle);
+    await lifecycle.finish({ timeoutMs: 10 });
+    expect(readFileSync(logFile, "utf8")).toContain("CLEAN EXIT");
+  });
+
+  // Mutation captured: a share that exceeds the configured limit.
+  test("a large budget does not extend the configured limits", async () => {
+    const { lifecycle } = fakeChild(IGNORE_TERM, { finishTimeoutMs: 200 });
+    await lifecycle.start();
+    trackPid(lifecycle);
+    const started = performance.now();
+    await lifecycle.finish({ timeoutMs: 60_000 });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("interrupt hooks", () => {
+  // Mutation captured: removing the hooks before the exit is proven.
+  test("stay until the child's exit is proven", async () => {
+    const { emitter, processRef } = fakeProcess();
+    const { lifecycle } = fakeChild(IGNORE_TERM, {
+      processRef,
+      finishTimeoutMs: 300,
+    });
+    await lifecycle.start();
+    const pid = trackPid(lifecycle);
+    const finishing = lifecycle.finish();
+    expect(emitter.listenerCount("exit")).toBe(1);
+    await finishing;
+    expect(pidAlive(pid)).toBe(false);
+    expect(emitter.listenerCount("exit")).toBe(0);
+  });
+
+  // Mutation captured: SIGKILL from the exit hook, which would stop a script
+  // halfway through the teardown of its app.
+  test("the exit hook never kills, even after a SIGTERM", async () => {
+    const { emitter, processRef } = fakeProcess();
+    const { lifecycle } = fakeChild(IGNORE_TERM, {
+      processRef,
+      finishTimeoutMs: 300,
+    });
+    await lifecycle.start();
+    const pid = trackPid(lifecycle);
+    emitter.emit("SIGTERM");
+    emitter.emit("exit");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(pidAlive(pid)).toBe(true);
+    await lifecycle.finish();
+  });
+
+  // Mutation captured: signalling after the child's exit.
+  test("nothing is signalled after the exit", async () => {
+    const { emitter, processRef } = fakeProcess();
+    const { lifecycle } = fakeChild(READY, { processRef });
+    const { pid } = await lifecycle.start();
+    livePids.push(pid);
+    process.kill(pid, "SIGKILL");
+    expect(await waitUntil(() => lifecycle.exited)).toBe(true);
+    const kill = spyOn(ChildProcess.prototype, "kill");
+    try {
+      emitter.emit("SIGINT");
+      emitter.emit("exit");
+      await lifecycle.finish();
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+  });
+});
+
+describe("a command that cannot start", () => {
+  // Mutation captured: removing the `error` listener.
+  for (const [name, extra, cause] of [
+    ["missing command", { command: "no-such-command-e2e-tauri" }, /ENOENT|not found/],
+    ["missing cwd", { cwd: "/no/such/dir-e2e-tauri" }, /ENOENT/],
+    ["cwd that is a file", { cwd: import.meta.path }, /ENOTDIR/],
+  ] as const) {
+    test(`${name}: names the system error, the command and the log`, async () => {
+      const { emitter, processRef } = fakeProcess();
+      const { lifecycle, logFile } = fakeChild(READY, { ...extra, processRef });
+      const message = await messageOf(lifecycle.start());
+      expect(message).toMatch(cause);
+      expect(message).toContain("command" in extra ? extra.command : "python3");
+      expect(message).toContain(logFile);
+      expect(lifecycle.pid).toBeNull();
+      expect(emitter.listenerCount("exit")).toBe(0);
+      await lifecycle.finish();
+    });
+  }
+});
+
+// The runner is a Node process, and Bun reports some spawn errors differently.
+describe.skipIf(Bun.which("node") === null)("a command that cannot start, under Node", () => {
+  // Mutation captured: removing the `error` listener (Node then crashes).
+  for (const [name, extra] of [
+    ["missing command", { command: "no-such-command-e2e-tauri" }],
+    ["missing cwd", { command: "python3", cwd: "/no/such/dir-e2e-tauri" }],
+  ] as const) {
+    test(`${name} is a rejection, not an uncaught exception`, async () => {
+      const logFile = pidFile();
+      const child = Bun.spawn({
+        cmd: [
+          "node",
+          "--input-type=module",
+          "-e",
+          `import { SpawnLifecycle } from ${JSON.stringify(join(import.meta.dir, "../src/lifecycle.ts"))};
+           const lifecycle = new SpawnLifecycle(${JSON.stringify({ ...extra, logFile })});
+           await lifecycle.start().catch((err) => console.log("REJECTED", err.message));
+           await lifecycle.finish();`,
+        ],
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output).toContain("REJECTED");
+      expect(output).toContain("ENOENT");
+      expect(output).toContain(extra.command);
+      expect(output).toContain(logFile);
+    });
+  }
+});
+
+describe("readiness marker in awkward output", () => {
+  const HOLD = "\nwhile True:\n    time.sleep(0.05)\n";
+  const cases = {
+    // Mutation captured: truncating before searching.
+    "marker followed by 9000 bytes in the same chunk": {
+      source: `import sys, time
+sys.stdout.buffer.write(b"E2E_TAURI_READY\\n" + b"x" * 9000)
+sys.stdout.flush()${HOLD}`,
+    },
+    // Mutation captured: decoding each chunk alone.
+    "multibyte marker split inside a character": {
+      readyMarker: "PRONTO ✔",
+      source: `import sys, time
+data = "PRONTO ✔".encode()
+sys.stdout.buffer.write(data[:-1]); sys.stdout.flush()
+time.sleep(0.3)
+sys.stdout.buffer.write(data[-1:]); sys.stdout.flush()${HOLD}`,
+    },
+    // Mutation captured: one search buffer for both streams.
+    "marker split on stderr with stdout in between": {
+      source: `import sys, time
+sys.stderr.write("E2E_TAURI"); sys.stderr.flush()
+time.sleep(0.3)
+sys.stdout.write("noise"); sys.stdout.flush()
+time.sleep(0.3)
+sys.stderr.write("_READY"); sys.stderr.flush()${HOLD}`,
+    },
+  };
+  for (const [name, { source, ...extra }] of Object.entries(cases)) {
+    test(name, async () => {
+      const { lifecycle } = fakeChild(source, { startTimeoutMs: 3_000, ...extra });
+      await lifecycle.start();
+      trackPid(lifecycle);
+      await lifecycle.finish();
+    });
+  }
+
+  test("a marker split between the two streams is not readiness", async () => {
+    const { lifecycle } = fakeChild(
+      `import sys, time
+sys.stdout.write("E2E_TAURI"); sys.stdout.flush()
+time.sleep(0.2)
+sys.stderr.write("_READY"); sys.stderr.flush()${HOLD}`,
+      { startTimeoutMs: 800 },
+    );
+    expect(await messageOf(lifecycle.start())).toContain("not seen within 800ms");
+  });
+});
