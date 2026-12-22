@@ -51,7 +51,7 @@ export class FakeEvent {
 /** A fake `Window`: event constructors distinct per instance, so a
  *  test can prove an event was built from an element's own window
  *  and not the host's (cross-realm dispatch). */
-export interface FakeWindowLike extends FakeListeners {
+export interface FakeWindowLike {
   readonly HTMLInputElement: new (...args: never[]) => unknown;
   readonly HTMLTextAreaElement: new (...args: never[]) => unknown;
   KeyboardEvent: typeof FakeEvent;
@@ -70,29 +70,6 @@ export interface FakeWindowLike extends FakeListeners {
   };
 }
 
-/** A window's listeners; `fire` stands for the page's next update. */
-export interface FakeListeners {
-  addEventListener(type: string, fn: () => void): void;
-  removeEventListener(type: string, fn: () => void): void;
-  listenerCount(type: string): number;
-  fire(type: string): void;
-}
-
-function makeListeners(): FakeListeners {
-  const all: Array<[string, () => void]> = [];
-  return {
-    addEventListener: (type, fn) => void all.push([type, fn]),
-    removeEventListener: (type, fn) => {
-      const index = all.findIndex(([t, f]) => t === type && f === fn);
-      if (index >= 0) all.splice(index, 1);
-    },
-    listenerCount: (type) => all.filter(([t]) => t === type).length,
-    fire: (type) => {
-      for (const [t, fn] of all.slice()) if (t === type) fn();
-    },
-  };
-}
-
 export function makeFakeWindow(): FakeWindowLike {
   class FrameKeyboardEvent extends FakeEvent {}
   class FrameMouseEvent extends FakeEvent {}
@@ -104,7 +81,6 @@ export function makeFakeWindow(): FakeWindowLike {
     HTMLInputElement: class {},
     HTMLTextAreaElement: class {},
     KeyboardEvent: FrameKeyboardEvent,
-    ...makeListeners(),
     MouseEvent: FrameMouseEvent,
     PointerEvent: FramePointerEvent,
     InputEvent: FrameInputEvent,
@@ -242,7 +218,6 @@ export class FakeEl {
   checked = false;
   clickCount = 0;
   readonly scrollIntoViewCalls: unknown[] = [];
-  onScrollIntoView: (() => void) | undefined;
   clientLeft = 0;
   clientTop = 0;
   /** The boxes of an element broken over several lines; one box by default. */
@@ -438,7 +413,6 @@ export class FakeEl {
 
   scrollIntoView(options?: unknown): void {
     this.scrollIntoViewCalls.push(options);
-    this.onScrollIntoView?.();
   }
 
   focus(): void {
@@ -544,8 +518,6 @@ export function installFakeDom(): FakeDomEnv {
   // a previous test in this process parked on the shared global.
   delete (globalThis as unknown as Record<string, unknown | undefined>)
     .__e2eTauriHoveredEl;
-  delete (globalThis as unknown as Record<string, unknown | undefined>)
-    .__e2eTauriScroll;
   const log: string[] = [];
   const documentElement = new FakeEl("html", log);
   const body = new FakeEl("body", log);
@@ -580,7 +552,6 @@ export function installFakeDom(): FakeDomEnv {
     HTMLTextAreaElement: class {},
     innerWidth: 800,
     innerHeight: 600,
-    ...makeListeners(),
     KeyboardEvent: FakeEvent,
     MouseEvent: FakeEvent,
     PointerEvent: FakeEvent,

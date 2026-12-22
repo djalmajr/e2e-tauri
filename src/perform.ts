@@ -883,10 +883,10 @@ export const PERFORM_SOURCE = `(function (payload) {
   // Where the pointer is while it acts on an element, in the coordinates of the
   // top page: the middle of the first part that is on the screen. A link broken
   // over two lines has two parts, and the middle of both can be outside it.
-  function pointOf(el, whole) {
+  function pointOf(el) {
     var win = winOf(el);
     var origin = originOf(el);
-    var parts = whole ? [] : el.getClientRects();
+    var parts = el.getClientRects();
     for (var i = 0; i < parts.length; i++) {
       var left = Math.max(0, parts[i].x);
       var top = Math.max(0, parts[i].y);
@@ -908,24 +908,11 @@ export const PERFORM_SOURCE = `(function (payload) {
     for (var key in init) all[key] = init[key];
     return el.dispatchEvent(new (evOf(el, name))(type, all));
   }
-  // Scrolls at once, even in a page with smooth scrolling. The page hears of it
-  // only after this script ends, so a pointer action waits for that: a menu that
-  // closes on scroll would otherwise open first and close right away.
+  // At once, even in a page with smooth scrolling: the position is read next.
+  // Only taps scroll. The page hears of a scroll after this script, so a menu
+  // opened by a secondary tap would close if it closes on scroll.
   function bringIntoView(el) {
-    var heard = { done: false };
-    globalThis.__e2eTauriScroll = heard;
-    var windows = [winOf(el)];
-    for (var frame = frameHostOf(docOf(el)); frame; frame = frameHostOf(docOf(frame))) windows.push(winOf(frame));
-    function listen(method) {
-      for (var i = 0; i < windows.length; i++) { if (typeof windows[i][method] === 'function') windows[i][method]('scroll', onScroll, true); }
-    }
-    function onScroll() { heard.done = true; listen('removeEventListener'); }
-    listen('addEventListener');
-    var before = pointOf(el, true);
     try { el.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } catch (e) {}
-    var after = pointOf(el, true);
-    if (before.x === after.x && before.y === after.y) onScroll();
-    return !heard.done;
   }
   function movePointerTo(el, at) {
     // Real boundary sequence for a pointer move (see the header).
@@ -997,7 +984,6 @@ export const PERFORM_SOURCE = `(function (payload) {
     return execPress(kt, payload.parsedKey);
   }
   var el = findById(payload.refId);
-  if (kind === 'bring-into-view') return { ok: true, scrolled: el ? bringIntoView(el) : false };
   if (!el) return err('NODE_STALE', 'node ' + payload.refId + ' is gone');
   if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') {
     if (kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'fill' || kind === 'press') {
@@ -1006,9 +992,11 @@ export const PERFORM_SOURCE = `(function (payload) {
   }
   switch (kind) {
     case 'tap':
+      bringIntoView(el);
       fireClick(el, 1);
       return { ok: true };
     case 'doubleTap':
+      bringIntoView(el);
       fireClick(el, 1);
       fireClick(el, 2);
       firePointer(el, 'MouseEvent', 'dblclick', pointOf(el), { detail: 2 });
@@ -1060,18 +1048,6 @@ export const PERFORM_SOURCE = `(function (payload) {
 export function performScript(payload: PerformPayload): string {
   return `${PERFORM_SOURCE}(${JSON.stringify(payload)})`;
 }
-
-/**
- * Brings the target of a pointer action into view, in a script of its own.
- * Its result has `scrolled: true` when something moved; `SCROLL_HEARD_SOURCE`
- * is then true once the page has received its `scroll` event.
- */
-export function bringIntoViewScript(refId: string): string {
-  return performScript({ refId, action: { kind: "bring-into-view" } as never });
-}
-
-export const SCROLL_HEARD_SOURCE =
-  "!globalThis.__e2eTauriScroll || globalThis.__e2eTauriScroll.done === true";
 
 /** Map an in-page result sentinel to an EngineError (or undefined = ok). */
 export function throwIfActionError(result: unknown, ref: NodeRef): void {

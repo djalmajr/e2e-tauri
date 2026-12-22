@@ -177,8 +177,8 @@ test("a tap below the fold carries its position in the page", async ({
   ).toBeVisible();
 });
 
-// The page hears of a scroll a moment after it happens. An action that did not
-// wait for that would open the menu first, and the scroll would close it.
+// The page hears of a scroll a moment after it happens. A secondary tap that
+// scrolled would open the menu first, and the scroll would close it.
 test("a menu that closes on scroll stays open below the fold", async ({
   screen,
   tauri,

@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  bringIntoViewScript,
   parsePressKey,
   performScript,
-  SCROLL_HEARD_SOURCE,
 } from "../src/perform.ts";
 import { READER_SOURCE } from "../src/reader.ts";
 import {
@@ -16,7 +14,6 @@ import {
   type FakeDocumentLike,
   type FakeDomEnv,
   type FakeFrameDocumentLike,
-  type FakeListeners,
 } from "./fake-dom.ts";
 
 /**
@@ -224,25 +221,6 @@ describe("reader: same-origin iframe is read into the tree", () => {
     });
     evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
     expect(btn.dispatched.at(-1)?.clientX).toBe(25);
-  });
-
-  // Mutation captured: listening only in the frame of the element.
-  test("a scroll of the host page counts for an element in a frame", () => {
-    const guest = makeFrameDoc();
-    const rect = { x: 5, y: 7, width: 40, height: 20 };
-    const btn = frameButton(guest, "Draw", rect);
-    btn.stamp("n77");
-    guestFrame(guest, env.document.body);
-    btn.onScrollIntoView = () => {
-      rect.y = 0;
-    };
-    expect(evalInFakeDom<unknown>(bringIntoViewScript("n77"))).toEqual({
-      ok: true,
-      scrolled: true,
-    });
-    (globalThis.window as unknown as FakeListeners).fire("scroll");
-    expect(evalInFakeDom<boolean>(SCROLL_HEARD_SOURCE)).toBe(true);
-    expect(guest.defaultView.listenerCount("scroll")).toBe(0);
   });
 
   // Mutation captured: one position for both documents.
