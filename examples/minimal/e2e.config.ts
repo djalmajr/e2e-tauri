@@ -71,7 +71,9 @@ export default {
       engine: tauri({
         ...opening(),
         bridgePort,
-        // The title in tauri.e2e.conf.json: any other app is refused.
+        // The title in tauri.e2e.conf.json: any other app is refused. That file
+        // also makes the window incognito: on macOS both apps would share their
+        // localStorage otherwise, and every reset would clear yours.
         expectedTitle: "Notes (e2e)",
         resetOnStart: true,
         // The page sets `listening` once it follows the app's events.

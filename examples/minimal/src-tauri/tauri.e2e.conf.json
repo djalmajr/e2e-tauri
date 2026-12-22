@@ -8,7 +8,8 @@
         "title": "Notes (e2e)",
         "width": 480,
         "height": 640,
-        "focus": false
+        "focus": false,
+        "incognito": true
       }
     ]
   }

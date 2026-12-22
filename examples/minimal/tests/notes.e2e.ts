@@ -44,9 +44,14 @@ test("a restart keeps the theme and the notes", async ({ app, screen }) => {
   await screen.getByRole("button", "Add").tap();
   await expect(screen.getByText(note)).toBeVisible();
   await screen.getByRole("button", "Dark theme", { pressed: false }).tap();
+  // Only a page that started over loses what was typed and not added.
+  const field = screen.getByRole("textbox", "New note");
+  await field.fill("A draft");
+  await expect(field).toHaveValue("A draft");
 
   await app.restart();
 
+  await expect(field).toHaveValue("");
   await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
   await expect(
     screen.getByRole("button", "Dark theme", { pressed: true }),

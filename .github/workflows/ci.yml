@@ -36,9 +36,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             display: xvfb-run -a
-          - os: macos-latest
+          - os: macos-26-intel
             display: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -60,7 +60,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             examples/minimal/src-tauri/target
-          key: example-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('examples/minimal/src-tauri/Cargo.lock') }}
+          key: example-${{ matrix.os }}-${{ hashFiles('examples/minimal/src-tauri/Cargo.lock') }}
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bun run typecheck:example
@@ -75,4 +75,7 @@ jobs:
           E2E_TAURI_MODE: launch
       - name: Show the end of each run.log
         if: failure()
-        run: find examples/minimal/.tmp/e2e-tauri -name run.log -exec tail -n 100 {} +
+        run: |
+          if [ -d examples/minimal/.tmp/e2e-tauri ]; then
+            find examples/minimal/.tmp/e2e-tauri -name run.log -exec tail -n 100 {} +
+          fi
