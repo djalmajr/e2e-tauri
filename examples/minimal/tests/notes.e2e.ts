@@ -147,3 +147,32 @@ test("taps carry the position of what they touch", async ({
     screen.getByRole("button", "Dark theme", { pressed: true }),
   ).toBeVisible();
 });
+
+// pageX and offsetX come from the scroll position, which a tap changes.
+test("a tap below the fold carries its position in the page", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const space = document.createElement("div");
+    space.style.height = "3000px";
+    const button = document.createElement("button");
+    button.textContent = "Below the fold";
+    button.addEventListener("click", (event) => {
+      const { height } = button.getBoundingClientRect();
+      const seen = document.createElement("p");
+      seen.textContent = [
+        scrollY > 0 ? "scrolled" : "not scrolled",
+        event.pageY === event.clientY + scrollY ? "right page" : "wrong page",
+        event.offsetY > 0 && event.offsetY < height ? "right offset" : "wrong offset",
+      ].join(", ");
+      button.after(seen);
+    });
+    document.body.append(space, button);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Below the fold").tap();
+  await expect(
+    screen.getByText("scrolled, right page, right offset"),
+  ).toBeVisible();
+});

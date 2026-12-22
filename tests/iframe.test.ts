@@ -163,6 +163,48 @@ describe("reader: same-origin iframe is read into the tree", () => {
     evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
     const click = btn.dispatched.at(-1);
     expect([click?.type, click?.clientX, click?.clientY]).toEqual(["click", 25, 17]);
+    expect(click?.view).toBe(guest.defaultView);
+    // As in browsers, a click is a PointerEvent.
+    expect(click).toBeInstanceOf(guest.defaultView.PointerEvent);
+  });
+
+  // Mutation captured: the size of the host window as the limit of the frame.
+  test("what shows of an element is limited by the frame's own window", () => {
+    const guest = makeFrameDoc();
+    guest.defaultView.innerWidth = 100;
+    const btn = frameButton(guest, "Draw", { x: 50, y: 0, width: 200, height: 20 });
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body);
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
+    expect(btn.dispatched.at(-1)?.clientX).toBe(75);
+  });
+
+  // Mutation captured: one position for both documents.
+  test("a pointer that crosses the frame's edge has a position in each document", () => {
+    const outside = new FakeEl("button", env.log, {
+      rect: { x: 10, y: 10, width: 20, height: 20 },
+    }).stamp("n76");
+    env.document.body.append(outside);
+    const guest = makeFrameDoc();
+    const inside = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    inside.stamp("n77");
+    const frame = guestFrame(guest, env.document.body, {
+      rect: { x: 100, y: 50, width: 800, height: 600 },
+    });
+    const hover = (refId: string) =>
+      evalInFakeDom(performScript({ refId, action: { kind: "hover" } }));
+    const at = (el: FakeEl, type: string) => {
+      const event = el.dispatched.findLast((e) => e.type === type);
+      return [event?.clientX, event?.clientY];
+    };
+    hover("n76");
+    hover("n77");
+    expect(at(outside, "mouseleave")).toEqual([125, 67]);
+    expect(at(frame, "mouseenter")).toEqual([125, 67]);
+    expect(at(inside, "mouseenter")).toEqual([25, 17]);
+    hover("n76");
+    expect(at(inside, "mouseleave")).toEqual([-80, -30]);
+    expect(at(outside, "mouseenter")).toEqual([20, 20]);
   });
 
   test("press Enter and fill act on elements inside the frame", () => {

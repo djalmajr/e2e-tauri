@@ -136,6 +136,7 @@ app.run(|_, _| {});
 ```
 
 - The window goes to the bottom right corner, almost all of it off the screen. The thin line that stays visible is on purpose: macOS stops drawing a page that is hidden or fully covered, and tests that wait for an animation then fail at random. Do not use `set_always_on_bottom` or hide the window.
+- Keep the screen unlocked during the run. With it locked, macOS stops drawing wherever the window is.
 - Tauri keeps one `setup` function. If you have one, add the `if` to it.
 - To watch a run, leave this step out, or make `in_e2e_run` return `false`.
 

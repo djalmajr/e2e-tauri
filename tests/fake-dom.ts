@@ -21,6 +21,9 @@ export class FakeEvent {
   readonly metaKey: boolean;
   readonly clientX: number;
   readonly clientY: number;
+  readonly view: unknown;
+  readonly composed: boolean;
+  readonly detail: number;
   defaultPrevented = false;
   constructor(type: string, init: Record<string, unknown> = {}) {
     this.type = type;
@@ -36,6 +39,9 @@ export class FakeEvent {
     this.metaKey = init.metaKey === true;
     this.clientX = typeof init.clientX === "number" ? init.clientX : 0;
     this.clientY = typeof init.clientY === "number" ? init.clientY : 0;
+    this.view = init.view ?? null;
+    this.composed = init.composed === true;
+    this.detail = typeof init.detail === "number" ? init.detail : 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -211,6 +217,9 @@ export class FakeEl {
   readonly #rect: { x: number; y: number; width: number; height: number } | undefined;
   checked = false;
   clickCount = 0;
+  readonly scrollIntoViewCalls: unknown[] = [];
+  /** The boxes of an element broken over several lines; one box by default. */
+  clientRects: Array<{ x: number; y: number; width: number; height: number }> | undefined;
   readonly dispatched: FakeEvent[] = [];
   submitCount = 0;
   hidden: boolean;
@@ -400,7 +409,9 @@ export class FakeEl {
     );
   }
 
-  scrollIntoView(): void {}
+  scrollIntoView(options?: unknown): void {
+    this.scrollIntoViewCalls.push(options);
+  }
 
   focus(): void {
     // Browser-like: focus() is a no-op for elements that are not
@@ -462,6 +473,10 @@ export class FakeEl {
     height: number;
   } {
     return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
+  }
+
+  getClientRects(): Array<{ x: number; y: number; width: number; height: number }> {
+    return this.clientRects ?? [this.getBoundingClientRect()];
   }
 
   setRangeText(

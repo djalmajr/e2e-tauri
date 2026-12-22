@@ -869,22 +869,48 @@ export const PERFORM_SOURCE = `(function (payload) {
     walkSelfAndAncestors(el, function (cur) { chain.push(cur); return false; });
     return chain;
   }
-  // Where the pointer is while it acts on an element: the middle of the part
-  // that is on the screen, in the coordinates of the element's own document.
-  function pointOf(el) {
-    var r = el.getBoundingClientRect();
-    var win = winOf(el);
-    function middle(start, size, limit) {
-      var from = Math.max(0, start);
-      var to = Math.min(limit, start + size);
-      return Math.floor(to > from ? (from + to) / 2 : start + size / 2);
+  // Where the document of an element starts, in the coordinates of the top page.
+  function originOf(el) {
+    var x = 0;
+    var y = 0;
+    for (var frame = frameHostOf(docOf(el)); frame; frame = frameHostOf(docOf(frame))) {
+      var r = frame.getBoundingClientRect();
+      x += r.x + (frame.clientLeft || 0);
+      y += r.y + (frame.clientTop || 0);
     }
-    return { x: middle(r.x, r.width, win.innerWidth), y: middle(r.y, r.height, win.innerHeight) };
+    return { x: x, y: y };
   }
+  // Where the pointer is while it acts on an element, in the coordinates of the
+  // top page: the middle of the first part that is on the screen. A link broken
+  // over two lines has two parts, and the middle of both can be outside it.
+  function pointOf(el) {
+    var win = winOf(el);
+    var origin = originOf(el);
+    var parts = el.getClientRects();
+    for (var i = 0; i < parts.length; i++) {
+      var left = Math.max(0, parts[i].x);
+      var top = Math.max(0, parts[i].y);
+      var right = Math.min(win.innerWidth, parts[i].x + parts[i].width);
+      var bottom = Math.min(win.innerHeight, parts[i].y + parts[i].height);
+      if (right > left && bottom > top) return { x: origin.x + (left + right) / 2, y: origin.y + (top + bottom) / 2 };
+    }
+    var r = el.getBoundingClientRect();
+    return { x: origin.x + r.x + r.width / 2, y: origin.y + r.y + r.height / 2 };
+  }
+  // The position is in the target's own document, which differs between the two
+  // sides of a frame. Without a view, WebKit computes pageX and offsetX as if
+  // the page were not scrolled.
   function firePointer(el, name, type, at, init) {
-    var all = { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y };
+    var origin = originOf(el);
+    // The fraction absorbs the rounding error of adding and subtracting the origin.
+    function whole(value) { return Math.floor(value + 0.001); }
+    var all = { bubbles: true, cancelable: true, view: winOf(el), clientX: whole(at.x - origin.x), clientY: whole(at.y - origin.y) };
     for (var key in init) all[key] = init[key];
     return el.dispatchEvent(new (evOf(el, name))(type, all));
+  }
+  // At once, even in a page with smooth scrolling: the position is read next.
+  function bringIntoView(el) {
+    try { el.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } catch (e) {}
   }
   function movePointerTo(el, at) {
     // Real boundary sequence for a pointer move (see the header).
@@ -924,20 +950,20 @@ export const PERFORM_SOURCE = `(function (payload) {
   function isDisabledControl(el) {
     try { return el.matches(':disabled'); } catch (e) { return false; }
   }
-  function fireClick(el) {
+  function fireClick(el, count) {
     // One point for the whole sequence: the pointer stays where it went down,
     // even when the page moves the element.
     var at = pointOf(el);
     movePointerTo(el, at);
     firePointer(el, 'PointerEvent', 'pointerdown', at);
-    var proceeded = firePointer(el, 'MouseEvent', 'mousedown', at);
+    var proceeded = firePointer(el, 'MouseEvent', 'mousedown', at, { detail: count });
     if (proceeded !== false) moveFocusForTap(el);
     firePointer(el, 'PointerEvent', 'pointerup', at);
-    firePointer(el, 'MouseEvent', 'mouseup', at);
+    firePointer(el, 'MouseEvent', 'mouseup', at, { detail: count });
     // el.click() has no position. It is kept for a control disabled by its
     // fieldset, which it leaves alone and a dispatched click would activate.
     if (isDisabledControl(el)) el.click();
-    else firePointer(el, 'PointerEvent', 'click', at, { composed: true, detail: 1 });
+    else firePointer(el, 'PointerEvent', 'click', at, { composed: true, detail: count });
   }
   var action = payload.action;
   var kind = action.kind;
@@ -964,16 +990,17 @@ export const PERFORM_SOURCE = `(function (payload) {
   }
   switch (kind) {
     case 'tap':
-      try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-      fireClick(el);
+      bringIntoView(el);
+      fireClick(el, 1);
       return { ok: true };
     case 'doubleTap':
-      try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-      fireClick(el);
-      fireClick(el);
+      bringIntoView(el);
+      fireClick(el, 1);
+      fireClick(el, 2);
       firePointer(el, 'MouseEvent', 'dblclick', pointOf(el), { detail: 2 });
       return { ok: true };
     case 'secondaryTap':
+      bringIntoView(el);
       firePointer(el, 'MouseEvent', 'contextmenu', pointOf(el));
       return { ok: true };
     case 'focus':
@@ -982,6 +1009,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (docOf(el).activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
     case 'hover':
+      bringIntoView(el);
       movePointerTo(el, pointOf(el));
       return { ok: true };
     case 'scrollIntoView':

@@ -759,6 +759,49 @@ describe("pointer position (executed in-page source)", () => {
     expect(events.at(-1)).toEqual(["click", 50, 550]);
   });
 
+  test("an element all off the screen keeps its own position", () => {
+    const events = act("tap", button({ x: 100, y: 2000, width: 60, height: 20 }));
+    expect(events.at(-1)).toEqual(["click", 130, 2010]);
+  });
+
+  // Mutation captured: the middle of the box around both lines, outside the link.
+  test("a link broken over two lines is touched on its first visible part", () => {
+    const link = button({ x: 0, y: 10, width: 300, height: 40 });
+    link.clientRects = [
+      { x: 200, y: -30, width: 100, height: 20 },
+      { x: 0, y: 10, width: 0, height: 20 },
+      { x: 200, y: 10, width: 100, height: 20 },
+      { x: 0, y: 30, width: 50, height: 20 },
+    ];
+    expect(act("tap", link).at(-1)).toEqual(["click", 250, 20]);
+  });
+
+  // Mutation captured: scrolling the way the page asks for, which can be slow.
+  test("every pointer action first brings the element into view, at once", () => {
+    for (const kind of ["tap", "doubleTap", "secondaryTap", "hover"]) {
+      const btn = button({ x: 100, y: 40, width: 60, height: 20 });
+      act(kind, btn);
+      expect(btn.scrollIntoViewCalls).toEqual([
+        { block: "nearest", behavior: "instant" },
+      ]);
+      env.document.body.children.length = 0;
+    }
+  });
+
+  // Mutations captured: a click that stops at a shadow root, or that looks
+  // like one from the keyboard; events without the window they happen in.
+  test("the click leaves shadow roots, counts the taps and names its window", () => {
+    const btn = button({ x: 100, y: 40, width: 60, height: 20 });
+    act("doubleTap", btn);
+    const of = (type: string) => btn.dispatched.filter((e) => e.type === type);
+    expect(of("click").map((e) => e.composed)).toEqual([true, true]);
+    for (const type of ["mousedown", "mouseup", "click"]) {
+      expect(of(type).map((e) => e.detail)).toEqual([1, 2]);
+    }
+    expect(of("dblclick").map((e) => e.detail)).toEqual([2]);
+    for (const event of btn.dispatched) expect(event.view).toBe(globalThis.window);
+  });
+
   // Mutation captured: reading the position again after mousedown.
   test("the pointer stays where it went down when the page moves the element", () => {
     const rect = { x: 100, y: 40, width: 60, height: 20 };
