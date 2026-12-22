@@ -107,6 +107,12 @@ fn mcp_bridge() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
+/// The engine sets this port for the app it opens.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn in_e2e_run() -> bool {
+    std::env::var_os("TAURI_MCP_BRIDGE_PORT").is_some()
+}
+
 fn main() {
     let builder = tauri::Builder::default()
         .manage(Workspace::default())
@@ -119,7 +125,26 @@ fn main() {
         ]);
     #[cfg(debug_assertions)]
     let builder = builder.plugin(mcp_bridge());
-    builder
-        .run(tauri::generate_context!())
-        .expect("error while running the app");
+    // Behind every other window. `alwaysOnBottom` in the configuration has no
+    // effect on a window that macOS is just opening.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let builder = builder.setup(|app| {
+        if in_e2e_run() {
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_always_on_bottom(true)?;
+            }
+        }
+        Ok(())
+    });
+    #[allow(unused_mut)]
+    let mut app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building the app");
+    // macOS activates every app it opens, whatever `focus` says. This keeps a
+    // test run from taking the keyboard from whoever is using the computer.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    if in_e2e_run() {
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+    }
+    app.run(|_, _| {});
 }
