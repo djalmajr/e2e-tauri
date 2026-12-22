@@ -11,7 +11,8 @@ The engine drives the page inside your app's own window, through the WebSocket t
 - Tauri 2, with `tauri-plugin-mcp-bridge` 0.13
 - `e2e` 0.26.1, exactly: the engine interface still changes between versions
 - Node.js 22.22.3 or newer on 22, or 24.8 or newer
-- macOS or Linux. The code for Windows is untested, and the `app` option below does not work there.
+- Bun 1.5, to build this package
+- macOS or Linux. Windows is untested, and the `app` option below does not work there.
 
 ## Install
 
@@ -25,6 +26,7 @@ cd e2e-tauri && bun install && bun run build
 ```json
 {
   "devDependencies": {
+    "@types/node": "^24",
     "e2e": "0.26.1",
     "e2e-tauri": "file:../e2e-tauri"
   }
@@ -33,7 +35,7 @@ cd e2e-tauri && bun install && bun run build
 
 ## Prepare the app
 
-**1. Register the plugin in debug builds only.** Whoever connects to the bridge can run JavaScript in your app, so keep it out of releases and on this machine:
+**1. Register the plugin in debug builds only.** Add `tauri-plugin-mcp-bridge = "0.13"` to `[dependencies]` in `src-tauri/Cargo.toml`. Whoever connects to the bridge can run JavaScript in your app, so keep it out of releases and on this machine:
 
 ```rust
 #[cfg(debug_assertions)]
@@ -60,6 +62,7 @@ The plugin listens on every network interface unless you set `bind_address`. Wit
 ```json
 {
   "identifier": "com.example.my-app.e2e",
+  "build": { "devUrl": null },
   "app": {
     "windows": [
       { "label": "main", "title": "My App (e2e)", "incognito": true }
@@ -70,8 +73,41 @@ The plugin listens on every network interface unless you set `bind_address`. Wit
 
 - The **title** is how the engine recognises the test app. It refuses any other window, so a test run cannot drive the app you have open.
 - **`incognito`** keeps the page's storage apart. On macOS, an app that is not in a bundle keeps `localStorage` in a folder named after its executable, so without this a reset in a test would also clear your own app's data.
+- **`devUrl: null`** puts the built page inside the test app. Without it, a debug build loads the page from your dev server, which is not running.
 - The list of windows replaces the one in the normal file: repeat what you need from it.
 - Files your app writes need their own folder too: see `dataDir` below.
+
+**4. On macOS, keep the test window out of your way.** macOS brings every app it opens to the front, even with `"focus": false`. To keep working while the tests run, change how `main` starts the app:
+
+```rust
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn in_e2e_run() -> bool {
+    std::env::var_os("TAURI_MCP_BRIDGE_PORT").is_some()
+}
+
+// In main, instead of builder.run(...):
+#[cfg(all(debug_assertions, target_os = "macos"))]
+let builder = builder.setup(|app| {
+    use tauri::Manager;
+    if in_e2e_run() {
+        if let Some(window) = app.get_webview_window("main") {
+            window.set_always_on_bottom(true)?;
+        }
+    }
+    Ok(())
+});
+#[allow(unused_mut)]
+let mut app = builder
+    .build(tauri::generate_context!())
+    .expect("error while building the app");
+#[cfg(all(debug_assertions, target_os = "macos"))]
+if in_e2e_run() {
+    app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+}
+app.run(|_, _| {});
+```
+
+Tauri keeps one `setup` function: if you have one, move the first part into it. Add `"focus": false` and `"backgroundThrottling": "disabled"` to the window in `tauri.e2e.conf.json` too, so that macOS does not slow down a page that is covered.
 
 ## Configure
 
@@ -94,7 +130,10 @@ export default defineConfig({
               command: "cargo",
               args: ["build", "--manifest-path", "src-tauri/Cargo.toml"],
               env: {
-                TAURI_CONFIG: readFileSync("src-tauri/tauri.e2e.conf.json", "utf8"),
+                TAURI_CONFIG: readFileSync(
+                  new URL("src-tauri/tauri.e2e.conf.json", import.meta.url),
+                  "utf8",
+                ),
               },
             },
           ],
@@ -106,6 +145,8 @@ export default defineConfig({
   ],
 });
 ```
+
+If your page has a build of its own, run it first: add `{ command: "npm", args: ["run", "build"] }` before `cargo`.
 
 ```ts
 // tests/notes.e2e.ts
@@ -129,7 +170,7 @@ Then run `npx e2e run`. [`examples/minimal`](examples/minimal) is a complete app
 | Way | Who opens and closes the app | Use it when |
 |---|---|---|
 | `app` | The engine | You are starting out |
-| `launch` | Your own command | You already have a script, or you are on Windows |
+| `launch` | Your own command | You already have a script that opens the app |
 | `mode: "attach"` | You | You want to keep the app open between runs |
 
 ### `app`
@@ -148,15 +189,18 @@ launch: {
   command: "bash",
   args: ["scripts/open-app.sh"],
   readyMarker: "app is up",
+  env: { TAURI_MCP_BRIDGE_PORT: "9323" },
   ports: [5173],
 }
 ```
 
 Your command must print `readyMarker` (`E2E_TAURI_READY` by default) once the app is up, stay running, and close the app when it receives SIGTERM. It must also refuse a port in use: here the engine only checks the ports at the end, and fails the run if one is still taken.
 
+The engine does not prepare the app for you here. Open it with `TAURI_MCP_BRIDGE_PORT` equal to `bridgePort`, as above, and build it with `TAURI_CONFIG` set to the content of `tauri.e2e.conf.json`.
+
 ### `attach`
 
-The engine connects to an app that is already open on `bridgePort`, and never starts or stops a process.
+The engine connects to an app that is already open on `bridgePort`, and never starts or stops a process. Build and open that app as described for `launch`.
 
 ## Options
 
@@ -172,7 +216,7 @@ The engine connects to an app that is already open on `bridgePort`, and never st
 | `windowLabel` | `"main"` | Window to test |
 | `resetOnStart` | `false` | Clear the page's storage before the first test |
 | `startTimeoutMs` | `600000` | Time for the builds and the start |
-| `readyTimeoutMs` | `30000` | Time for the page to be ready, and for `afterReady` |
+| `readyTimeoutMs` | `30000` | Time to connect, for the page to be ready, and for `afterReady`. After a reload, the page gets at most 30 seconds |
 | `nodeCap` | `800` | Most elements read from one screen. Raise it for long lists |
 
 Use `afterReady` for what every test needs, such as opening a workspace:
@@ -202,7 +246,8 @@ afterReady: async ({ invoke }) => {
 - **"port … is already in use":** a test app is still open, or another program uses the port. Close it, or set another `bridgePort`.
 - **"title is … expected …":** the app was built without `tauri.e2e.conf.json`, or your code changes the title when it starts.
 - **"the bridge listens on 0.0.0.0":** set `.bind_address("127.0.0.1")`.
-- **The start times out:** read `run.log`. The page may never satisfy `ready`.
+- **"not ready within …":** a build or the app's start took too long. Read `run.log`.
+- **"ready expression never became true":** try the expression in the app's web inspector. An empty window usually means that `devUrl` is still set.
 
 ## Development
 
