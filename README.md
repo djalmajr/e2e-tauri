@@ -87,14 +87,20 @@ fn in_e2e_run() -> bool {
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 fn put_aside(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    let right = |m: &tauri::Monitor| m.position().x + m.size().width as i32;
-    if let Some(monitor) = window.available_monitors()?.iter().max_by_key(|m| right(m)) {
-        let point = monitor.scale_factor() as i32;
-        let bottom = monitor.position().y + monitor.size().height as i32;
-        window.set_position(tauri::PhysicalPosition::new(
-            right(monitor) - point,
-            bottom - 2 * point,
-        ))?;
+    // In points: monitors can have different scale factors.
+    let corner = |m: &tauri::Monitor| {
+        let scale = m.scale_factor();
+        let position = m.position().to_logical::<f64>(scale);
+        let size = m.size().to_logical::<f64>(scale);
+        (position.x + size.width, position.y + size.height)
+    };
+    let monitors = window.available_monitors()?;
+    let rightmost = monitors
+        .iter()
+        .map(corner)
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((right, bottom)) = rightmost {
+        window.set_position(tauri::LogicalPosition::new(right - 1.0, bottom - 2.0))?;
     }
     window.set_ignore_cursor_events(true)?;
     window.set_visible_on_all_workspaces(true)?;
