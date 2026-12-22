@@ -1,0 +1,50 @@
+# Validation
+
+## Scope
+
+Every change to the package, the example or the CI. It adds to the review of the change by someone other than its author; it does not replace it.
+
+## Preconditions
+
+- Bun 1.5.0: `bun --version`
+- Node.js 22.22.3 or newer on 22, or 24.8 or newer: `node --version`
+- For the example: Rust and the [system libraries of Tauri 2](https://v2.tauri.app/start/prerequisites/), and port 9423 free
+- `bun install --frozen-lockfile` done
+
+## Test layers
+
+- unit: `bun run test`
+- integration: covered: unit — `tests/managed-app.test.ts`, `tests/process-group.test.ts` and `tests/lifecycle.test.ts` start real processes
+- contract: `bun run typecheck`
+- e2e: `bun run build && bun run test:example`
+- mutation: manual: for each rule the change adds, remove the rule in a copy and see a named test fail
+
+## Items
+
+1. (required) `bun run typecheck` passes.
+2. (required) `bun run test` passes, and no process it started is left.
+3. (required) `bun run build && bun run typecheck:example` passes.
+4. (required) `bun run test:example` passes on macOS and Linux, and port 9423 is free afterwards. CI runs it in the `app` and `launch` modes.
+5. (required) Each rule the change adds has a test that fails without it.
+6. When `resetOnStart` or the connection changes: the example passes with `E2E_TAURI_MODE=attach`, on an app whose dark theme was on before the run. Only this mode proves `resetOnStart`: the others open an incognito window that has nothing to clear.
+7. When opening or closing the app changes: interrupt a run with Ctrl-C, and close the terminal of another. The app closes and port 9423 is free both times.
+8. When the README changes: every command and snippet in it was run as written.
+
+## Evidence
+
+The output of the CI run on the exact commit, and the command, exit code and counts of each item run by hand, in the pull request.
+
+## Results
+
+- PASS: ran and passed.
+- FAIL: ran and failed.
+- NOT RUN: could run, and did not.
+- BLOCKED: a precondition is missing; the item names which.
+
+The overall result is the worst of the items, in this order: FAIL, BLOCKED, NOT RUN, PASS. A command that exits 0 without running any test is NOT RUN.
+
+## What this does not prove
+
+- Windows: nothing runs there.
+- Apps other than the example: large pages, several windows or a dev server on `ports`.
+- Versions of `e2e` or of the plugin other than the ones locked here.
