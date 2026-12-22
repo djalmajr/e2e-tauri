@@ -18,6 +18,8 @@ function startFakeBridge(): {
   const silence = { on: false };
   let pageMark: string | null = null;
   server = Bun.serve({
+    // On every interface, another process could take 127.0.0.1 on this port.
+    hostname: "127.0.0.1",
     port: 0,
     fetch(req, srv) {
       if (srv.upgrade(req, { data: {} })) return undefined;
