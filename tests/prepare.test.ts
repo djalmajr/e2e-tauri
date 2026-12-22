@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:net";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EngineError } from "e2e/engine";
@@ -158,6 +158,22 @@ describe("spawn mode failures and bounds", () => {
     });
     await engine.prepare!(prepareInfo());
     await engine.finish!(finishInfo(4_000));
+  }, 15_000);
+
+  // Mutation captured: a relative cwd taken from the runner's directory.
+  test("a relative launch.cwd is resolved against the project root", async () => {
+    const engine = await spawnEngine({
+      command: "python3",
+      args: [
+        "-c",
+        `import os\nopen("where", "w").write(os.getcwd())\n${CHILD}`,
+      ],
+      cwd: "nested/dir",
+    });
+    mkdirSync(join(root, "nested/dir"), { recursive: true });
+    await engine.prepare!(prepareInfo());
+    await engine.finish!(finishInfo(4_000));
+    expect(readFileSync(join(root, "nested/dir/where"), "utf8")).toEndWith("nested/dir");
   }, 15_000);
 
   // Mutation captured: not passing info.timeoutMs on (SIGKILL after 30s).

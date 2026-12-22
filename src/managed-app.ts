@@ -1,0 +1,456 @@
+/**
+ * Spawn-mode lifecycle for an app the engine opens itself.
+ *
+ * `start` refuses ports already in use, runs the build commands, opens the
+ * app and waits for the line the bridge plugin prints once it listens. Every
+ * command runs in its own `ProcessGroup`, the only thing here that signals,
+ * so a stranger's process is never touched. A failed or cancelled start
+ * terminates the group it had open.
+ *
+ * `finish` terminates the app's group and verifies that its ports are free.
+ * It rejects when the group survives, when it can no longer be proved ours,
+ * and when a port is still in use. A repeated call returns the first outcome.
+ *
+ * If the runner is interrupted, process hooks signal the open group. Unlike a
+ * launch script, the app has no teardown of its own to finish, so the `exit`
+ * hook kills.
+ */
+import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  BRIDGE_PORT_REFUSAL,
+  BRIDGE_PORT_VARIABLE,
+  isStringRecord,
+  type TauriAppOptions,
+  type TauriCommand,
+} from "./options.ts";
+import {
+  ProcessGroup,
+  type OutputStream,
+  type ProcessExit,
+  type ProcessGroupOptions,
+  type TerminateOutcome,
+} from "./process-group.ts";
+import {
+  addProcessHooks,
+  finishBounds,
+  formatPorts,
+  localPorts,
+  portsInUse,
+  portsStillBound,
+  probePort,
+  settlesWithin,
+  SpawnError,
+  TAIL_LIMIT,
+  type FinishBounds,
+  type LifecyclePort,
+  type ProcessHookTarget,
+} from "./teardown.ts";
+
+export interface ManagedAppOptions
+  extends Pick<ProcessGroupOptions, "listGroup" | "kill"> {
+  readonly app: TauriAppOptions;
+  /** Base of every relative `cwd`. */
+  readonly projectRoot: string;
+  /** New directory for the log and the app's data. */
+  readonly runDir: string;
+  readonly bridgePort: number;
+  /** Extra env for every command, on top of the inherited environment. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Bound for the builds and the app's start together. */
+  readonly startTimeoutMs?: number;
+  /** Bound for each termination-signal wait. */
+  readonly finishTimeoutMs?: number;
+  /** Bound for the port check after the app is gone. */
+  readonly portFreeTimeoutMs?: number;
+  readonly processRef?: ProcessHookTarget;
+  /** Told about what does not fail `finish`; also written to the log. */
+  readonly onWarning?: (message: string) => void;
+}
+
+/** For what a build command leaves running, such as a compiler's helper. */
+const BUILD_LEFTOVERS = { termTimeoutMs: 5_000, killTimeoutMs: 2_000 };
+const CONFIRM_POLL_MS = 100;
+const BRIDGE_LINE = /WebSocket server listening on: (.+):(\d+)$/;
+
+/** Rejects once the start is out of time or cancelled. */
+type Until = <T>(promise: Promise<T>) => Promise<T>;
+
+export class ManagedApp {
+  readonly #options: ManagedAppOptions;
+  readonly #ports: readonly LifecyclePort[];
+  readonly #limits: { finishTimeoutMs: number; portFreeTimeoutMs: number };
+  readonly #startTimeoutMs: number;
+
+  /** The group open now: a build command's, then the app's. */
+  #group: ProcessGroup | null = null;
+  /** How the last termination of `#group` ended. */
+  #outcome: TerminateOutcome | null = null;
+  #appPid: number | null = null;
+  #ready = false;
+  /** What `start` is doing, for the message of a timeout. */
+  #step = "checking the ports";
+  #log: number | null = null;
+  #tail = "";
+  #removeHooks: (() => void) | null = null;
+  #startResult: Promise<{ pid: number; logPath: string }> | null = null;
+  #finishResult: Promise<void> | null = null;
+
+  constructor(options: ManagedAppOptions) {
+    this.#options = options;
+    this.#ports = [
+      { host: "127.0.0.1", port: options.bridgePort },
+      ...localPorts(options.app.ports),
+    ];
+    this.#startTimeoutMs = options.startTimeoutMs ?? 600_000;
+    this.#limits = {
+      finishTimeoutMs: options.finishTimeoutMs ?? 30_000,
+      portFreeTimeoutMs: options.portFreeTimeoutMs ?? 5_000,
+    };
+  }
+
+  /** PID of the app (kept after exit/finish for reporting). */
+  get pid(): number | null {
+    return this.#appPid;
+  }
+
+  get logPath(): string {
+    return join(this.#options.runDir, "run.log");
+  }
+
+  /**
+   * Build, open the app and wait for its bridge. A failure carries its
+   * reason, the log path and the output tail, and leaves nothing running or
+   * says what is. A repeated call returns the first outcome.
+   */
+  start(signal?: AbortSignal): Promise<{ pid: number; logPath: string }> {
+    this.#startResult ??= this.#start(signal);
+    return this.#startResult;
+  }
+
+  /**
+   * Terminate the app and verify its ports are free, within `timeoutMs` when
+   * given. Resolves at once when nothing is open.
+   */
+  finish(options: { readonly timeoutMs?: number } = {}): Promise<void> {
+    if (this.#finishResult === null && this.#group === null) {
+      return Promise.resolve();
+    }
+    this.#finishResult ??= this.#finish(
+      finishBounds(this.#limits, options.timeoutMs),
+    );
+    return this.#finishResult;
+  }
+
+  async #start(
+    signal?: AbortSignal,
+  ): Promise<{ pid: number; logPath: string }> {
+    if (signal?.aborted) {
+      throw new SpawnError("tauri spawn: cancelled before the app started");
+    }
+    const stopped = Promise.withResolvers<never>();
+    stopped.promise.catch(() => {}); // Also rejects while nobody waits.
+    const onAbort = () =>
+      stopped.reject(new SpawnError(`cancelled while ${this.#step}`));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(
+      () =>
+        stopped.reject(
+          new SpawnError(
+            `not ready within ${this.#startTimeoutMs}ms, while ${this.#step}`,
+          ),
+        ),
+      this.#startTimeoutMs,
+    );
+    try {
+      const pid = await this.#open((promise) =>
+        Promise.race([stopped.promise, promise]),
+      );
+      return { pid, logPath: this.logPath };
+    } catch (err) {
+      throw await this.#abandonStart(err as Error);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  async #open(until: Until): Promise<number> {
+    const { app, projectRoot, runDir, bridgePort } = this.#options;
+    const dataDir = join(runDir, "data");
+    mkdirSync(runDir, { recursive: true });
+    mkdirSync(dataDir); // Not recursive: an existing one may not be empty.
+    this.#log = openSync(this.logPath, "w");
+    const appEnv = resolveAppEnv(app, { dataDir, bridgePort });
+    const inherited = definedEntries({ ...process.env, ...this.#options.env });
+    delete inherited[BRIDGE_PORT_VARIABLE]; // For the app alone.
+
+    await until(this.#refuseBusyPorts());
+    for (const [index, command] of (app.build ?? []).entries()) {
+      const name = `build[${index}] ${JSON.stringify(command.command)}`;
+      this.#step = `running ${name}`;
+      const env = { ...inherited, ...command.env };
+      const group = await this.#spawn(name, command, projectRoot, env);
+      const exit = await until(group.exit);
+      const outcome = await until(this.#terminate(BUILD_LEFTOVERS));
+      if (exit.code !== 0) {
+        throw new SpawnError(`${name} failed (${describeExit(exit)})`);
+      }
+      if (outcome !== "gone") {
+        throw new SpawnError(`${name} left processes running`);
+      }
+    }
+
+    // A build can take minutes, or start a server of its own.
+    this.#step = "checking the ports";
+    await until(this.#refuseBusyPorts());
+    const expected = `WebSocket server listening on: 127.0.0.1:${bridgePort}`;
+    this.#step = `waiting for the app to print ${JSON.stringify(expected)}`;
+    const line = Promise.withResolvers<LifecyclePort>();
+    const group = await this.#spawn(
+      `app ${JSON.stringify(app.command)}`,
+      app,
+      projectRoot,
+      { ...inherited, ...appEnv, [BRIDGE_PORT_VARIABLE]: String(bridgePort) },
+      watchBridgeLine(line.resolve),
+    );
+    this.#appPid = group.pid;
+    await this.#waitForBridge(group, line.promise, until);
+    this.#ready = true;
+    return group.pid;
+  }
+
+  async #waitForBridge(
+    group: ProcessGroup,
+    line: Promise<LifecyclePort>,
+    until: Until,
+  ): Promise<void> {
+    const { bridgePort } = this.#options;
+    const bridge = await until(
+      Promise.race([line, group.exit.then(() => null)]),
+    );
+    if (bridge !== null) {
+      const address = formatPorts([bridge]);
+      if (bridge.port !== bridgePort) {
+        throw new SpawnError(
+          `the bridge listens on ${address}, not on port ${bridgePort}: the app must pass ${BRIDGE_PORT_VARIABLE} to the plugin's base_port`,
+        );
+      }
+      if (bridge.host !== "127.0.0.1") {
+        throw new SpawnError(
+          `the bridge listens on ${address}: it runs JavaScript for whoever connects, so the app must use bind_address("127.0.0.1")`,
+        );
+      }
+      while (group.exited === null) {
+        const probe = await until(probePort(bridge));
+        if (probe === "open" && group.exited === null) return;
+        await until(settlesWithin(group.exit, CONFIRM_POLL_MS));
+      }
+    }
+    throw new SpawnError(
+      `the app exited before its bridge was up (${describeExit(await group.exit)})`,
+    );
+  }
+
+  async #refuseBusyPorts(): Promise<void> {
+    const [busy] = await portsInUse(this.#ports);
+    if (busy === undefined) return;
+    throw new SpawnError(
+      `port ${formatPorts([busy])} is already in use; refusing to drive an app this run did not start`,
+    );
+  }
+
+  async #spawn(
+    name: string,
+    command: Pick<TauriCommand, "command" | "args" | "cwd">,
+    projectRoot: string,
+    env: Readonly<Record<string, string>>,
+    onOutput?: (text: string, stream: OutputStream) => void,
+  ): Promise<ProcessGroup> {
+    const cwd = resolve(projectRoot, command.cwd ?? "");
+    const { listGroup, kill, processRef } = this.#options;
+    this.#removeHooks ??= addProcessHooks(processRef ?? process, {
+      SIGINT: () => this.#group?.signalNow("SIGTERM"),
+      SIGTERM: () => this.#group?.signalNow("SIGTERM"),
+      exit: () => this.#group?.signalNow("SIGKILL"),
+    });
+    try {
+      this.#group = await ProcessGroup.spawn({
+        command: command.command,
+        args: command.args,
+        cwd,
+        env,
+        listGroup,
+        kill,
+        onOutput: (text, stream) => {
+          this.#write(text);
+          onOutput?.(text, stream);
+        },
+      });
+    } catch (err) {
+      // A missing cwd is reported as if the command were missing: name both.
+      throw new SpawnError(
+        `${name} in ${JSON.stringify(cwd)}: ${(err as Error).message}`,
+      );
+    }
+    this.#outcome = null;
+    return this.#group;
+  }
+
+  async #terminate(limits: {
+    termTimeoutMs: number;
+    killTimeoutMs: number;
+  }): Promise<TerminateOutcome> {
+    if (this.#group === null) return "gone";
+    const outcome = await this.#group.terminate(limits);
+    this.#outcome = outcome;
+    if (outcome === "gone") this.#group = null;
+    return outcome;
+  }
+
+  /** Leave nothing of ours running after a failed start, or say what is. */
+  async #abandonStart(cause: Error): Promise<SpawnError> {
+    const { finishTimeoutMs } = this.#limits;
+    let reason = cause.message;
+    if (this.#group !== null) {
+      const { pid } = this.#group;
+      // A build's leftovers already had their chance to end.
+      const outcome =
+        this.#outcome ??
+        (await this.#terminate({
+          termTimeoutMs: finishTimeoutMs,
+          killTimeoutMs: finishTimeoutMs,
+        }));
+      if (outcome !== "gone") reason += `; ${describeLeftover(pid, outcome)}`;
+    }
+    this.#write(`\ntauri spawn: ${reason}\n`, false);
+    this.#release();
+    return new SpawnError(
+      `tauri spawn: ${reason}; log: ${this.logPath}\n--- output tail ---\n${this.#tail || "(no output)"}`,
+      { cause },
+    );
+  }
+
+  async #finish(bounds: FinishBounds): Promise<void> {
+    const fail = (reason: string) => {
+      this.#release();
+      return new SpawnError(
+        `tauri spawn finish: ${reason}; log: ${this.logPath}`,
+      );
+    };
+    const pid = this.#group?.pid;
+    const ownExit = this.#group?.exited ?? null;
+    if (ownExit !== null) {
+      const warning = `tauri spawn finish: the app (pid ${pid}) had already exited on its own (${describeExit(ownExit)}); log: ${this.logPath}`;
+      this.#write(`\n${warning}\n`);
+      this.#options.onWarning?.(warning);
+    }
+    const outcome = await this.#terminate({
+      termTimeoutMs: bounds.termMs,
+      killTimeoutMs: bounds.killMs,
+    });
+    if (outcome !== "gone") throw fail(describeLeftover(pid, outcome));
+    // An app that never became ready never owned the ports.
+    const bound = this.#ready
+      ? await portsStillBound(this.#ports, bounds.portsMs)
+      : [];
+    if (bound.length > 0) {
+      throw fail(
+        `ports still in use after the app (pid ${pid}) ended: ${formatPorts(bound)}; a process it started may still be running`,
+      );
+    }
+    this.#release();
+  }
+
+  #write(text: string, keep = true): void {
+    if (keep) this.#tail = (this.#tail + text).slice(-TAIL_LIMIT);
+    if (this.#log === null) return;
+    try {
+      appendFileSync(this.#log, text);
+    } catch (err) {
+      // A full disk must not stop the run, nor hide the reason for a failure.
+      this.#closeLog();
+      this.#tail = `${this.#tail}\n${(err as Error).message}\n`;
+    }
+  }
+
+  #closeLog(): void {
+    if (this.#log !== null) closeSync(this.#log);
+    this.#log = null;
+  }
+
+  /** The hooks stay while a group of ours may still be running. */
+  #release(): void {
+    this.#closeLog();
+    if (this.#group !== null) return;
+    this.#removeHooks?.();
+    this.#removeHooks = null;
+  }
+}
+
+function describeExit({ code, signal }: ProcessExit): string {
+  return signal === null ? `exit code ${code}` : `signal ${signal}`;
+}
+
+function describeLeftover(
+  pid: number | undefined,
+  outcome: Exclude<TerminateOutcome, "gone">,
+): string {
+  return outcome === "survived"
+    ? `process group ${pid} is still alive after SIGKILL`
+    : `process group ${pid} could not be proved to belong to this run, so nothing was signalled from then on; it may still be running`;
+}
+
+function definedEntries(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
+  );
+}
+
+function resolveAppEnv(
+  { env }: TauriAppOptions,
+  run: { readonly dataDir: string; readonly bridgePort: number },
+): Readonly<Record<string, string>> {
+  if (typeof env !== "function") return env ?? {};
+  let result: unknown;
+  try {
+    result = env(run);
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw new SpawnError(`tauri({ app.env }) threw: ${detail}`, { cause });
+  }
+  // A promise has no entries of its own and would pass for an empty record.
+  if (
+    !isStringRecord(result) ||
+    Object.prototype.toString.call(result) !== "[object Object]"
+  ) {
+    throw new SpawnError("tauri({ app.env }) must return a record of strings");
+  }
+  if (Object.hasOwn(result, BRIDGE_PORT_VARIABLE)) {
+    throw new SpawnError(`tauri({ app.env }) ${BRIDGE_PORT_REFUSAL}`);
+  }
+  return { ...result };
+}
+
+/**
+ * Reports the first complete bridge line. One buffer per stream, so that the
+ * other stream's output cannot break the line.
+ */
+function watchBridgeLine(
+  onLine: (address: LifecyclePort) => void,
+): (text: string, stream: OutputStream) => void {
+  const pending = { stdout: "", stderr: "" };
+  return (text, stream) => {
+    const lines = (pending[stream] + text).split("\n");
+    // The end of a long line is enough: the match is anchored there.
+    pending[stream] = lines.pop()!.slice(-TAIL_LIMIT);
+    for (const line of lines) {
+      const match = BRIDGE_LINE.exec(line.trimEnd());
+      if (match !== null) onLine({ host: match[1]!, port: Number(match[2]) });
+    }
+  };
+}

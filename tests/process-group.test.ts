@@ -10,7 +10,6 @@ import {
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readProcessStartTime } from "../src/lifecycle.ts";
 import {
   listProcessGroup,
   ProcessGroup,
@@ -67,6 +66,17 @@ afterEach(async () => {
   }
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+function readProcessStartTime(pid: number): string | null {
+  try {
+    const text = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], {
+      encoding: "utf8",
+    });
+    return text.trim() || null;
+  } catch {
+    return null;
+  }
+}
 
 function track(pid: number): void {
   const startTime = readProcessStartTime(pid);
@@ -220,6 +230,21 @@ for fd, data in [(1, b"\\xe2\\x96"), (2, b"\\xc3"), (1, b"\\xb6"), (2, b"\\xa9")
     expect(output()).toBe("▶é");
   });
 
+  test("output is told apart by stream", async () => {
+    const seen = { stdout: "", stderr: "" };
+    const { group } = await open(
+      "sh",
+      ["-c", "echo out; echo err >&2"],
+      {
+        onOutput: (text, stream) => {
+          seen[stream] += text;
+        },
+      },
+    );
+    await group.exit;
+    expect(seen).toEqual({ stdout: "out\n", stderr: "err\n" });
+  });
+
   test("members are recorded before spawn returns to the caller", async () => {
     const table = fakeTable([member(1000, "ours")]);
     const pending = ProcessGroup.spawn({
@@ -271,6 +296,39 @@ describe("real groups", () => {
     expect(await group.exit).toEqual({ code: null, signal: "SIGKILL" });
     expect(await waitUntil(() => !running(grandchild))).toBe(true);
   });
+
+  test("output held by an escaped descendant does not keep the runner alive", async () => {
+    const child = Bun.spawn({
+      cmd: [
+        process.execPath,
+        "-e",
+        `
+import { ProcessGroup } from ${JSON.stringify(MODULE)};
+const group = await ProcessGroup.spawn({
+  command: "python3",
+  args: ["-c", ${JSON.stringify(LEAVES_ESCAPED)}],
+  env: { PATH: process.env.PATH, HOME: process.env.HOME },
+  onOutput: (text) => process.stdout.write(text),
+});
+await group.exit;
+console.log(await group.terminate({ termTimeoutMs: 1000, killTimeoutMs: 1000 }));
+`,
+      ],
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    try {
+      const code = await Promise.race([child.exited, Bun.sleep(8_000)]);
+      expect(code).toBe(0);
+    } finally {
+      child.kill("SIGKILL");
+    }
+    const output = await new Response(child.stdout).text();
+    const escaped = Number(/escaped=(\d+);/.exec(output)?.[1]);
+    track(escaped);
+    expect(output).toEndWith("gone\n");
+    expect(running(escaped)).toBe(true); // It was still holding the output.
+  }, 15_000);
 
   test("no timer is pending once terminate resolves", async () => {
     const pending = new Set<unknown>();

@@ -490,6 +490,17 @@ describe("the command dies and the app stays", () => {
   }, 10_000);
 });
 
+describe("port check after the exit", () => {
+  // Mutation captured: counting every connect error as a free port.
+  test("a port that cannot be proved free fails finish", async () => {
+    const port = { host: "no-such-host.invalid", port: 1 };
+    const { lifecycle } = fakeChild(READY, { ports: [port], portFreeTimeoutMs: 100 });
+    await lifecycle.start();
+    trackPid(lifecycle);
+    await expect(lifecycle.finish()).rejects.toThrow("no-such-host.invalid:1");
+  });
+});
+
 describe("finish budget", () => {
   // Mutation captured: ignoring timeoutMs.
   test("a child ignoring SIGTERM is dead within a 3000ms budget", async () => {

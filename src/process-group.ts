@@ -11,6 +11,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { settlesWithin, sleep } from "./teardown.ts";
 
 export interface GroupMember {
   readonly pid: number;
@@ -24,6 +25,8 @@ export interface ProcessExit {
   readonly signal: NodeJS.Signals | null;
 }
 
+export type OutputStream = "stdout" | "stderr";
+
 export type TerminateOutcome = "gone" | "survived" | "unproven";
 
 export interface ProcessGroupOptions {
@@ -32,8 +35,8 @@ export interface ProcessGroupOptions {
   readonly cwd?: string;
   /** Complete environment of the command: nothing else is inherited. */
   readonly env: Readonly<Record<string, string>>;
-  /** Receives stdout and stderr, decoded as UTF-8. */
-  readonly onOutput?: (text: string) => void;
+  /** Receives the output, decoded as UTF-8 and told apart by stream. */
+  readonly onOutput?: (text: string, stream: OutputStream) => void;
   /** Members of a group, or null when they cannot be listed. */
   readonly listGroup?: (pgid: number) => readonly GroupMember[] | null;
   readonly kill?: (pid: number, signal: NodeJS.Signals) => void;
@@ -45,9 +48,6 @@ const OUTPUT_GRACE_MS = 250;
 
 /** `unlisted`: ours, because the command has not exited, but not listable. */
 type GroupState = "live" | "gone" | "unlisted" | "unproven";
-
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const memberKey = (member: GroupMember) => `${member.pid} ${member.startTime}`;
 
@@ -62,6 +62,7 @@ export class ProcessGroup {
   readonly #listGroup: (pgid: number) => readonly GroupMember[] | null;
   readonly #kill: (pid: number, signal: NodeJS.Signals) => void;
   #known: ReadonlySet<string> = new Set();
+  readonly #output: Readable[] = [];
   #exited: ProcessExit | null = null;
   /** The group emptied and its id may belong to someone else by now. */
   #ended = false;
@@ -101,8 +102,11 @@ export class ProcessGroup {
     this.pid = pid;
     this.#listGroup = options.listGroup ?? listProcessGroup;
     this.#kill = options.kill ?? ((target, signal) => process.kill(target, signal));
-    for (const stream of [child.stdout, child.stderr]) {
-      if (stream !== null) forwardText(stream, options.onOutput);
+    for (const name of ["stdout", "stderr"] as const) {
+      const stream = child[name];
+      if (stream === null) continue;
+      forwardText(stream, (text) => options.onOutput?.(text, name));
+      this.#output.push(stream);
     }
     this.exit = new Promise((resolve) => {
       child.once("exit", (code, signal) => {
@@ -146,7 +150,8 @@ export class ProcessGroup {
 
   /**
    * SIGTERM, then SIGKILL, to every member of the group, descendants left
-   * behind by the command included. Concurrent calls share one run.
+   * behind by the command included. Concurrent calls share one run. Once
+   * the group is gone, output still held open is no longer read.
    */
   terminate(options: {
     termTimeoutMs: number;
@@ -166,9 +171,15 @@ export class ProcessGroup {
       ["SIGTERM", options.termTimeoutMs],
       ["SIGKILL", options.killTimeoutMs],
     ]);
-    if (outcome === "gone") this.#ended = true;
-    // Lets the output grace timer finish before the caller moves on.
+    // Lets the last output arrive and the grace timer finish.
     if (this.#exited !== null) await this.exit;
+    if (outcome === "gone") {
+      this.#ended = true;
+      // The command can be a zombie whose `exit` event is still to come.
+      await settlesWithin(this.exit, OUTPUT_GRACE_MS);
+      // A descendant that escaped can hold these open and, with them, us.
+      for (const stream of this.#output) stream.destroy();
+    }
     return outcome;
   }
 
@@ -231,11 +242,11 @@ function startError(command: string, cause: unknown): Error {
 
 function forwardText(
   stream: Readable,
-  onOutput: ((text: string) => void) | undefined,
+  onText: (text: string) => void,
 ): void {
   const decoder = new StringDecoder("utf8");
   const emit = (text: string) => {
-    if (text !== "") onOutput?.(text);
+    if (text !== "") onText(text);
   };
   // Read even without a listener: a full pipe would block the command.
   stream.on("data", (chunk: Buffer) => emit(decoder.write(chunk)));
