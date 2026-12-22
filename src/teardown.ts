@@ -13,6 +13,9 @@ export interface ProcessHookTarget {
   on(event: string, listener: () => void): unknown;
   off?(event: string, listener: () => void): unknown;
   removeListener?(event: string, listener: () => void): unknown;
+  listenerCount?(event: string): number;
+  readonly pid?: number;
+  kill?(pid: number, signal: string): unknown;
 }
 
 /** Characters of output kept for error messages and for output searches. */
@@ -165,4 +168,20 @@ export function addProcessHooks(
       off?.call(target, event, hook);
     }
   };
+}
+
+/**
+ * Ends the handling of a signal as if `hook` had never been there: with no
+ * other listener left, the process gets the signal again and its default.
+ * With one, that listener decides, be it the host's or another app's hook.
+ */
+export function yieldSignal(
+  target: ProcessHookTarget,
+  signal: string,
+  hook: () => void,
+): void {
+  (target.off ?? target.removeListener)?.call(target, signal, hook);
+  if (target.listenerCount?.(signal) === 0 && target.pid !== undefined) {
+    target.kill?.(target.pid, signal);
+  }
 }

@@ -1,9 +1,12 @@
 import {
+  afterAll,
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
   setSystemTime,
+  spyOn,
   test,
 } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -18,6 +21,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import * as net from "node:net";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +34,7 @@ import {
 } from "../src/index.ts";
 import { ManagedApp, type ManagedAppOptions } from "../src/managed-app.ts";
 import { listProcessGroup } from "../src/process-group.ts";
+import * as teardown from "../src/teardown.ts";
 import { isPortFree } from "../src/teardown.ts";
 
 /**
@@ -359,6 +364,19 @@ ${UP}${HOLD}`,
   }, 20_000);
 });
 
+test("a probe that runs out of time does not make a port free", async () => {
+  // A socket that never connects, as one whose packets are dropped.
+  const connect = spyOn(net, "connect").mockImplementation(
+    (() => new net.Socket()) as never,
+  );
+  try {
+    expect(await isPortFree("127.0.0.1", bridgePort, 50)).toBe(false);
+    expect(connect).toHaveBeenCalledTimes(1);
+  } finally {
+    connect.mockRestore();
+  }
+});
+
 describe("build", () => {
   test("a failing build reports its code and output, and opens no app", async () => {
     const { prepare, finish } = openEngine({
@@ -609,8 +627,9 @@ describe("finish", () => {
 describe("ManagedApp", () => {
   function managed(app: TauriAppOptions, extra: Partial<ManagedAppOptions> = {}) {
     const emitter = new EventEmitter();
+    const warnings: string[] = [];
     const hooks = () =>
-      ["SIGINT", "SIGTERM", "exit"].map((event) => emitter.listenerCount(event));
+      ["SIGINT", "SIGTERM", "SIGHUP", "exit"].map((event) => emitter.listenerCount(event));
     const instance = new ManagedApp({
       app,
       projectRoot: root,
@@ -618,10 +637,13 @@ describe("ManagedApp", () => {
       bridgePort,
       startTimeoutMs: 10_000,
       processRef: emitter,
+      onWarning: (message) => warnings.push(message),
       ...extra,
     });
-    return { instance, emitter, hooks };
+    return { instance, emitter, hooks, warnings };
   }
+  const ALL_HOOKS = [1, 1, 1, 1];
+  const NO_HOOKS = [0, 0, 0, 0];
 
   for (const [name, left, message] of [
     ["unproven", "stranger", /could not be proved to belong to this run.*nothing was signalled/],
@@ -630,7 +652,7 @@ describe("ManagedApp", () => {
     test(`finish rejects a group that is ${name}`, async () => {
       let fake = false;
       const signals: string[] = [];
-      const { instance } = managed(python("app", UP + HOLD), {
+      const { instance, hooks } = managed(python("app", UP + HOLD), {
         listGroup: (pgid) =>
           fake && left === "stranger"
             ? [{ pid: pgid, startTime: "another", zombie: false }]
@@ -646,6 +668,7 @@ describe("ManagedApp", () => {
         .finish({ timeoutMs: 1_500 })
         .catch((err: unknown) => err as Error);
       process.kill(-pid, "SIGKILL");
+      expect(hooks()).toEqual(ALL_HOOKS); // It may still be running.
       expect((error as Error).message).toMatch(message);
       expect((error as Error).message).toContain(String(pid));
       expect((error as Error).message).toContain(instance.logPath);
@@ -658,15 +681,15 @@ describe("ManagedApp", () => {
       build: [python("build", `while not os.path.exists("go"): time.sleep(0.02)`)],
       ...python("app", UP + HOLD),
     });
-    expect(hooks()).toEqual([0, 0, 0]);
+    expect(hooks()).toEqual(NO_HOOKS);
     const starting = instance.start();
     expect(await waitUntil(() => pidOf("build") > 0)).toBe(true);
-    expect(hooks()).toEqual([1, 1, 1]);
+    expect(hooks()).toEqual(ALL_HOOKS);
     writeFileSync(join(root, "go"), "");
     await starting;
-    expect(hooks()).toEqual([1, 1, 1]);
+    expect(hooks()).toEqual(ALL_HOOKS);
     await instance.finish();
-    expect(hooks()).toEqual([0, 0, 0]);
+    expect(hooks()).toEqual(NO_HOOKS);
   }, 20_000);
 
   test("a failed start removes the hooks", async () => {
@@ -675,12 +698,81 @@ describe("ManagedApp", () => {
       command: "true",
     });
     await expect(instance.start()).rejects.toThrow("exit code 3");
-    expect(hooks()).toEqual([0, 0, 0]);
+    expect(hooks()).toEqual(NO_HOOKS);
+  }, 20_000);
+
+  test("a build leftover that cannot be ended fails the start", async () => {
+    let listing = 0;
+    const { instance } = managed(
+      { build: [python("build", CHILD)], ...python("app", UP + HOLD) },
+      {
+        // Once the command is gone, its child is never the same one twice.
+        listGroup: (pgid) =>
+          listProcessGroup(pgid)?.some(({ pid }) => pid === pgid)
+            ? listProcessGroup(pgid)
+            : [{ pid: pgid, startTime: String(listing++), zombie: false }],
+      },
+    );
+    try {
+      await expect(instance.start()).rejects.toThrow(
+        /build\[0\] "python3" left processes running.*could not be proved/,
+      );
+      expect(startedNames()).toEqual(["build", "child"]);
+    } finally {
+      process.kill(pidOf("child"), "SIGKILL");
+    }
+  }, 20_000);
+
+  test("an app that exits while its port is confirmed is not ready", async () => {
+    const probe = spyOn(teardown, "probePort");
+    const { instance } = managed(
+      python(
+        "app",
+        `${UP}while not os.path.exists("go"): time.sleep(0.02)\nsys.exit(6)`,
+      ),
+    );
+    probe.mockImplementation(async ({ port }) => {
+      if (!startedNames().includes("app")) return "free";
+      expect(port).toBe(bridgePort);
+      writeFileSync(join(root, "go"), "");
+      expect(await waitUntil(() => !running(pidOf("app")))).toBe(true);
+      await Bun.sleep(100);
+      return "open"; // Someone else took the port.
+    });
+    try {
+      await expect(instance.start()).rejects.toThrow("exit code 6");
+    } finally {
+      probe.mockRestore();
+    }
+  }, 20_000);
+
+  test("the time limit's timer ends with the start", async () => {
+    const { setTimeout: set, clearTimeout: clear } = globalThis;
+    const limits = new Set<unknown>();
+    globalThis.setTimeout = ((run: () => void, ms?: number) => {
+      const timer = set(run, ms);
+      if (ms === 54_321) limits.add(timer);
+      return timer;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((timer: Timer) => {
+      if (limits.delete(timer)) cleared++;
+      clear(timer);
+    }) as typeof clearTimeout;
+    let cleared = 0;
+    try {
+      const { instance } = managed(python("app", UP + HOLD), { startTimeoutMs: 54_321 });
+      await instance.start();
+      expect([cleared, limits.size]).toEqual([1, 0]);
+      await instance.finish();
+    } finally {
+      globalThis.setTimeout = set;
+      globalThis.clearTimeout = clear;
+    }
   }, 20_000);
 
   for (const event of ["SIGINT", "SIGTERM"]) {
     test(`${event} sends SIGTERM to the app and its child`, async () => {
-      const { instance, emitter } = managed(
+      const { instance, emitter, warnings } = managed(
         python(
           "app",
           `
@@ -696,10 +788,34 @@ ${CHILD}${UP}${HOLD}`,
       expect(
         await waitUntil(() => !running(pidOf("app")) && !running(pidOf("child"))),
       ).toBe(true);
+      await Bun.sleep(50);
       await instance.finish();
-      expect(readFileSync(instance.logPath, "utf8")).toContain("CLEAN EXIT");
+      const log = readFileSync(instance.logPath, "utf8");
+      expect(log).toContain("CLEAN EXIT");
+      // It was us who ended it.
+      expect(log).not.toContain("on its own");
+      expect(warnings).toEqual([]);
     }, 20_000);
   }
+
+  test("an app that crashed before the interruption is still a warning", async () => {
+    // Its child is left for the hook to signal.
+    const { instance, emitter, warnings } = managed(
+      python(
+        "app",
+        `${CHILD}${UP}while not os.path.exists("go"): time.sleep(0.02)\nsys.exit(9)`,
+      ),
+    );
+    await instance.start();
+    writeFileSync(join(root, "go"), "");
+    expect(await waitUntil(() => !running(pidOf("app")))).toBe(true);
+    await Bun.sleep(50);
+    emitter.emit("SIGINT");
+    expect(await waitUntil(() => !running(pidOf("child")))).toBe(true);
+    await instance.finish();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("already exited on its own (exit code 9)");
+  }, 20_000);
 
   test("the exit hook kills an app that ignores SIGTERM", async () => {
     const { instance, emitter } = managed(python("app", IGNORE_TERM + UP + HOLD));
@@ -707,5 +823,107 @@ ${CHILD}${UP}${HOLD}`,
     emitter.emit("exit");
     expect(await waitUntil(() => !running(pidOf("app")), 2_000)).toBe(true);
     await instance.finish();
+  }, 20_000);
+});
+
+describe("SIGHUP to the runner alone, as when its terminal closes", () => {
+  // Compiled inside the project, where the package's imports resolve.
+  const project = join(import.meta.dir, "..");
+  const dist = join(project, ".tmp", `test-dist-${process.pid}`);
+
+  beforeAll(() => {
+    execFileSync(
+      process.execPath,
+      [
+        join(project, "node_modules/typescript/bin/tsc"),
+        "-p",
+        join(project, "tsconfig.build.json"),
+        "--outDir",
+        dist,
+      ],
+      { stdio: "inherit" },
+    );
+  }, 60_000);
+  afterAll(() => rmSync(dist, { recursive: true, force: true }));
+
+  /** A Node process that opens `ports.length` apps and then waits. */
+  async function openRunner(ports: readonly number[], extra = "") {
+    const script = join(root, "runner.mjs");
+    writeFileSync(
+      script,
+      `
+import { tauri } from ${JSON.stringify(join(dist, "index.js"))};
+${extra}
+const signal = new AbortController().signal;
+const engines = ${JSON.stringify(ports)}.map((bridgePort) => tauri({
+  bridgePort,
+  expectedTitle: "Sample App (e2e)",
+  ready: "true",
+  app: ${JSON.stringify(python("app", IGNORE_TERM + UP + HOLD))},
+}));
+const log = (line) => console.log(line);
+for (const engine of engines) {
+  await engine.prepare({ projectRoot: ${JSON.stringify(root)}, slots: 1, env: {}, signal, log });
+}
+console.log("runner ready");
+process.stdin.resume();
+process.stdin.once("end", async () => {
+  for (const engine of engines) await engine.finish({ timeoutMs: 5000, log });
+  process.exit(0);
+});
+`,
+    );
+    const runner = Bun.spawn(["node", script], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    let text = "";
+    void (async () => {
+      const decoder = new TextDecoder();
+      for await (const chunk of runner.stdout) text += decoder.decode(chunk);
+    })();
+    const ready = await waitUntil(() => text.includes("runner ready"));
+    if (!ready) runner.kill("SIGKILL");
+    expect(ready).toBe(true);
+    return { runner, output: () => text };
+  }
+
+  const appsRunning = () => startedEntries().filter(({ pid }) => running(pid));
+
+  for (const count of [1, 2]) {
+    test(`ends ${count} app(s), and the runner by the same signal`, async () => {
+      const ports = [bridgePort, await freePort()].slice(0, count);
+      const { runner } = await openRunner(ports);
+      try {
+        expect(appsRunning()).toHaveLength(count);
+        runner.kill("SIGHUP");
+        await Promise.race([runner.exited, Bun.sleep(5_000)]);
+        expect(runner.signalCode).toBe("SIGHUP");
+        expect(await waitUntil(() => appsRunning().length === 0, 2_000)).toBe(true);
+      } finally {
+        runner.kill("SIGKILL");
+      }
+    }, 20_000);
+  }
+
+  test("leaves the runner to its own listener", async () => {
+    const { runner, output } = await openRunner(
+      [bridgePort],
+      `process.on("SIGHUP", () => console.log("listener called"));`,
+    );
+    try {
+      runner.kill("SIGHUP");
+      expect(await waitUntil(() => appsRunning().length === 0, 2_000)).toBe(true);
+      await Bun.sleep(300);
+      expect(runner.exitCode).toBeNull();
+      expect(runner.signalCode).toBeNull();
+      await runner.stdin.end();
+      expect(await runner.exited).toBe(0);
+      expect(output().match(/listener called/g)).toHaveLength(1);
+      expect(output()).not.toContain("on its own"); // We ended the app.
+    } finally {
+      runner.kill("SIGKILL");
+    }
   }, 20_000);
 });

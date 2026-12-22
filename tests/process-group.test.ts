@@ -411,6 +411,32 @@ describe("proof of identity", () => {
     expect(table.signals).toEqual([]);
   });
 
+  // Mutation captured: giving up on the first listing that fails, which a busy
+  // machine makes common.
+  test("a listing that fails for a while does not decide the end", async () => {
+    const { group, table } = await exitedGroup([member(1000, "ours")]);
+    table.members = null;
+    const ending = group.terminate({ termTimeoutMs: 5_000, killTimeoutMs: 100 });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(table.signals).toEqual([]);
+    table.members = [];
+    expect(await ending).toBe("gone");
+    expect(table.signals).toEqual([]);
+  });
+
+  // Mutation captured: losing the signal that could not be sent at first.
+  test("a group listed again late still gets its SIGTERM, once", async () => {
+    const { group, table } = await exitedGroup([member(1000, "ours")]);
+    table.members = null;
+    const ending = group.terminate({ termTimeoutMs: 5_000, killTimeoutMs: 100 });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    table.members = [member(1000, "ours")];
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    table.members = [];
+    expect(await ending).toBe("gone");
+    expect(table.signals).toEqual([[-group.pid, "SIGTERM"]]);
+  });
+
   test("an unlistable group is still signalled while the command runs", async () => {
     const table = fakeTable(null);
     const { group } = await open("sleep", ["60"], table);
@@ -477,11 +503,51 @@ describe("terminate", () => {
   test("ESRCH is not an error", async () => {
     const { group, table } = await running();
     table.onKill = () => {
-      table.members = [];
+      table.members = [member(1000, "ours", true)];
       throw errno("ESRCH");
     };
     expect(await group.terminate(QUICK)).toBe("gone");
     expect(table.signals).toEqual([[-group.pid, "SIGTERM"]]);
+  });
+
+  test("an empty listing while the command runs does not end the group", async () => {
+    const table = fakeTable([]);
+    const { group } = await open("sleep", ["60"], table);
+    expect(group.alive()).toBeNull();
+    expect(await group.terminate(QUICK)).toBe("unproven");
+    expect(table.signals).toEqual([
+      [-group.pid, "SIGTERM"],
+      [-group.pid, "SIGKILL"],
+    ]);
+    expect(group.exited).toBeNull();
+  });
+
+  test("an empty listing ends the group once the command exits", async () => {
+    const { group } = await open("sleep", ["60"], { listGroup: () => [] });
+    expect(await group.terminate(QUICK)).toBe("gone");
+    expect(group.exited).toEqual({ code: null, signal: "SIGTERM" });
+  });
+
+  test("a command that ends in the last wait is gone, not unproven", async () => {
+    const { group } = await open("sleep", ["60"], {
+      listGroup: () => [],
+      kill: (pid, signal) => {
+        // Reaches the command just after the last look at the group.
+        if (signal === "SIGKILL") setTimeout(() => process.kill(pid, signal), 100);
+      },
+    });
+    expect(
+      await group.terminate({ termTimeoutMs: 50, killTimeoutMs: 50 }),
+    ).toBe("gone");
+  });
+
+  test("a group that ends normally is gone without extra waiting", async () => {
+    const { group } = await open("sleep", ["60"]);
+    const begun = performance.now();
+    expect(
+      await group.terminate({ termTimeoutMs: 5_000, killTimeoutMs: 5_000 }),
+    ).toBe("gone");
+    expect(performance.now() - begun).toBeLessThan(1_000);
   });
 
   test("EPERM counts as not signalled", async () => {
@@ -510,7 +576,7 @@ describe("terminate", () => {
   test("concurrent calls share one run; a call after gone does nothing", async () => {
     const { group, table } = await running();
     table.onKill = () => {
-      table.members = [];
+      table.members = [member(1000, "ours", true)];
     };
     const first = group.terminate(QUICK);
     expect(group.terminate(QUICK)).toBe(first);
@@ -536,9 +602,11 @@ describe("listProcessGroup", () => {
     expect(listProcessGroup(group.pid)).toEqual([]);
   });
 
+  /** Maps a pid to its stat text, or to the code its read fails with. */
+  type ProcTable = Record<string, string>;
   interface Fixture {
-    /** Maps a pid to its stat text, or to the code its read fails with. */
-    readonly proc?: Record<string, string>;
+    /** One table, or one per reading; the last one stays. */
+    readonly proc?: ProcTable | readonly ProcTable[];
     /** Shell source of the `ps` on the PATH; without it there is none. */
     readonly ps?: string;
   }
@@ -560,12 +628,13 @@ describe("listProcessGroup", () => {
 import { mock, test } from "bun:test";
 import * as fs from "node:fs";
 const real = { ...fs };
-let proc;
+let proc, tables;
 mock.module("node:fs", () => ({
   ...real,
   existsSync: (path) => path === "/proc/self/stat" ? proc !== undefined : real.existsSync(path),
   readdirSync: (path) => {
     if (path !== "/proc") throw new Error("unexpected " + path);
+    proc = tables.length > 1 ? tables.shift() : tables[0];
     return ["self", "meminfo", ...Object.keys(proc)];
   },
   readFileSync: (path) => {
@@ -578,6 +647,7 @@ test("list", async () => {
   const { listProcessGroup } = await import(${JSON.stringify(MODULE)});
   const results = ${JSON.stringify(fixtures)}.map((fixture) => {
     proc = fixture.proc;
+    tables = [fixture.proc].flat();
     process.env.PS_FIXTURE = fixture.ps ?? "";
     process.env.PATH = fixture.ps === undefined ? ${JSON.stringify(dir)} : ${JSON.stringify(bin)};
     return listProcessGroup(50);
@@ -596,8 +666,8 @@ test("list", async () => {
   }
 
   /** Fields 3 to 24 of /proc/<pid>/stat. */
-  const fields = (state: string, pgrp: number, startTime: string) =>
-    [state, 1, pgrp, ...Array(16).fill(7), startTime, 8, 9].join(" ");
+  const fields = (state: string, pgrp: number, startTime: string, threads = 1) =>
+    [state, 1, pgrp, ...Array(14).fill(7), threads, 0, startTime, 8, 9].join(" ");
 
   test("/proc: names that imitate the fields, zombies, and processes that vanish", () => {
     expect(
@@ -617,6 +687,30 @@ test("list", async () => {
       ],
     ]);
   }, FIXTURE_TIMEOUT_MS);
+
+  describe("/proc read while processes come and go", () => {
+    const child = [{ pid: 51, startTime: "222", zombie: false }];
+    const lost = { "50": "ENOENT" };
+    const found = { "50": "ENOENT", "51": `51 (child) ${fields("S", 50, "222")}` };
+    const zombie = { "49": `49 (z) ${fields("Z", 50, "111")}`, ...lost };
+    for (const [name, proc, expected] of [
+      ["a child seen in the second reading is listed", [lost, found], child],
+      ["a child seen in the third reading is listed", [lost, lost, found], child],
+      ["three readings that lose a process are no listing", [lost, lost, lost, found], null],
+      ["a reading with only a zombie left is taken again", [zombie, found], child],
+      ["an empty reading that lost nothing is final", [{ "9": `9 (x) ${fields("S", 9, "1")}` }, found], []],
+    ] as const) {
+      test(name, () => {
+        expect(listFixtures({ proc })).toEqual([expected]);
+      }, FIXTURE_TIMEOUT_MS);
+    }
+
+    test("a main thread that ended before the others is alive", () => {
+      expect(
+        listFixtures({ proc: { "50": `50 (a) ${fields("Z", 50, "111", 2)}` } }),
+      ).toEqual([[{ pid: 50, startTime: "111", zombie: false }]]);
+    }, FIXTURE_TIMEOUT_MS);
+  });
 
   test("/proc: an unreadable or malformed entry makes the listing null", () => {
     const good = `50 (a) ${fields("S", 50, "111")}`;

@@ -45,9 +45,13 @@ export interface ProcessGroupOptions {
 const POLL_MS = 100;
 /** How long `exit` waits for the output to close after the command exits. */
 const OUTPUT_GRACE_MS = 250;
+const PROC_READINGS = 3;
 
-/** `unlisted`: ours, because the command has not exited, but not listable. */
-type GroupState = "live" | "gone" | "unlisted" | "unproven";
+/**
+ * `unlisted`: ours, because the command has not exited, but not listed.
+ * `unknown`: not listed after the exit, so a later reading decides.
+ */
+type GroupState = "live" | "gone" | "unlisted" | "unknown" | "unproven";
 
 const memberKey = (member: GroupMember) => `${member.pid} ${member.startTime}`;
 
@@ -137,7 +141,10 @@ export class ProcessGroup {
   /** Synchronous, for exit hooks. False when nothing could be signalled. */
   signalNow(signal: NodeJS.Signals): boolean {
     const state = this.#read();
-    if (state === "gone" || state === "unproven") return false;
+    return (state === "live" || state === "unlisted") && this.#send(signal);
+  }
+
+  #send(signal: NodeJS.Signals): boolean {
     try {
       this.#kill(-this.pid, signal);
       return true;
@@ -189,14 +196,24 @@ export class ProcessGroup {
     let state = this.#read();
     for (const [signal, timeoutMs] of steps) {
       if (state === "gone" || state === "unproven") return state;
-      this.signalNow(signal);
+      let sent = false;
       const deadline = performance.now() + timeoutMs;
       do {
+        if (!sent && state !== "unknown") {
+          sent = true;
+          this.#send(signal);
+        }
         const left = deadline - performance.now();
         await sleep(Math.max(0, Math.min(POLL_MS, left)));
         state = this.#read();
         if (state === "gone" || state === "unproven") return state;
       } while (performance.now() < deadline);
+    }
+    if (state === "unlisted") {
+      // The command may have just ended, with its `exit` event on the way.
+      await settlesWithin(this.exit, OUTPUT_GRACE_MS);
+      state = this.#read();
+      if (state === "gone") return state;
     }
     return state === "live" ? "survived" : "unproven";
   }
@@ -207,9 +224,11 @@ export class ProcessGroup {
     if (this.pid <= 1) return "unproven";
     const running = this.#exited === null;
     const members = this.#listGroup(this.pid);
-    if (members === null) return running ? "unlisted" : "unproven";
+    // A command that has not exited is in its group, whatever a listing says.
+    if (running && !members?.length) return "unlisted";
+    if (members === null) return "unknown";
     if (members.length === 0) {
-      this.#ended = !running;
+      this.#ended = true;
       return "gone";
     }
     // While the command runs its PID cannot be reused, so a first listing
@@ -262,8 +281,22 @@ export function listProcessGroup(pgid: number): readonly GroupMember[] | null {
   }
 }
 
-function listFromProc(pgid: number): GroupMember[] {
+/**
+ * /proc is not read at once: a member can fork after the names are listed and
+ * exit before its turn, which hides both. So a reading that found nobody alive
+ * proves nothing if a process vanished meanwhile, and is taken again.
+ */
+function listFromProc(pgid: number): GroupMember[] | null {
+  for (let reading = 0; reading < PROC_READINGS; reading++) {
+    const { members, vanished } = readProc(pgid);
+    if (!vanished || members.some((member) => !member.zombie)) return members;
+  }
+  return null;
+}
+
+function readProc(pgid: number): { members: GroupMember[]; vanished: boolean } {
   const members: GroupMember[] = [];
+  let vanished = false;
   for (const entry of readdirSync("/proc")) {
     if (!/^\d+$/.test(entry)) continue;
     let text: string;
@@ -271,8 +304,9 @@ function listFromProc(pgid: number): GroupMember[] {
       text = readFileSync(`/proc/${entry}/stat`, "utf8");
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ESRCH") continue; // Exited meanwhile.
-      throw error;
+      if (code !== "ENOENT" && code !== "ESRCH") throw error;
+      vanished = true;
+      continue;
     }
     // The name may hold spaces and parens: fields start after the LAST ")".
     const fields = text.slice(text.lastIndexOf(")") + 1).trim().split(/\s+/);
@@ -282,9 +316,11 @@ function listFromProc(pgid: number): GroupMember[] {
       throw new Error(`unexpected /proc/${entry}/stat`);
     }
     if (Number(group) !== pgid) continue;
-    members.push({ pid: Number(entry), startTime, zombie: state === "Z" });
+    // A main thread that ended before the others is a "Z" too: count threads.
+    const zombie = state === "Z" && Number(fields[17]) <= 1; // Field 20.
+    members.push({ pid: Number(entry), startTime, zombie });
   }
-  return members;
+  return { members, vanished };
 }
 
 function listFromPs(pgid: number): GroupMember[] {

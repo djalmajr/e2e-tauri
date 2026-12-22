@@ -13,7 +13,8 @@
  *
  * If the runner is interrupted, process hooks signal the open group. Unlike a
  * launch script, the app has no teardown of its own to finish, so the `exit`
- * hook kills.
+ * hook kills. So does the SIGHUP one: the app is in a session of its own, and
+ * a closed terminal reaches only the runner.
  */
 import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -45,6 +46,7 @@ import {
   type FinishBounds,
   type LifecyclePort,
   type ProcessHookTarget,
+  yieldSignal,
 } from "./teardown.ts";
 
 export interface ManagedAppOptions
@@ -86,6 +88,8 @@ export class ManagedApp {
   #group: ProcessGroup | null = null;
   /** How the last termination of `#group` ended. */
   #outcome: TerminateOutcome | null = null;
+  /** The group a process hook ended: its command did not exit on its own. */
+  #interrupted: ProcessGroup | null = null;
   #appPid: number | null = null;
   #ready = false;
   /** What `start` is doing, for the message of a timeout. */
@@ -268,12 +272,8 @@ export class ManagedApp {
     onOutput?: (text: string, stream: OutputStream) => void,
   ): Promise<ProcessGroup> {
     const cwd = resolve(projectRoot, command.cwd ?? "");
-    const { listGroup, kill, processRef } = this.#options;
-    this.#removeHooks ??= addProcessHooks(processRef ?? process, {
-      SIGINT: () => this.#group?.signalNow("SIGTERM"),
-      SIGTERM: () => this.#group?.signalNow("SIGTERM"),
-      exit: () => this.#group?.signalNow("SIGKILL"),
-    });
+    const { listGroup, kill } = this.#options;
+    this.#removeHooks ??= this.#addHooks(this.#options.processRef ?? process);
     try {
       this.#group = await ProcessGroup.spawn({
         command: command.command,
@@ -295,6 +295,26 @@ export class ManagedApp {
     }
     this.#outcome = null;
     return this.#group;
+  }
+
+  #addHooks(target: ProcessHookTarget): () => void {
+    const onHangUp = () => {
+      this.#interrupt("SIGKILL");
+      yieldSignal(target, "SIGHUP", onHangUp);
+    };
+    return addProcessHooks(target, {
+      SIGINT: () => this.#interrupt("SIGTERM"),
+      SIGTERM: () => this.#interrupt("SIGTERM"),
+      SIGHUP: onHangUp,
+      exit: () => this.#interrupt("SIGKILL"),
+    });
+  }
+
+  #interrupt(signal: NodeJS.Signals): void {
+    const group = this.#group;
+    // A command that crashed earlier can leave children to signal.
+    const running = group?.exited === null;
+    if (group?.signalNow(signal) && running) this.#interrupted = group;
   }
 
   async #terminate(limits: {
@@ -340,7 +360,7 @@ export class ManagedApp {
     };
     const pid = this.#group?.pid;
     const ownExit = this.#group?.exited ?? null;
-    if (ownExit !== null) {
+    if (ownExit !== null && this.#interrupted !== this.#group) {
       const warning = `tauri spawn finish: the app (pid ${pid}) had already exited on its own (${describeExit(ownExit)}); log: ${this.logPath}`;
       this.#write(`\n${warning}\n`);
       this.#options.onWarning?.(warning);
