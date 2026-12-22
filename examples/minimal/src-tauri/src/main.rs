@@ -113,6 +113,25 @@ fn in_e2e_run() -> bool {
     std::env::var_os("TAURI_MCP_BRIDGE_PORT").is_some()
 }
 
+/// Leaves a thin line of the window in the bottom right corner of the screen,
+/// and lets the pointer through it. Hidden or covered by other windows, the
+/// page would stop: macOS draws no frame of it, so animations never end.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn put_aside(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let right = |m: &tauri::Monitor| m.position().x + m.size().width as i32;
+    if let Some(monitor) = window.available_monitors()?.iter().max_by_key(|m| right(m)) {
+        let point = monitor.scale_factor() as i32;
+        let bottom = monitor.position().y + monitor.size().height as i32;
+        window.set_position(tauri::PhysicalPosition::new(
+            right(monitor) - point,
+            bottom - 2 * point,
+        ))?;
+    }
+    window.set_ignore_cursor_events(true)?;
+    window.set_visible_on_all_workspaces(true)?;
+    window.set_always_on_top(true)
+}
+
 fn main() {
     let builder = tauri::Builder::default()
         .manage(Workspace::default())
@@ -125,23 +144,23 @@ fn main() {
         ]);
     #[cfg(debug_assertions)]
     let builder = builder.plugin(mcp_bridge());
-    // Behind every other window. `alwaysOnBottom` in the configuration has no
-    // effect on a window that macOS is just opening.
+    // macOS activates every app it opens, whatever `focus` says. A test run must
+    // not take the keyboard from whoever is using the computer.
     #[cfg(all(debug_assertions, target_os = "macos"))]
-    let builder = builder.setup(|app| {
-        if in_e2e_run() {
-            if let Some(window) = app.get_webview_window("main") {
-                window.set_always_on_bottom(true)?;
+    let builder = builder
+        .activate_ignoring_other_apps(!in_e2e_run())
+        .setup(|app| {
+            if in_e2e_run() {
+                if let Some(window) = app.get_webview_window("main") {
+                    put_aside(&window)?;
+                }
             }
-        }
-        Ok(())
-    });
+            Ok(())
+        });
     #[allow(unused_mut)]
     let mut app = builder
         .build(tauri::generate_context!())
         .expect("error while building the app");
-    // macOS activates every app it opens, whatever `focus` says. This keeps a
-    // test run from taking the keyboard from whoever is using the computer.
     #[cfg(all(debug_assertions, target_os = "macos"))]
     if in_e2e_run() {
         app.set_activation_policy(tauri::ActivationPolicy::Prohibited);

@@ -100,3 +100,21 @@ test("a disabled field takes no action", async ({ screen, tauri }) => {
   expect(String(refusal)).toContain("disabled");
   await expect(field).toHaveValue("");
 });
+
+// Fails when nothing of the window is on the screen: the system then stops the
+// page, and whatever waits for an animation waits forever.
+test("the page draws its animations during the run", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const fade = document.body.animate([{ opacity: 0.5 }, { opacity: 1 }], 200);
+    fade.finished.then(() => {
+      const done = document.createElement("p");
+      done.textContent = "Animation finished";
+      document.body.append(done);
+    });
+    return "started";
+  })()`);
+  await expect(screen.getByText("Animation finished")).toBeVisible();
+});
