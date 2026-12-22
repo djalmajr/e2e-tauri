@@ -8,7 +8,7 @@ Every change to the package, the example or the CI. It adds to the review of the
 
 - Bun 1.5.0: `bun --version`
 - Node.js 22.22.3 or newer on 22, or 24.8 or newer: `node --version`
-- For the example: Rust and the [system libraries of Tauri 2](https://v2.tauri.app/start/prerequisites/), and port 9423 free
+- For the example: Rust and the [system libraries of Tauri 2](https://v2.tauri.app/start/prerequisites/), port 9423 free and, on macOS, the screen unlocked: a locked screen stops the page, and the test about animations fails
 - `bun install --frozen-lockfile` done
 
 ## Test layers

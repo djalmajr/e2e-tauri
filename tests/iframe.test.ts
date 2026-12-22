@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { parsePressKey, performScript } from "../src/perform.ts";
+import {
+  parsePressKey,
+  performScript,
+} from "../src/perform.ts";
 import { READER_SOURCE } from "../src/reader.ts";
 import {
   FakeEl,
@@ -150,6 +153,102 @@ describe("reader: same-origin iframe is read into the tree", () => {
     );
     expect(result).toEqual({ ok: true });
     expect(btn.clickCount).toBe(1);
+  });
+
+  // Mutation captured: the position in the host page, where the frame starts.
+  test("a tap inside the frame carries the position in the frame's document", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body, {
+      rect: { x: 100, y: 50, width: 800, height: 600 },
+    });
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
+    const click = btn.dispatched.at(-1);
+    expect([click?.type, click?.clientX, click?.clientY]).toEqual(["click", 25, 17]);
+    expect(click?.view).toBe(guest.defaultView);
+    // As in browsers, a click is a PointerEvent.
+    expect(click).toBeInstanceOf(guest.defaultView.PointerEvent);
+  });
+
+  // Mutation captured: the size of the host window as the limit of the frame.
+  test("what shows of an element is limited by the frame's own window", () => {
+    const guest = makeFrameDoc();
+    guest.defaultView.innerWidth = 100;
+    guest.defaultView.innerHeight = 40;
+    const btn = frameButton(guest, "Draw", { x: 50, y: 20, width: 200, height: 200 });
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body);
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
+    const click = btn.dispatched.at(-1);
+    expect([click?.clientX, click?.clientY]).toEqual([75, 30]);
+  });
+
+  // Mutations captured: only the nearest frame, a frame without its border.
+  test("frames inside frames, with borders, add up", () => {
+    const outer = makeFrameDoc("Outer");
+    const outerFrame = guestFrame(outer, env.document.body, {
+      rect: { x: 100, y: 50, width: 600, height: 500 },
+    });
+    const inner = makeFrameDoc("Inner");
+    const innerFrame = guestFrame(inner, outer.body, {
+      rect: { x: 20, y: 30, width: 300, height: 200 },
+      ownerDocument: outer,
+    });
+    for (const frame of [outerFrame, innerFrame]) {
+      frame.clientLeft = 10;
+      frame.clientTop = 2;
+    }
+    const btn = frameButton(inner, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    btn.stamp("n77");
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "hover" } }));
+    const at = (el: FakeEl) => {
+      const event = el.dispatched.findLast((e) => e.type === "mouseenter");
+      return [event?.clientX, event?.clientY];
+    };
+    expect(at(btn)).toEqual([25, 17]);
+    expect(at(innerFrame)).toEqual([55, 49]);
+    expect(at(outerFrame)).toEqual([165, 101]);
+  });
+
+  // Mutation captured: a plain floor, since 51.362 + 25 - 51.362 is below 25.
+  test("a frame at a fraction of a pixel does not cost the tap a pixel", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body, {
+      rect: { x: 51.362, y: 50, width: 800, height: 600 },
+    });
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
+    expect(btn.dispatched.at(-1)?.clientX).toBe(25);
+  });
+
+  // Mutation captured: one position for both documents.
+  test("a pointer that crosses the frame's edge has a position in each document", () => {
+    const outside = new FakeEl("button", env.log, {
+      rect: { x: 10, y: 10, width: 20, height: 20 },
+    }).stamp("n76");
+    env.document.body.append(outside);
+    const guest = makeFrameDoc();
+    const inside = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    inside.stamp("n77");
+    const frame = guestFrame(guest, env.document.body, {
+      rect: { x: 100, y: 50, width: 800, height: 600 },
+    });
+    const hover = (refId: string) =>
+      evalInFakeDom(performScript({ refId, action: { kind: "hover" } }));
+    const at = (el: FakeEl, type: string) => {
+      const event = el.dispatched.findLast((e) => e.type === type);
+      return [event?.clientX, event?.clientY];
+    };
+    hover("n76");
+    hover("n77");
+    expect(at(outside, "mouseleave")).toEqual([125, 67]);
+    expect(at(frame, "mouseenter")).toEqual([125, 67]);
+    expect(at(inside, "mouseenter")).toEqual([25, 17]);
+    hover("n76");
+    expect(at(inside, "mouseleave")).toEqual([-80, -30]);
+    expect(at(outside, "mouseenter")).toEqual([20, 20]);
   });
 
   test("press Enter and fill act on elements inside the frame", () => {

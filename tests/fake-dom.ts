@@ -19,6 +19,11 @@ export class FakeEvent {
   readonly shiftKey: boolean;
   readonly altKey: boolean;
   readonly metaKey: boolean;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly view: unknown;
+  readonly composed: boolean;
+  readonly detail: number;
   defaultPrevented = false;
   constructor(type: string, init: Record<string, unknown> = {}) {
     this.type = type;
@@ -32,6 +37,11 @@ export class FakeEvent {
     this.shiftKey = init.shiftKey === true;
     this.altKey = init.altKey === true;
     this.metaKey = init.metaKey === true;
+    this.clientX = typeof init.clientX === "number" ? init.clientX : 0;
+    this.clientY = typeof init.clientY === "number" ? init.clientY : 0;
+    this.view = init.view ?? null;
+    this.composed = init.composed === true;
+    this.detail = typeof init.detail === "number" ? init.detail : 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -207,6 +217,11 @@ export class FakeEl {
   readonly #rect: { x: number; y: number; width: number; height: number } | undefined;
   checked = false;
   clickCount = 0;
+  readonly scrollIntoViewCalls: unknown[] = [];
+  clientLeft = 0;
+  clientTop = 0;
+  /** The boxes of an element broken over several lines; one box by default. */
+  clientRects: Array<{ x: number; y: number; width: number; height: number }> | undefined;
   readonly dispatched: FakeEvent[] = [];
   submitCount = 0;
   hidden: boolean;
@@ -363,6 +378,7 @@ export class FakeEl {
     if (listeners) {
       for (const fn of listeners.slice()) fn(event);
     }
+    if (event.type === "click" && !event.defaultPrevented) this.#activate();
     return !event.defaultPrevented;
   }
 
@@ -395,7 +411,9 @@ export class FakeEl {
     );
   }
 
-  scrollIntoView(): void {}
+  scrollIntoView(options?: unknown): void {
+    this.scrollIntoViewCalls.push(options);
+  }
 
   focus(): void {
     // Browser-like: focus() is a no-op for elements that are not
@@ -415,9 +433,21 @@ export class FakeEl {
     doc.activeElement = this;
   }
 
+  /** Browser-like: a control disabled by its fieldset ignores it. */
   click(): void {
-    this.clickCount++;
+    if (this.matches(":disabled")) return;
     this.#log.push(`${this.tagName}:click`);
+    this.#activate();
+  }
+
+  matches(selector: string): boolean {
+    if (selector !== ":disabled") throw new Error(`not modeled: ${selector}`);
+    return this.disabled || this.closest("fieldset")?.disabled === true;
+  }
+
+  /** What a click does, sent by `click()` or dispatched as an event. */
+  #activate(): void {
+    this.clickCount++;
     const type = (this.getAttribute("type") ?? "").toLowerCase();
     if (this.tagName === "INPUT" && (type === "checkbox" || type === "radio")) {
       this.checked = !this.checked;
@@ -445,6 +475,10 @@ export class FakeEl {
     height: number;
   } {
     return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
+  }
+
+  getClientRects(): Array<{ x: number; y: number; width: number; height: number }> {
+    return this.clientRects ?? [this.getBoundingClientRect()];
   }
 
   setRangeText(

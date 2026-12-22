@@ -118,3 +118,89 @@ test("the page draws its animations during the run", async ({
   })()`);
   await expect(screen.getByText("Animation finished")).toBeVisible();
 });
+
+// Menus open, and pages compare taps, by the position of the event.
+test("taps carry the position of what they touch", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const seen = document.createElement("p");
+    for (const type of ["pointerdown", "click", "contextmenu"]) {
+      document.addEventListener(type, (event) => {
+        const { left, right, top, bottom } = event.target.getBoundingClientRect();
+        const inside = event.clientX > left && event.clientX < right
+          && event.clientY > top && event.clientY < bottom;
+        seen.append(type + (inside ? " inside. " : " outside. "));
+      });
+    }
+    document.body.append(seen);
+    return "listening";
+  })()`);
+  const theme = screen.getByRole("button", "Dark theme");
+  await theme.tap();
+  await theme.secondaryTap();
+  await expect(
+    screen.getByText("pointerdown inside. click inside. contextmenu inside."),
+  ).toBeVisible();
+  await expect(
+    screen.getByRole("button", "Dark theme", { pressed: true }),
+  ).toBeVisible();
+});
+
+// pageX and offsetX come from the scroll position, which a tap changes.
+test("a tap below the fold carries its position in the page", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const space = document.createElement("div");
+    space.style.height = "3000px";
+    const button = document.createElement("button");
+    button.textContent = "Below the fold";
+    button.addEventListener("click", (event) => {
+      const { height } = button.getBoundingClientRect();
+      const seen = document.createElement("p");
+      seen.textContent = [
+        scrollY > 0 ? "scrolled" : "not scrolled",
+        event.pageY === event.clientY + scrollY ? "right page" : "wrong page",
+        event.offsetY > 0 && event.offsetY < height ? "right offset" : "wrong offset",
+      ].join(", ");
+      button.after(seen);
+    });
+    document.body.append(space, button);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Below the fold").tap();
+  await expect(
+    screen.getByText("scrolled, right page, right offset"),
+  ).toBeVisible();
+});
+
+// The page hears of a scroll a moment after it happens. A secondary tap that
+// scrolled would open the menu first, and the scroll would close it.
+test("a menu that closes on scroll stays open below the fold", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const space = document.createElement("div");
+    space.style.height = "3000px";
+    const item = document.createElement("button");
+    item.textContent = "Item with a menu";
+    item.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      const menu = document.createElement("p");
+      menu.textContent = "Open menu";
+      item.after(menu);
+      addEventListener("scroll", () => { menu.textContent = "Closed menu"; }, { once: true });
+      setTimeout(() => { menu.textContent += ", half a second later"; }, 500);
+    });
+    document.body.append(space, item);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Item with a menu").secondaryTap();
+  await expect(
+    screen.getByText("Open menu, half a second later"),
+  ).toBeVisible();
+});
