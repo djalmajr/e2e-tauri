@@ -118,3 +118,32 @@ test("the page draws its animations during the run", async ({
   })()`);
   await expect(screen.getByText("Animation finished")).toBeVisible();
 });
+
+// Menus open, and pages compare taps, by the position of the event.
+test("taps carry the position of what they touch", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const seen = document.createElement("p");
+    for (const type of ["pointerdown", "click", "contextmenu"]) {
+      document.addEventListener(type, (event) => {
+        const { left, right, top, bottom } = event.target.getBoundingClientRect();
+        const inside = event.clientX > left && event.clientX < right
+          && event.clientY > top && event.clientY < bottom;
+        seen.append(type + (inside ? " inside. " : " outside. "));
+      });
+    }
+    document.body.append(seen);
+    return "listening";
+  })()`);
+  const theme = screen.getByRole("button", "Dark theme");
+  await theme.tap();
+  await theme.secondaryTap();
+  await expect(
+    screen.getByText("pointerdown inside. click inside. contextmenu inside."),
+  ).toBeVisible();
+  await expect(
+    screen.getByRole("button", "Dark theme", { pressed: true }),
+  ).toBeVisible();
+});

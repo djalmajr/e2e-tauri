@@ -704,6 +704,82 @@ describe("tap event order (executed in-page source)", () => {
   });
 });
 
+describe("pointer position (executed in-page source)", () => {
+  function act(kind: string, el: FakeEl): Array<[string, number, number]> {
+    env.document.body.append(el.stamp("n1"));
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({ refId: "n1", action: { kind } as never }),
+    );
+    expect(result).toEqual({ ok: true });
+    return el.dispatched.map((e) => [e.type, e.clientX, e.clientY]);
+  }
+  const button = (rect: { x: number; y: number; width: number; height: number }) =>
+    new FakeEl("button", env.log, { rect });
+
+  // Mutation captured: any event of the sequence without its position.
+  test("tap: every event is at the middle of the element", () => {
+    const events = act("tap", button({ x: 100, y: 40, width: 60, height: 20 }));
+    expect(events.map(([type]) => type)).toContain("click");
+    expect(events.length).toBe(11);
+    for (const event of events) expect(event.slice(1)).toEqual([130, 50]);
+  });
+
+  test("tap: the elements the pointer enters and leaves get the new position", () => {
+    const first = button({ x: 0, y: 0, width: 10, height: 10 });
+    act("tap", first);
+    first.stamp("old");
+    act("tap", button({ x: 100, y: 40, width: 60, height: 20 }));
+    const left = first.dispatched.filter((e) => /out|leave/.test(e.type));
+    expect(left.map((e) => [e.type, e.clientX, e.clientY])).toEqual([
+      ["pointerout", 130, 50],
+      ["pointerleave", 130, 50],
+      ["mouseout", 130, 50],
+      ["mouseleave", 130, 50],
+    ]);
+  });
+
+  test("hover, doubleTap and secondaryTap carry it too", () => {
+    const rect = { x: 100, y: 40, width: 60, height: 20 };
+    for (const [kind, last] of [
+      ["hover", "mousemove"],
+      ["doubleTap", "dblclick"],
+      ["secondaryTap", "contextmenu"],
+    ] as const) {
+      const events = act(kind, button(rect));
+      expect(events.at(-1)).toEqual([last, 130, 50]);
+      for (const event of events) expect(event.slice(1)).toEqual([130, 50]);
+      env.document.body.children.length = 0;
+    }
+  });
+
+  // Mutation captured: the middle of the whole element, which no pointer reaches.
+  test("an element partly off the screen is touched where it shows", () => {
+    // The fake window is 800 wide and 600 high.
+    const events = act("tap", button({ x: -100, y: 500, width: 200, height: 1000 }));
+    expect(events.at(-1)).toEqual(["click", 50, 550]);
+  });
+
+  // Mutation captured: reading the position again after mousedown.
+  test("the pointer stays where it went down when the page moves the element", () => {
+    const rect = { x: 100, y: 40, width: 60, height: 20 };
+    const btn = button(rect);
+    btn.handlers.mousedown = () => {
+      rect.x = 500;
+    };
+    expect(act("tap", btn).at(-1)).toEqual(["click", 130, 50]);
+  });
+
+  // Mutation captured: a dispatched click, which activates such a control.
+  test("a control disabled by its fieldset is not clicked", () => {
+    const fieldset = new FakeEl("fieldset", env.log, { disabled: true });
+    env.document.body.append(fieldset);
+    const btn = fieldset.append(new FakeEl("button", env.log)).stamp("n1");
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(btn.clickCount).toBe(0);
+    expect(env.log).not.toContain("BUTTON:click");
+  });
+});
+
 describe("tap focus default (defocus blur)", () => {
   function tapOn(kind: string): Record<string, unknown> {
     return evalInFakeDom<Record<string, unknown>>(

@@ -19,6 +19,8 @@ export class FakeEvent {
   readonly shiftKey: boolean;
   readonly altKey: boolean;
   readonly metaKey: boolean;
+  readonly clientX: number;
+  readonly clientY: number;
   defaultPrevented = false;
   constructor(type: string, init: Record<string, unknown> = {}) {
     this.type = type;
@@ -32,6 +34,8 @@ export class FakeEvent {
     this.shiftKey = init.shiftKey === true;
     this.altKey = init.altKey === true;
     this.metaKey = init.metaKey === true;
+    this.clientX = typeof init.clientX === "number" ? init.clientX : 0;
+    this.clientY = typeof init.clientY === "number" ? init.clientY : 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -363,6 +367,7 @@ export class FakeEl {
     if (listeners) {
       for (const fn of listeners.slice()) fn(event);
     }
+    if (event.type === "click" && !event.defaultPrevented) this.#activate();
     return !event.defaultPrevented;
   }
 
@@ -415,9 +420,21 @@ export class FakeEl {
     doc.activeElement = this;
   }
 
+  /** Browser-like: a control disabled by its fieldset ignores it. */
   click(): void {
-    this.clickCount++;
+    if (this.matches(":disabled")) return;
     this.#log.push(`${this.tagName}:click`);
+    this.#activate();
+  }
+
+  matches(selector: string): boolean {
+    if (selector !== ":disabled") throw new Error(`not modeled: ${selector}`);
+    return this.disabled || this.closest("fieldset")?.disabled === true;
+  }
+
+  /** What a click does, sent by `click()` or dispatched as an event. */
+  #activate(): void {
+    this.clickCount++;
     const type = (this.getAttribute("type") ?? "").toLowerCase();
     if (this.tagName === "INPUT" && (type === "checkbox" || type === "radio")) {
       this.checked = !this.checked;

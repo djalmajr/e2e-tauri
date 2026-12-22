@@ -152,6 +152,19 @@ describe("reader: same-origin iframe is read into the tree", () => {
     expect(btn.clickCount).toBe(1);
   });
 
+  // Mutation captured: the position in the host page, where the frame starts.
+  test("a tap inside the frame carries the position in the frame's document", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body, {
+      rect: { x: 100, y: 50, width: 800, height: 600 },
+    });
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
+    const click = btn.dispatched.at(-1);
+    expect([click?.type, click?.clientX, click?.clientY]).toEqual(["click", 25, 17]);
+  });
+
   test("press Enter and fill act on elements inside the frame", () => {
     const guest = makeFrameDoc();
     const btn = frameButton(guest, "Save").stamp("n77");

@@ -47,6 +47,9 @@ import type {
  * `execute_js` calls, so a second hover/tap leaves it; common
  * ancestors neither leave nor re-enter. HoverCards listening for
  * `pointerenter`/`focusin` therefore open on `hover` and on `tap`.
+ * Every pointer and mouse event carries the position of the target
+ * (`pointOf`), so a menu opens where it was asked for and a page that
+ * compares two taps can tell them apart.
  *
  * Every synthetic KeyboardEvent carries a US-layout `code`
  * (`codeOfKey`: `KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…)
@@ -866,7 +869,24 @@ export const PERFORM_SOURCE = `(function (payload) {
     walkSelfAndAncestors(el, function (cur) { chain.push(cur); return false; });
     return chain;
   }
-  function movePointerTo(el) {
+  // Where the pointer is while it acts on an element: the middle of the part
+  // that is on the screen, in the coordinates of the element's own document.
+  function pointOf(el) {
+    var r = el.getBoundingClientRect();
+    var win = winOf(el);
+    function middle(start, size, limit) {
+      var from = Math.max(0, start);
+      var to = Math.min(limit, start + size);
+      return Math.floor(to > from ? (from + to) / 2 : start + size / 2);
+    }
+    return { x: middle(r.x, r.width, win.innerWidth), y: middle(r.y, r.height, win.innerHeight) };
+  }
+  function firePointer(el, name, type, at, init) {
+    var all = { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y };
+    for (var key in init) all[key] = init[key];
+    return el.dispatchEvent(new (evOf(el, name))(type, all));
+  }
+  function movePointerTo(el, at) {
     // Real boundary sequence for a pointer move (see the header).
     // The previously hovered element lives on the page global so it
     // survives across execute_js calls; a reload starts a fresh
@@ -874,8 +894,8 @@ export const PERFORM_SOURCE = `(function (payload) {
     var prev = null;
     try { prev = globalThis.__e2eTauriHoveredEl || null; } catch (e) { prev = null; }
     if (prev === el) {
-      el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointermove', { bubbles: true, cancelable: true, relatedTarget: null }));
-      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousemove', { bubbles: true, cancelable: true, relatedTarget: null }));
+      firePointer(el, 'PointerEvent', 'pointermove', at, { relatedTarget: null });
+      firePointer(el, 'MouseEvent', 'mousemove', at, { relatedTarget: null });
       return;
     }
     var prevChain = prev ? ancestorChainOf(prev) : [];
@@ -886,31 +906,38 @@ export const PERFORM_SOURCE = `(function (payload) {
     for (i = 0; i < prevChain.length; i++) { if (newChain.indexOf(prevChain[i]) < 0) left.push(prevChain[i]); }
     for (i = 0; i < newChain.length; i++) { if (prevChain.indexOf(newChain[i]) < 0) entered.push(newChain[i]); }
     if (prev) {
-      prev.dispatchEvent(new (evOf(prev, 'PointerEvent'))('pointerout', { bubbles: true, cancelable: true, relatedTarget: el }));
-      for (i = 0; i < left.length; i++) left[i].dispatchEvent(new (evOf(left[i], 'PointerEvent'))('pointerleave', { bubbles: false, cancelable: false, relatedTarget: el }));
-      prev.dispatchEvent(new (evOf(prev, 'MouseEvent'))('mouseout', { bubbles: true, cancelable: true, relatedTarget: el }));
-      for (i = 0; i < left.length; i++) left[i].dispatchEvent(new (evOf(left[i], 'MouseEvent'))('mouseleave', { bubbles: false, cancelable: false, relatedTarget: el }));
+      firePointer(prev, 'PointerEvent', 'pointerout', at, { relatedTarget: el });
+      for (i = 0; i < left.length; i++) firePointer(left[i], 'PointerEvent', 'pointerleave', at, { bubbles: false, cancelable: false, relatedTarget: el });
+      firePointer(prev, 'MouseEvent', 'mouseout', at, { relatedTarget: el });
+      for (i = 0; i < left.length; i++) firePointer(left[i], 'MouseEvent', 'mouseleave', at, { bubbles: false, cancelable: false, relatedTarget: el });
     }
-    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerover', { bubbles: true, cancelable: true, relatedTarget: prev }));
-    for (i = entered.length - 1; i >= 0; i--) entered[i].dispatchEvent(new (evOf(entered[i], 'PointerEvent'))('pointerenter', { bubbles: false, cancelable: false, relatedTarget: prev }));
-    el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mouseover', { bubbles: true, cancelable: true, relatedTarget: prev }));
-    for (i = entered.length - 1; i >= 0; i--) entered[i].dispatchEvent(new (evOf(entered[i], 'MouseEvent'))('mouseenter', { bubbles: false, cancelable: false, relatedTarget: prev }));
+    firePointer(el, 'PointerEvent', 'pointerover', at, { relatedTarget: prev });
+    for (i = entered.length - 1; i >= 0; i--) firePointer(entered[i], 'PointerEvent', 'pointerenter', at, { bubbles: false, cancelable: false, relatedTarget: prev });
+    firePointer(el, 'MouseEvent', 'mouseover', at, { relatedTarget: prev });
+    for (i = entered.length - 1; i >= 0; i--) firePointer(entered[i], 'MouseEvent', 'mouseenter', at, { bubbles: false, cancelable: false, relatedTarget: prev });
     // move events carry no related target in a browser;
     // only the boundary events above own that field.
-    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointermove', { bubbles: true, cancelable: true, relatedTarget: null }));
-    el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousemove', { bubbles: true, cancelable: true, relatedTarget: null }));
+    firePointer(el, 'PointerEvent', 'pointermove', at, { relatedTarget: null });
+    firePointer(el, 'MouseEvent', 'mousemove', at, { relatedTarget: null });
     try { globalThis.__e2eTauriHoveredEl = el; } catch (e) {}
   }
+  function isDisabledControl(el) {
+    try { return el.matches(':disabled'); } catch (e) { return false; }
+  }
   function fireClick(el) {
-    movePointerTo(el);
-    var opts = { bubbles: true, cancelable: true };
-    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerdown', opts));
-    var proceeded = el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousedown', opts));
+    // One point for the whole sequence: the pointer stays where it went down,
+    // even when the page moves the element.
+    var at = pointOf(el);
+    movePointerTo(el, at);
+    firePointer(el, 'PointerEvent', 'pointerdown', at);
+    var proceeded = firePointer(el, 'MouseEvent', 'mousedown', at);
     if (proceeded !== false) moveFocusForTap(el);
-    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerup', opts));
-    el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mouseup', opts));
-    if (typeof el.click === 'function') el.click();
-    else el.dispatchEvent(new (evOf(el, 'MouseEvent'))('click', opts));
+    firePointer(el, 'PointerEvent', 'pointerup', at);
+    firePointer(el, 'MouseEvent', 'mouseup', at);
+    // el.click() has no position. It is kept for a control disabled by its
+    // fieldset, which it leaves alone and a dispatched click would activate.
+    if (isDisabledControl(el)) el.click();
+    else firePointer(el, 'PointerEvent', 'click', at, { composed: true, detail: 1 });
   }
   var action = payload.action;
   var kind = action.kind;
@@ -944,10 +971,10 @@ export const PERFORM_SOURCE = `(function (payload) {
       try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
       fireClick(el);
       fireClick(el);
-      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('dblclick', { bubbles: true, cancelable: true }));
+      firePointer(el, 'MouseEvent', 'dblclick', pointOf(el), { detail: 2 });
       return { ok: true };
     case 'secondaryTap':
-      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('contextmenu', { bubbles: true, cancelable: true }));
+      firePointer(el, 'MouseEvent', 'contextmenu', pointOf(el));
       return { ok: true };
     case 'focus':
       if (hasInertSelfOrAncestor(el)) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' is inside an inert subtree and cannot receive focus');
@@ -955,7 +982,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (docOf(el).activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
     case 'hover':
-      movePointerTo(el);
+      movePointerTo(el, pointOf(el));
       return { ok: true };
     case 'scrollIntoView':
       el.scrollIntoView({ block: 'center', inline: 'nearest' });
