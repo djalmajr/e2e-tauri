@@ -77,7 +77,7 @@ The plugin listens on every network interface unless you set `bind_address`. Wit
 - The list of windows replaces the one in the normal file: repeat what you need from it.
 - Files your app writes need their own folder too: see `dataDir` below.
 
-**4. On macOS, keep the test window out of your way.** macOS brings every app it opens to the front, even with `"focus": false`. To keep working while the tests run, change how `main` starts the app:
+**4. On macOS, keep the test window out of your way.** macOS brings every app it opens to the front, even with `"focus": false`. To keep working while the tests run, add these functions:
 
 ```rust
 #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -85,17 +85,39 @@ fn in_e2e_run() -> bool {
     std::env::var_os("TAURI_MCP_BRIDGE_PORT").is_some()
 }
 
-// In main, instead of builder.run(...):
 #[cfg(all(debug_assertions, target_os = "macos"))]
-let builder = builder.setup(|app| {
-    use tauri::Manager;
-    if in_e2e_run() {
-        if let Some(window) = app.get_webview_window("main") {
-            window.set_always_on_bottom(true)?;
-        }
+fn put_aside(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let right = |m: &tauri::Monitor| m.position().x + m.size().width as i32;
+    if let Some(monitor) = window.available_monitors()?.iter().max_by_key(|m| right(m)) {
+        let point = monitor.scale_factor() as i32;
+        let bottom = monitor.position().y + monitor.size().height as i32;
+        window.set_position(tauri::PhysicalPosition::new(
+            right(monitor) - point,
+            bottom - 2 * point,
+        ))?;
     }
-    Ok(())
-});
+    window.set_ignore_cursor_events(true)?;
+    window.set_visible_on_all_workspaces(true)?;
+    window.set_always_on_top(true)
+}
+```
+
+and change how `main` starts the app:
+
+```rust
+// Instead of builder.run(...):
+#[cfg(all(debug_assertions, target_os = "macos"))]
+let builder = builder
+    .activate_ignoring_other_apps(!in_e2e_run())
+    .setup(|app| {
+        use tauri::Manager;
+        if in_e2e_run() {
+            if let Some(window) = app.get_webview_window("main") {
+                put_aside(&window)?;
+            }
+        }
+        Ok(())
+    });
 #[allow(unused_mut)]
 let mut app = builder
     .build(tauri::generate_context!())
@@ -107,7 +129,9 @@ if in_e2e_run() {
 app.run(|_, _| {});
 ```
 
-Tauri keeps one `setup` function: if you have one, move the first part into it. Add `"focus": false` and `"backgroundThrottling": "disabled"` to the window in `tauri.e2e.conf.json` too, so that macOS does not slow down a page that is covered.
+- The window goes to the bottom right corner, almost all of it off the screen. The thin line that stays visible is on purpose: macOS stops drawing a page that is hidden or fully covered, and tests that wait for an animation then fail at random. Do not use `set_always_on_bottom` or hide the window.
+- Tauri keeps one `setup` function. If you have one, add the `if` to it.
+- To watch a run, leave this step out, or make `in_e2e_run` return `false`.
 
 ## Configure
 
@@ -123,7 +147,8 @@ export default defineConfig({
       name: "desktop",
       engine: tauri({
         expectedTitle: "My App (e2e)",
-        ready: "document.readyState === 'complete'",
+        ready:
+          "location.href !== 'about:blank' && document.readyState === 'complete'",
         app: {
           build: [
             {
@@ -207,7 +232,7 @@ The engine connects to an app that is already open on `bridgePort`, and never st
 | Option | Default | Meaning |
 |---|---|---|
 | `expectedTitle` | required | Exact title of the test app's window |
-| `ready` | required | JavaScript expression that is truthy once the page can be tested. It cannot wait for a promise |
+| `ready` | required | JavaScript expression that is truthy once the page can be tested. It cannot wait for a promise. A window starts on `about:blank`, so rule that page out |
 | `afterReady` | none | Function that runs on every fresh page: at the start and after each restart or reset. It receives `evalJs`, `invoke` and `signal` |
 | `app`, `launch` | one is required, except in `attach` | How the app is opened |
 | `mode` | `"spawn"` | `"attach"` to use an app that is already open |
@@ -239,6 +264,7 @@ afterReady: async ({ invoke }) => {
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.
 - Content of an iframe from another origin is not read.
+- Text placed directly in `<body>`, outside any element, is not read.
 - If your app starts a process in a session of its own, `app` cannot end it. The run fails if that process keeps one of the ports.
 
 ## Troubleshooting
@@ -263,4 +289,4 @@ bun run test:example   # builds and tests the real example app
 
 ## License
 
-Not licensed yet: you can read the code, but not reuse it.
+[MIT](LICENSE)
