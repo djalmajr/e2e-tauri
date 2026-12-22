@@ -1,0 +1,34 @@
+{
+  "name": "e2e-tauri",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Independent engine that lets the e2e CLI drive a real Tauri 2 app through tauri-plugin-mcp-bridge",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "bun test tests",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "e2e": "0.26.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "@types/node": "^26.6.6",
+    "e2e": "0.26.1",
+    "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": "^22.22.3 || >=24.8.0"
+  }
+}

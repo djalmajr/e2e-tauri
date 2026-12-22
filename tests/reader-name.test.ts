@@ -1,0 +1,31 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { READER_SOURCE } from "../src/reader.ts";
+import { FakeEl, evalInFakeDom, installFakeDom, type FakeDomEnv } from "./fake-dom.ts";
+
+let env: FakeDomEnv;
+
+beforeEach(() => {
+  env = installFakeDom();
+});
+
+afterEach(() => {
+  env.restore();
+});
+
+test("a name from content leaves out what is hidden from screen readers", () => {
+  const button = new FakeEl("button", env.log);
+  const key = new FakeEl("span", env.log, { attrs: { "aria-hidden": "true" } });
+  key.appendText("F10");
+  const label = new FakeEl("span", env.log);
+  label.appendText("Salvar");
+  const nested = new FakeEl("span", env.log, { attrs: { "aria-hidden": "true" } });
+  nested.appendText("!");
+  label.append(nested);
+  button.append(key);
+  button.append(label);
+  button.appendText(" tudo");
+  env.document.body.append(button);
+
+  const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+  expect(nodes.find(({ role }) => role === "button")?.name).toBe("Salvar tudo");
+});
