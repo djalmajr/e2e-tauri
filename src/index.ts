@@ -19,8 +19,11 @@ import {
   resolveTauriOptions,
   type TauriEngineOptions,
 } from "./options.ts";
-import { SpawnError, SpawnLifecycle } from "./lifecycle.ts";
-import { join } from "node:path";
+import { SpawnLifecycle } from "./lifecycle.ts";
+import { ManagedApp } from "./managed-app.ts";
+import { localPorts } from "./teardown.ts";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   parsePressKey,
@@ -42,6 +45,9 @@ const CLEAR_STORAGE_SCRIPT =
 
 export type {
   TauriAfterReadyContext,
+  TauriAppOptions,
+  TauriAppRun,
+  TauriCommand,
   TauriEngineMode,
   TauriEngineOptions,
   TauriLaunchOptions,
@@ -118,6 +124,15 @@ const cancellable = async <T>(
   }
 };
 
+/** A directory name no earlier run took, two in one millisecond included. */
+function newRunDir(projectRoot: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const base = join(projectRoot, ".tmp", "e2e-tauri", stamp);
+  let dir = base;
+  for (let copy = 2; existsSync(dir); copy++) dir = `${base}-${copy}`;
+  return dir;
+}
+
 const ROOT_REF: NodeRef = { id: "root", revision: "" };
 
 export function tauri(
@@ -125,7 +140,7 @@ export function tauri(
 ): EngineHandle<TauriFixtures, "tauri"> {
   const resolved = resolveTauriOptions(options);
   let client: TauriBridgeClient | null = null;
-  let lifecycle: SpawnLifecycle | null = null;
+  let lifecycle: SpawnLifecycle | ManagedApp | null = null;
   let warn: (line: string) => void = () => {};
 
   const requireClient = (): TauriBridgeClient => {
@@ -469,7 +484,7 @@ export function tauri(
     workers: 1,
     validateApp(_app, info) {
       // No app URL/command is consumed in either mode: spawn mode starts
-      // the configured launch command itself; attach mode only reads a
+      // the configured launch command or app itself; attach mode only reads a
       // bridge belonging to an externally held instance.
       void info;
     },
@@ -554,56 +569,56 @@ export function tauri(
       // Attach mode never spawns or signals a process.
       if (resolved.mode === "attach") return;
       if (info.slots === 0) return;
-      const launch = resolved.launch;
-      if (launch === undefined) {
-        throw new EngineError(
-          "INVALID_STATE",
-          "tauri spawn mode requires a launch command",
-          { retryable: false },
-        );
-      }
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const { launch, app } = resolved;
       const env: Record<string, string> = {};
       for (const [key, value] of Object.entries(info.env)) {
         if (typeof value === "string") env[key] = value;
       }
-      warn = info.log;
-      lifecycle = new SpawnLifecycle({
-        command: launch.command,
-        args: launch.args ?? [],
-        cwd: launch.cwd ?? info.projectRoot,
-        env: { ...env, ...(launch.env ?? {}) },
-        logFile: join(
-          info.projectRoot,
-          ".tmp",
-          "e2e-tauri",
-          stamp,
-          "run.log",
-        ),
-        ...(launch.readyMarker !== undefined
-          ? { readyMarker: launch.readyMarker }
-          : {}),
+      const runDir = newRunDir(info.projectRoot);
+      const shared = {
+        env,
         startTimeoutMs: resolved.startTimeoutMs,
-        ports: [
-          { host: resolved.bridgeHost, port: resolved.bridgePort },
-          ...(launch.ports ?? []).flatMap((port) => [
-            // A server on `localhost` may listen on either family alone.
-            { host: "127.0.0.1", port },
-            { host: "::1", port },
-          ]),
-        ],
-        onWarning: (message) => warn(message),
-      });
+        onWarning: (message: string) => warn(message),
+      };
+      warn = info.log;
+      if (app !== undefined) {
+        lifecycle = new ManagedApp({
+          ...shared,
+          app,
+          projectRoot: info.projectRoot,
+          runDir,
+          bridgePort: resolved.bridgePort,
+        });
+      } else if (launch !== undefined) {
+        lifecycle = new SpawnLifecycle({
+          ...shared,
+          command: launch.command,
+          args: launch.args ?? [],
+          cwd: resolve(info.projectRoot, launch.cwd ?? ""),
+          env: { ...env, ...launch.env },
+          logFile: join(runDir, "run.log"),
+          ...(launch.readyMarker !== undefined
+            ? { readyMarker: launch.readyMarker }
+            : {}),
+          ports: [
+            { host: resolved.bridgeHost, port: resolved.bridgePort },
+            ...localPorts(launch.ports),
+          ],
+        });
+      } else {
+        throw new EngineError(
+          "INVALID_STATE",
+          "tauri spawn mode requires a launch command or an app",
+          { retryable: false },
+        );
+      }
       try {
         const started = await lifecycle.start(info.signal);
         info.log(
           `tauri spawn mode: isolated instance up (pid ${started.pid}, log ${started.logPath})`,
         );
       } catch (err) {
-        const message =
-          err instanceof SpawnError
-            ? err.message
-            : (err as Error).message;
+        const { message } = err as Error;
         const code = info.signal?.aborted ? "CANCELLED" : "INVALID_STATE";
         throw new EngineError(code, message, {
           retryable: false,

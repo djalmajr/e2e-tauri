@@ -23,24 +23,25 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
-import { connect, type Socket } from "node:net";
 import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import {
+  addProcessHooks,
+  finishBounds,
+  formatPorts,
+  portsStillBound,
+  settlesWithin,
+  SpawnError,
+  TAIL_LIMIT,
+  type FinishBounds,
+  type LifecyclePort,
+  type ProcessHookTarget,
+} from "./teardown.ts";
+
+export { SpawnError, type ProcessHookTarget };
 
 /** Text a launch command prints when the app is up, unless configured. */
 export const DEFAULT_READY_MARKER = "E2E_TAURI_READY";
-
-export interface LifecyclePort {
-  readonly host: string;
-  readonly port: number;
-}
-
-/** Minimal subset of `process` the interrupt hooks need (fakeable in tests). */
-export interface ProcessHookTarget {
-  on(event: string, listener: () => void): unknown;
-  off?(event: string, listener: () => void): unknown;
-  removeListener?(event: string, listener: () => void): unknown;
-}
 
 export interface SpawnLifecycleOptions {
   /** Executable to spawn (production: `bash`). */
@@ -66,67 +67,12 @@ export interface SpawnLifecycleOptions {
   readonly onWarning?: (message: string) => void;
 }
 
-export class SpawnError extends Error {}
-
-/** True when a TCP connect to host:port is refused (nothing listening). */
-export function isPortFree(
-  host: string,
-  port: number,
-  timeoutMs = 500,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket: Socket = connect({ host, port });
-    let settled = false;
-    const done = (free: boolean) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(free);
-    };
-    socket.once("connect", () => done(false));
-    socket.once("error", () => done(true));
-    socket.setTimeout(timeoutMs, () => done(false));
-  });
-}
-
-const sleep = (ms: number) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Characters of output kept for error messages and for the marker search. */
-const TAIL_LIMIT = 8_000;
 /** How long the output may stay open after the child's own exit. */
 const OUTPUT_GRACE_MS = 500;
-/** Part of a `finish` budget left for the output grace period and overhead. */
-const FINISH_MARGIN_MS = 1_000;
-const MIN_STEP_MS = 100;
-
-/** Whether `promise` settles within `ms`; leaves no timer behind. */
-async function settlesWithin(
-  promise: Promise<unknown>,
-  ms: number,
-): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise.then(() => true),
-      new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 interface ExitInfo {
   readonly code: number | null;
   readonly signal: string | null;
-}
-
-interface FinishBounds {
-  readonly termMs: number;
-  readonly killMs: number;
-  readonly portsMs: number;
 }
 
 export class SpawnLifecycle {
@@ -145,7 +91,7 @@ export class SpawnLifecycle {
   #outputClosed = false;
   readonly #exit = Promise.withResolvers<void>();
   readonly #close = Promise.withResolvers<void>();
-  #hooks: ReadonlyMap<string, () => void> | null = null;
+  #removeHooks: () => void = () => {};
   #startResult: Promise<{ pid: number; logPath: string }> | null = null;
   #finishResult: Promise<void> | null = null;
 
@@ -273,27 +219,10 @@ export class SpawnLifecycle {
    */
   finish(options: { readonly timeoutMs?: number } = {}): Promise<void> {
     if (this.#child === null) return Promise.resolve();
-    this.#finishResult ??= this.#finish(this.#finishBounds(options.timeoutMs));
+    this.#finishResult ??= this.#finish(
+      finishBounds(this.#options, options.timeoutMs),
+    );
     return this.#finishResult;
-  }
-
-  #finishBounds(timeoutMs?: number): FinishBounds {
-    const { finishTimeoutMs, portFreeTimeoutMs } = this.#options;
-    const share = (part: number, limit: number) =>
-      timeoutMs === undefined
-        ? limit
-        : Math.min(
-            limit,
-            Math.max(
-              MIN_STEP_MS,
-              Math.round((timeoutMs - FINISH_MARGIN_MS) * part),
-            ),
-          );
-    return {
-      termMs: share(0.6, finishTimeoutMs),
-      killMs: share(0.2, finishTimeoutMs),
-      portsMs: share(0.2, portFreeTimeoutMs),
-    };
   }
 
   async #finish(bounds: FinishBounds): Promise<void> {
@@ -304,18 +233,18 @@ export class SpawnLifecycle {
         `tauri spawn finish: pid ${this.pid} did not exit within ${bounds.termMs}ms after SIGTERM; SIGKILL escalation left it alive; log: ${logFile}`,
       );
     }
-    this.#removeInterruptHooks();
+    this.#removeHooks();
     const outputHeld = await this.#releaseOutput();
     // A child that exited before readiness never owned the ports (the
     // script refuses to start when they are taken), so a bound port then
     // belongs to someone else and is not ours to report.
-    const bound = this.#ready ? await this.#portsStillBound(bounds.portsMs) : [];
+    const bound = this.#ready
+      ? await portsStillBound(this.#options.ports, bounds.portsMs)
+      : [];
     if (bound.length > 0) {
       await this.#endLog();
       throw new SpawnError(
-        `tauri spawn finish: ports still bound after the command (pid ${this.pid}) exited: ${bound
-          .map((p) => `${p.host}:${p.port}`)
-          .join(", ")}; the app it opened may still be running; log: ${logFile}`,
+        `tauri spawn finish: ports still bound after the command (pid ${this.pid}) exited: ${formatPorts(bound)}; the app it opened may still be running; log: ${logFile}`,
       );
     }
     if (outputHeld) {
@@ -375,7 +304,7 @@ export class SpawnLifecycle {
     const { finishTimeoutMs } = this.#options;
     let detail = "";
     if (await this.#terminateChild(finishTimeoutMs, finishTimeoutMs)) {
-      this.#removeInterruptHooks();
+      this.#removeHooks();
       if (await this.#releaseOutput()) {
         detail = `; a process started by the command (pid ${this.pid}) still holds its output and may still be running`;
       }
@@ -412,40 +341,15 @@ export class SpawnLifecycle {
     return true;
   }
 
-  async #portsStillBound(timeoutMs: number): Promise<LifecyclePort[]> {
-    const deadline = Date.now() + timeoutMs;
-    let bound = this.#options.ports.filter((p) => p.port > 0);
-    for (;;) {
-      const probeMs = Math.min(500, Math.max(MIN_STEP_MS, deadline - Date.now()));
-      const free = await Promise.all(
-        bound.map((p) => isPortFree(p.host, p.port, probeMs)),
-      );
-      bound = bound.filter((_, index) => !free[index]);
-      const left = deadline - Date.now();
-      if (bound.length === 0 || left <= 0) return bound;
-      await sleep(Math.min(200, left));
-    }
-  }
-
   #registerInterruptHooks(): void {
     const forward = () => this.#signalChild("SIGTERM");
-    this.#hooks = new Map([
-      ["SIGINT", forward],
-      ["SIGTERM", forward],
+    this.#removeHooks = addProcessHooks(this.#options.processRef, {
+      SIGINT: forward,
+      SIGTERM: forward,
       // Never SIGKILL here: a script killed halfway leaves its app running,
       // while one that got SIGTERM finishes its teardown after the runner.
-      ["exit", forward],
-    ]);
-    for (const [event, hook] of this.#hooks) {
-      this.#options.processRef.on(event, hook);
-    }
-  }
-
-  #removeInterruptHooks(): void {
-    const ref = this.#options.processRef;
-    const off = ref.off ?? ref.removeListener;
-    for (const [event, hook] of this.#hooks ?? []) off?.call(ref, event, hook);
-    this.#hooks = null;
+      exit: forward,
+    });
   }
 
   async #endLog(): Promise<void> {

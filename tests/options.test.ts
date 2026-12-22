@@ -108,6 +108,83 @@ describe("resolveTauriOptions", () => {
     }
   });
 
+  describe("app", () => {
+    const base = { expectedTitle: TITLE, ready: READY } as const;
+    const app = { command: "./app" } as const;
+    const codeOf = (options: unknown) => {
+      try {
+        resolveTauriOptions(options as never);
+        return null;
+      } catch (err) {
+        return `${(err as { code?: string }).code}: ${(err as Error).message}`;
+      }
+    };
+
+    test("spawn takes exactly one of launch and app", () => {
+      expect(resolveTauriOptions({ ...base, app }).app).toEqual(app);
+      expect(codeOf(base)).toMatch(/^INVALID_CONFIG: .*exactly one.*neither/);
+      expect(codeOf({ ...spawn, app })).toMatch(/^INVALID_CONFIG: .*exactly one.*both/);
+    });
+
+    test("attach accepts and ignores both", () => {
+      expect(codeOf({ ...attach, app })).toBeNull();
+      expect(
+        codeOf({ ...attach, app, launch: { command: "x" }, bridgeHost: "10.0.0.1" }),
+      ).toBeNull();
+    });
+
+    test("keeps every field, and copies them", () => {
+      const env = () => ({});
+      const full = {
+        build: [{ command: "cargo", args: ["build"], cwd: "src-tauri", env: { A: "1" } }],
+        command: "./app",
+        args: ["--flag"],
+        cwd: "bin",
+        env,
+        ports: [2446],
+      };
+      const resolved = resolveTauriOptions({ ...base, app: full }).app;
+      expect(resolved).toEqual(full);
+      expect(resolved?.build?.[0]).not.toBe(full.build[0]);
+      expect(
+        resolveTauriOptions({ ...base, app: { ...app, env: { A: "1" } } }).app?.env,
+      ).toEqual({ A: "1" });
+    });
+
+    for (const [name, value, message] of [
+      ["null", null, /\bapp \}\) must be an object/],
+      ["a string", "./app", /\bapp \}\) must be an object/],
+      ["no command", {}, /app\.command/],
+      ["a blank command", { command: " " }, /app\.command/],
+      ["an unknown key", { ...app, readyMarker: "UP" }, /readyMarker/],
+      ["args", { ...app, args: [1] }, /app\.args/],
+      ["cwd", { ...app, cwd: 1 }, /app\.cwd/],
+      ["env values", { ...app, env: { A: 1 } }, /app\.env/],
+      ["an env string", { ...app, env: "A=1" }, /app\.env/],
+      ["ports", { ...app, ports: [0] }, /app\.ports/],
+      ["build that is not a list", { ...app, build: { command: "x" } }, /app\.build \}\) must be an array/],
+      ["a build hole", { ...app, build: Array(1) }, /app\.build\[0\]/],
+      ["a build command", { ...app, build: [{ command: "x" }, { command: "" }] }, /app\.build\[1\]\.command/],
+      ["build env", { ...app, build: [{ command: "x", env: () => ({}) }] }, /app\.build\[0\]\.env/],
+      ["a build key", { ...app, build: [{ command: "x", ports: [1] }] }, /ports/],
+      ["the bridge port variable", { ...app, env: { TAURI_MCP_BRIDGE_PORT: "1" } }, /TAURI_MCP_BRIDGE_PORT.*bridgePort/],
+    ] as const) {
+      test(`refuses ${name}`, () => {
+        const error = codeOf({ ...base, app: value });
+        expect(error).toStartWith("INVALID_CONFIG: ");
+        expect(error).toMatch(message);
+      });
+    }
+
+    test("the bridge host must be 127.0.0.1", () => {
+      expect(codeOf({ ...base, app, bridgeHost: "127.0.0.1" })).toBeNull();
+      expect(codeOf({ ...base, app, bridgeHost: "localhost" })).toMatch(
+        /^INVALID_CONFIG: .*bridgeHost.*127\.0\.0\.1/,
+      );
+      expect(codeOf({ ...spawn, bridgeHost: "localhost" })).toBeNull();
+    });
+  });
+
   test("afterReady must be a function", () => {
     expect(resolveTauriOptions(attach).afterReady).toBeUndefined();
     expect(() =>

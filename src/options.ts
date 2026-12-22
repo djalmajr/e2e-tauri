@@ -21,6 +21,40 @@ export interface TauriLaunchOptions {
   readonly ports?: readonly number[];
 }
 
+export interface TauriCommand {
+  readonly command: string;
+  readonly args?: readonly string[];
+  /** Relative to the project root, which is also the default. */
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface TauriAppRun {
+  /** Empty directory created for this run, for the app's own data. */
+  readonly dataDir: string;
+  readonly bridgePort: number;
+}
+
+/** An app the engine builds, opens and closes itself. */
+export interface TauriAppOptions {
+  /** Commands run in order before the app, such as the frontend and cargo builds. */
+  readonly build?: readonly TauriCommand[];
+  readonly command: string;
+  readonly args?: readonly string[];
+  /** Relative to the project root, which is also the default. */
+  readonly cwd?: string;
+  /**
+   * Added to the inherited environment. The engine also sets
+   * `TAURI_MCP_BRIDGE_PORT`, which the app must pass to the plugin's
+   * `base_port`.
+   */
+  readonly env?:
+    | Readonly<Record<string, string>>
+    | ((run: TauriAppRun) => Readonly<Record<string, string>>);
+  /** Local ports the app or its dev server binds besides the bridge. */
+  readonly ports?: readonly number[];
+}
+
 export interface TauriAfterReadyContext {
   evalJs(script: string): Promise<unknown>;
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
@@ -50,12 +84,14 @@ export interface TauriEngineOptions {
    * cancelled run with CANCELLED.
    */
   readonly afterReady?: (page: TauriAfterReadyContext) => Promise<void> | void;
-  /** `spawn` (default) starts this command; `attach` never touches processes. */
+  /** `spawn` (default) starts `launch` or `app`; `attach` never touches processes. */
   readonly mode?: TauriEngineMode;
-  /** Spawn-mode readiness bound (first Rust build is slow). Default 600000. */
+  /** Spawn-mode readiness bound, builds included. Default 600000. */
   readonly startTimeoutMs?: number;
-  /** Spawn command and its environment. Required when mode is spawn. */
+  /** Command that opens and closes the app. Spawn mode takes this or `app`. */
   readonly launch?: TauriLaunchOptions;
+  /** App the engine opens and closes itself. Spawn mode takes this or `launch`. */
+  readonly app?: TauriAppOptions;
   /** Clear page storage before the initial reload, when requested. */
   readonly resetOnStart?: boolean;
 }
@@ -72,6 +108,7 @@ export interface ResolvedTauriOptions {
   readonly ready: string;
   readonly afterReady?: TauriEngineOptions["afterReady"];
   readonly launch?: TauriLaunchOptions;
+  readonly app?: TauriAppOptions;
   readonly resetOnStart: boolean;
 }
 
@@ -87,94 +124,143 @@ const OPTION_KEYS = [
   "mode",
   "startTimeoutMs",
   "launch",
+  "app",
   "resetOnStart",
 ] as const;
 
-const LAUNCH_KEYS = [
-  "command",
-  "args",
-  "cwd",
-  "env",
-  "readyMarker",
-  "ports",
-] as const;
+const COMMAND_KEYS = ["command", "args", "cwd", "env"] as const;
+const LAUNCH_KEYS = [...COMMAND_KEYS, "readyMarker", "ports"] as const;
+const APP_KEYS = [...COMMAND_KEYS, "build", "ports"] as const;
+
+/** Variable the app reads to give the plugin its port. */
+export const BRIDGE_PORT_VARIABLE = "TAURI_MCP_BRIDGE_PORT";
+export const BRIDGE_PORT_REFUSAL = `must not set ${BRIDGE_PORT_VARIABLE}: the engine sets it from tauri({ bridgePort })`;
 
 function isPort(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 65535;
+}
+
+export function isStringRecord(
+  value: unknown,
+): value is Readonly<Record<string, string>> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === "string")
+  );
+}
+
+function invalid(option: string, expected: string): ConfigurationError {
+  return new ConfigurationError(
+    "INVALID_CONFIG",
+    `tauri({ ${option} }) must be ${expected}`,
+  );
+}
+
+/** Checks and copies what `launch`, `app` and each `build` entry share. */
+function resolveCommand(
+  name: string,
+  value: TauriCommand,
+  keys: readonly string[],
+  env: unknown,
+): TauriCommand {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw invalid(name, "an object with a command");
+  }
+  rejectUnknownKeys(`tauri().${name}`, value, keys);
+  const { command, args, cwd } = value;
+  if (typeof command !== "string" || command.trim() === "") {
+    throw invalid(`${name}.command`, "a non-empty string");
+  }
+  if (
+    args !== undefined &&
+    (!Array.isArray(args) || args.some((arg) => typeof arg !== "string"))
+  ) {
+    throw invalid(`${name}.args`, "an array of strings");
+  }
+  if (cwd !== undefined && typeof cwd !== "string") {
+    throw invalid(`${name}.cwd`, "a string");
+  }
+  if (env !== undefined && !isStringRecord(env)) {
+    throw invalid(`${name}.env`, "a record of strings");
+  }
+  return {
+    command,
+    ...(args !== undefined ? { args: [...args] } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(env !== undefined ? { env: { ...env } } : {}),
+  };
+}
+
+function resolvePorts(
+  name: string,
+  ports: readonly number[] | undefined,
+): { ports?: readonly number[] } {
+  if (ports === undefined) return {};
+  if (!Array.isArray(ports) || !ports.every(isPort)) {
+    throw invalid(`${name}.ports`, "an array of integers in 1..65535");
+  }
+  return { ports: [...ports] };
 }
 
 function resolveLaunch(
   launch: TauriLaunchOptions | undefined,
 ): TauriLaunchOptions | undefined {
   if (launch === undefined) return undefined;
-  if (launch === null || typeof launch !== "object" || Array.isArray(launch)) {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      "tauri({ launch }) must be an object with a command",
-    );
-  }
-  rejectUnknownKeys("tauri().launch", launch, LAUNCH_KEYS);
-  if (typeof launch.command !== "string" || launch.command.trim() === "") {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      "tauri({ launch.command }) must be a non-empty string",
-    );
-  }
+  const command = resolveCommand("launch", launch, LAUNCH_KEYS, launch?.env);
+  const { readyMarker } = launch;
   if (
-    launch.args !== undefined &&
-    (!Array.isArray(launch.args) ||
-      launch.args.some((arg) => typeof arg !== "string"))
+    readyMarker !== undefined &&
+    (typeof readyMarker !== "string" || readyMarker.trim() === "")
   ) {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      "tauri({ launch.args }) must be an array of strings",
-    );
-  }
-  if (launch.cwd !== undefined && typeof launch.cwd !== "string") {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      "tauri({ launch.cwd }) must be a string",
-    );
-  }
-  if (
-    launch.env !== undefined &&
-    (typeof launch.env !== "object" ||
-      launch.env === null ||
-      Array.isArray(launch.env) ||
-      Object.values(launch.env).some((value) => typeof value !== "string"))
-  ) {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      "tauri({ launch.env }) must be a record of strings",
-    );
-  }
-  if (
-    launch.readyMarker !== undefined &&
-    (typeof launch.readyMarker !== "string" || launch.readyMarker.trim() === "")
-  ) {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      "tauri({ launch.readyMarker }) must be a non-empty string",
-    );
-  }
-  if (
-    launch.ports !== undefined &&
-    (!Array.isArray(launch.ports) || !launch.ports.every(isPort))
-  ) {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      "tauri({ launch.ports }) must be an array of integers in 1..65535",
-    );
+    throw invalid("launch.readyMarker", "a non-empty string");
   }
   return {
-    command: launch.command,
-    ...(launch.args !== undefined ? { args: [...launch.args] } : {}),
-    ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
-    ...(launch.env !== undefined ? { env: { ...launch.env } } : {}),
-    ...(launch.readyMarker !== undefined
-      ? { readyMarker: launch.readyMarker }
+    ...command,
+    ...(readyMarker !== undefined ? { readyMarker } : {}),
+    ...resolvePorts("launch", launch.ports),
+  };
+}
+
+function resolveApp(
+  app: TauriAppOptions | undefined,
+): TauriAppOptions | undefined {
+  if (app === undefined) return undefined;
+  const envOf = typeof app?.env === "function" ? app.env : undefined;
+  const command = resolveCommand(
+    "app",
+    app as TauriCommand,
+    APP_KEYS,
+    // A function is checked when it runs, in `prepare`.
+    envOf === undefined ? app?.env : undefined,
+  );
+  if (command.env !== undefined && Object.hasOwn(command.env, BRIDGE_PORT_VARIABLE)) {
+    throw new ConfigurationError(
+      "INVALID_CONFIG",
+      `tauri({ app.env }) ${BRIDGE_PORT_REFUSAL}`,
+    );
+  }
+  const { build } = app;
+  if (build !== undefined && !Array.isArray(build)) {
+    throw invalid("app.build", "an array of commands");
+  }
+  return {
+    ...command,
+    ...(envOf !== undefined ? { env: envOf } : {}),
+    ...(build !== undefined
+      ? {
+          build: Array.from(build as readonly TauriCommand[], (entry, index) =>
+            resolveCommand(
+              `app.build[${index}]`,
+              entry,
+              COMMAND_KEYS,
+              entry?.env,
+            ),
+          ),
+        }
       : {}),
-    ...(launch.ports !== undefined ? { ports: [...launch.ports] } : {}),
+    ...resolvePorts("app", app.ports),
   };
 }
 
@@ -268,11 +354,20 @@ export function resolveTauriOptions(
     );
   }
   const launch = resolveLaunch(options.launch);
-  if (mode === "spawn" && launch === undefined) {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      "tauri({ launch }) is required in spawn mode",
-    );
+  const app = resolveApp(options.app);
+  if (mode === "spawn") {
+    if ((launch === undefined) === (app === undefined)) {
+      throw new ConfigurationError(
+        "INVALID_CONFIG",
+        `spawn mode requires exactly one of tauri({ launch }) and tauri({ app }), got ${launch === undefined ? "neither" : "both"}`,
+      );
+    }
+    if (app !== undefined && bridgeHost !== "127.0.0.1") {
+      throw new ConfigurationError(
+        "INVALID_CONFIG",
+        `tauri({ bridgeHost }) must be 127.0.0.1 with tauri({ app }), got ${JSON.stringify(bridgeHost)}`,
+      );
+    }
   }
   if (
     options.resetOnStart !== undefined &&
@@ -297,6 +392,7 @@ export function resolveTauriOptions(
       ? { afterReady: options.afterReady }
       : {}),
     ...(launch !== undefined ? { launch } : {}),
+    ...(app !== undefined ? { app } : {}),
     resetOnStart: options.resetOnStart ?? false,
   };
 }
