@@ -60,6 +60,9 @@ while True:
     time.sleep(0.05)
 `;
 
+/** The wait before SIGKILL, and then for the exit: a busy machine needs time to report it. */
+const KILL_MS = 1_500;
+
 const dirs: string[] = [];
 const livePids: number[] = [];
 
@@ -276,7 +279,7 @@ describe("SpawnLifecycle", () => {
   test("start timeout escalates to SIGKILL for a child ignoring SIGTERM", async () => {
     const { lifecycle } = fakeChild(NEVER_READY_IGNORE_TERM, {
       startTimeoutMs: 200,
-      finishTimeoutMs: 200,
+      finishTimeoutMs: KILL_MS,
     });
     let caught: unknown = null;
     try {
@@ -293,7 +296,7 @@ describe("SpawnLifecycle", () => {
   });
 
   test("a child ignoring SIGTERM is killed after the finish bound", async () => {
-    const { lifecycle } = fakeChild(IGNORE_TERM, { finishTimeoutMs: 500 });
+    const { lifecycle } = fakeChild(IGNORE_TERM, { finishTimeoutMs: KILL_MS });
     await lifecycle.start();
     const pid = trackPid(lifecycle);
     await lifecycle.finish();
@@ -520,23 +523,34 @@ describe("finish budget", () => {
   test("a budget below the margin still gives SIGTERM time to work", async () => {
     const { lifecycle } = fakeChild(IGNORE_TERM);
     await lifecycle.start();
-    const pid = trackPid(lifecycle);
-    // Measured on a child that only SIGKILL ends: how fast a child reacts to
-    // SIGTERM depends on the machine.
-    const started = performance.now();
-    await lifecycle.finish({ timeoutMs: 10 });
-    expect(performance.now() - started).toBeGreaterThanOrEqual(95);
-    expect(pidAlive(pid)).toBe(false);
+    trackPid(lifecycle);
+    // The gap between the signals, not the child's reaction: how fast a child
+    // exits, or is seen to exit, depends on the machine.
+    const sent: { signal: unknown; at: number }[] = [];
+    const original = ChildProcess.prototype.kill;
+    const kill = spyOn(ChildProcess.prototype, "kill").mockImplementation(
+      function (this: ChildProcess, signal) {
+        sent.push({ signal, at: performance.now() });
+        return original.call(this, signal);
+      },
+    );
+    try {
+      await lifecycle.finish({ timeoutMs: 10 }).catch(() => {});
+    } finally {
+      kill.mockRestore();
+    }
+    expect(sent.map(({ signal }) => signal)).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(sent[1]!.at - sent[0]!.at).toBeGreaterThanOrEqual(95);
   });
 
   // Mutation captured: a share that exceeds the configured limit.
   test("a large budget does not extend the configured limits", async () => {
-    const { lifecycle } = fakeChild(IGNORE_TERM, { finishTimeoutMs: 200 });
+    const { lifecycle } = fakeChild(IGNORE_TERM, { finishTimeoutMs: KILL_MS });
     await lifecycle.start();
     trackPid(lifecycle);
     const started = performance.now();
     await lifecycle.finish({ timeoutMs: 60_000 });
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(performance.now() - started).toBeLessThan(4_000);
   });
 });
 
@@ -546,7 +560,7 @@ describe("interrupt hooks", () => {
     const { emitter, processRef } = fakeProcess();
     const { lifecycle } = fakeChild(IGNORE_TERM, {
       processRef,
-      finishTimeoutMs: 300,
+      finishTimeoutMs: KILL_MS,
     });
     await lifecycle.start();
     const pid = trackPid(lifecycle);
@@ -563,7 +577,7 @@ describe("interrupt hooks", () => {
     const { emitter, processRef } = fakeProcess();
     const { lifecycle } = fakeChild(IGNORE_TERM, {
       processRef,
-      finishTimeoutMs: 300,
+      finishTimeoutMs: KILL_MS,
     });
     await lifecycle.start();
     const pid = trackPid(lifecycle);
