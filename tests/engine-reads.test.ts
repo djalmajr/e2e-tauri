@@ -6,6 +6,7 @@ import {
   TauriBridgeClient,
 } from "../src/bridge.ts";
 import { tauri } from "../src/index.ts";
+import { FakeEl, installFakeDom, type FakeListeners } from "./fake-dom.ts";
 
 /**
  * Engine-level tests against a fake bridge (Bun.serve websocket on an
@@ -437,6 +438,62 @@ describe("ready expression", () => {
       expect(await initWith(ready)).toBe(code);
     });
   }
+});
+
+describe("pointer actions on an element out of view", () => {
+  /** Runs one action on a page that hears of its scrolls after `hearsAfterMs`. */
+  const act = async (kind: string, hearsAfterMs: number | null) => {
+    const env = installFakeDom();
+    const fake = startFakeBridge("evaluates");
+    const engine = tauri({
+      bridgePort: fake.port,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+    });
+    try {
+      await engine.init!(info);
+      const rect = { x: 0, y: 2000, width: 60, height: 20 };
+      const el = new FakeEl("button", env.log, { rect }).stamp("n1");
+      env.document.body.append(el);
+      el.onScrollIntoView = () => {
+        rect.y = 580;
+        if (hearsAfterMs === null) return;
+        const page = globalThis.window as unknown as FakeListeners;
+        setTimeout(() => {
+          env.log.push("scroll");
+          page.fire("scroll");
+        }, hearsAfterMs);
+      };
+      const started = performance.now();
+      await engine.perform!(
+        { id: "n1", revision: "" } as never,
+        { kind } as never,
+        ctx(2_000),
+      );
+      return { log: env.log.slice(), ms: performance.now() - started };
+    } finally {
+      await engine.dispose!({} as never);
+      env.restore();
+    }
+  };
+
+  // Mutation captured: acting right after the scroll. A menu that closes on
+  // scroll would open first and close when the page hears of it.
+  for (const kind of ["tap", "doubleTap", "secondaryTap", "hover"]) {
+    test(`${kind} waits until the page has heard of the scroll`, async () => {
+      const { log } = await act(kind, 80);
+      expect(log[0]).toBe("scroll");
+      expect(log.length).toBeGreaterThan(1);
+    });
+  }
+
+  // Mutation captured: waiting for the event without a limit.
+  test("a page that never hears of it is acted on anyway", async () => {
+    const { log, ms } = await act("secondaryTap", null);
+    expect(log).toEqual(["BUTTON:contextmenu"]);
+    expect(ms).toBeGreaterThanOrEqual(450);
+  });
 });
 
 describe("cancelling init", () => {

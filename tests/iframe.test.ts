@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { parsePressKey, performScript } from "../src/perform.ts";
+import {
+  bringIntoViewScript,
+  parsePressKey,
+  performScript,
+  SCROLL_HEARD_SOURCE,
+} from "../src/perform.ts";
 import { READER_SOURCE } from "../src/reader.ts";
 import {
   FakeEl,
@@ -11,6 +16,7 @@ import {
   type FakeDocumentLike,
   type FakeDomEnv,
   type FakeFrameDocumentLike,
+  type FakeListeners,
 } from "./fake-dom.ts";
 
 /**
@@ -172,11 +178,71 @@ describe("reader: same-origin iframe is read into the tree", () => {
   test("what shows of an element is limited by the frame's own window", () => {
     const guest = makeFrameDoc();
     guest.defaultView.innerWidth = 100;
-    const btn = frameButton(guest, "Draw", { x: 50, y: 0, width: 200, height: 20 });
+    guest.defaultView.innerHeight = 40;
+    const btn = frameButton(guest, "Draw", { x: 50, y: 20, width: 200, height: 200 });
     btn.stamp("n77");
     guestFrame(guest, env.document.body);
     evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
-    expect(btn.dispatched.at(-1)?.clientX).toBe(75);
+    const click = btn.dispatched.at(-1);
+    expect([click?.clientX, click?.clientY]).toEqual([75, 30]);
+  });
+
+  // Mutations captured: only the nearest frame, a frame without its border.
+  test("frames inside frames, with borders, add up", () => {
+    const outer = makeFrameDoc("Outer");
+    const outerFrame = guestFrame(outer, env.document.body, {
+      rect: { x: 100, y: 50, width: 600, height: 500 },
+    });
+    const inner = makeFrameDoc("Inner");
+    const innerFrame = guestFrame(inner, outer.body, {
+      rect: { x: 20, y: 30, width: 300, height: 200 },
+      ownerDocument: outer,
+    });
+    for (const frame of [outerFrame, innerFrame]) {
+      frame.clientLeft = 10;
+      frame.clientTop = 2;
+    }
+    const btn = frameButton(inner, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    btn.stamp("n77");
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "hover" } }));
+    const at = (el: FakeEl) => {
+      const event = el.dispatched.findLast((e) => e.type === "mouseenter");
+      return [event?.clientX, event?.clientY];
+    };
+    expect(at(btn)).toEqual([25, 17]);
+    expect(at(innerFrame)).toEqual([55, 49]);
+    expect(at(outerFrame)).toEqual([165, 101]);
+  });
+
+  // Mutation captured: a plain floor, since 51.362 + 25 - 51.362 is below 25.
+  test("a frame at a fraction of a pixel does not cost the tap a pixel", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body, {
+      rect: { x: 51.362, y: 50, width: 800, height: 600 },
+    });
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
+    expect(btn.dispatched.at(-1)?.clientX).toBe(25);
+  });
+
+  // Mutation captured: listening only in the frame of the element.
+  test("a scroll of the host page counts for an element in a frame", () => {
+    const guest = makeFrameDoc();
+    const rect = { x: 5, y: 7, width: 40, height: 20 };
+    const btn = frameButton(guest, "Draw", rect);
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body);
+    btn.onScrollIntoView = () => {
+      rect.y = 0;
+    };
+    expect(evalInFakeDom<unknown>(bringIntoViewScript("n77"))).toEqual({
+      ok: true,
+      scrolled: true,
+    });
+    (globalThis.window as unknown as FakeListeners).fire("scroll");
+    expect(evalInFakeDom<boolean>(SCROLL_HEARD_SOURCE)).toBe(true);
+    expect(guest.defaultView.listenerCount("scroll")).toBe(0);
   });
 
   // Mutation captured: one position for both documents.

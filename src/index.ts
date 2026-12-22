@@ -27,7 +27,9 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   parsePressKey,
+  bringIntoViewScript,
   performScript,
+  SCROLL_HEARD_SOURCE,
   throwIfActionError,
   type PerformPayload,
 } from "./perform.ts";
@@ -134,6 +136,16 @@ function newRunDir(projectRoot: string): string {
 }
 
 const ROOT_REF: NodeRef = { id: "root", revision: "" };
+
+const POINTER_ACTIONS: ReadonlySet<string> = new Set([
+  "tap",
+  "doubleTap",
+  "secondaryTap",
+  "hover",
+]);
+
+/** How long a pointer action waits for the page to hear of a scroll. */
+const SCROLL_EVENT_MS = 500;
 
 export function tauri(
   options: TauriEngineOptions,
@@ -448,11 +460,37 @@ export function tauri(
     };
   };
 
+  /** Scrolls to the target and waits until the page has heard of it. */
+  const bringIntoView = async (
+    ref: NodeRef,
+    context?: OperationContext,
+  ): Promise<void> => {
+    const result = await evalBounded(
+      bringIntoViewScript(ref.id),
+      context,
+      "OPERATION_TIMEOUT",
+    );
+    if ((result as { scrolled?: unknown } | null)?.scrolled !== true) return;
+    // The event comes with the next update of the page. The limit is for a page
+    // that never gets one: acting late is better than not acting.
+    const deadline = Date.now() + SCROLL_EVENT_MS;
+    while (Date.now() < deadline) {
+      const heard = await evalBounded(
+        SCROLL_HEARD_SOURCE,
+        context,
+        "OPERATION_TIMEOUT",
+      );
+      if (heard === true) return;
+      await sleep(10);
+    }
+  };
+
   const runPerform = async (
     payload: PerformPayload,
     ref: NodeRef,
     context?: OperationContext,
   ): Promise<void> => {
+    if (POINTER_ACTIONS.has(payload.action.kind)) await bringIntoView(ref, context);
     const result = await evalBounded(
       performScript(payload),
       context,

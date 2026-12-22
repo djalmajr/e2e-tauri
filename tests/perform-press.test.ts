@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  bringIntoViewScript,
   parsePressKey,
   performScript,
+  SCROLL_HEARD_SOURCE,
 } from "../src/perform.ts";
 import { READER_SOURCE } from "../src/reader.ts";
 import {
@@ -10,6 +12,7 @@ import {
   evalInFakeDom,
   installFakeDom,
   type FakeDomEnv,
+  type FakeListeners,
 } from "./fake-dom.ts";
 import { tauri } from "../src/index.ts";
 
@@ -776,16 +779,39 @@ describe("pointer position (executed in-page source)", () => {
     expect(act("tap", link).at(-1)).toEqual(["click", 250, 20]);
   });
 
-  // Mutation captured: scrolling the way the page asks for, which can be slow.
-  test("every pointer action first brings the element into view, at once", () => {
-    for (const kind of ["tap", "doubleTap", "secondaryTap", "hover"]) {
-      const btn = button({ x: 100, y: 40, width: 60, height: 20 });
-      act(kind, btn);
-      expect(btn.scrollIntoViewCalls).toEqual([
-        { block: "nearest", behavior: "instant" },
-      ]);
-      env.document.body.children.length = 0;
-    }
+  // Mutations captured: scrolling the way the page asks for, which can be slow;
+  // acting before the page hears of the scroll.
+  test("bringing into view scrolls at once and tells when the page has heard", () => {
+    const rect = { x: 100, y: 2000, width: 60, height: 20 };
+    const btn = button(rect).stamp("n1");
+    env.document.body.append(btn);
+    btn.onScrollIntoView = () => {
+      rect.y = 580;
+    };
+    const page = globalThis.window as unknown as FakeListeners;
+    const bring = () => evalInFakeDom<unknown>(bringIntoViewScript("n1"));
+    const heard = () => evalInFakeDom<boolean>(SCROLL_HEARD_SOURCE);
+
+    expect(bring()).toEqual({ ok: true, scrolled: true });
+    expect(btn.scrollIntoViewCalls).toEqual([
+      { block: "nearest", behavior: "instant" },
+    ]);
+    expect(heard()).toBe(false);
+    page.fire("scroll");
+    expect(heard()).toBe(true);
+    expect(page.listenerCount("scroll")).toBe(0);
+
+    // Already in view: nothing to wait for.
+    expect(bring()).toEqual({ ok: true, scrolled: false });
+    expect(heard()).toBe(true);
+    expect(page.listenerCount("scroll")).toBe(0);
+  });
+
+  test("bringing an element that is gone into view is left to the action", () => {
+    expect(evalInFakeDom<unknown>(bringIntoViewScript("gone"))).toEqual({
+      ok: true,
+      scrolled: false,
+    });
   });
 
   // Mutations captured: a click that stops at a shadow root, or that looks

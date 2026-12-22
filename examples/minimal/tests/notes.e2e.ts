@@ -176,3 +176,31 @@ test("a tap below the fold carries its position in the page", async ({
     screen.getByText("scrolled, right page, right offset"),
   ).toBeVisible();
 });
+
+// The page hears of a scroll a moment after it happens. An action that did not
+// wait for that would open the menu first, and the scroll would close it.
+test("a menu that closes on scroll stays open below the fold", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const space = document.createElement("div");
+    space.style.height = "3000px";
+    const item = document.createElement("button");
+    item.textContent = "Item with a menu";
+    item.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      const menu = document.createElement("p");
+      menu.textContent = "Open menu";
+      item.after(menu);
+      addEventListener("scroll", () => { menu.textContent = "Closed menu"; }, { once: true });
+      setTimeout(() => { menu.textContent += ", half a second later"; }, 500);
+    });
+    document.body.append(space, item);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Item with a menu").secondaryTap();
+  await expect(
+    screen.getByText("Open menu, half a second later"),
+  ).toBeVisible();
+});
