@@ -17,7 +17,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "bun test tests",
-    "typecheck": "tsc --noEmit"
+    "test:example": "e2e run --config examples/minimal/e2e.config.ts",
+    "typecheck": "tsc --noEmit",
+    "typecheck:example": "tsc -p examples/minimal"
   },
   "peerDependencies": {
     "e2e": "0.26.1"

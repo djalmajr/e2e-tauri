@@ -30,3 +30,49 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build
+
+  example:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            display: xvfb-run -a
+          - os: macos-latest
+            display: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Install the Linux libraries of Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            examples/minimal/src-tauri/target
+          key: example-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('examples/minimal/src-tauri/Cargo.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run typecheck:example
+      # The e2e CLI needs Node 22.22.3+ or 24.8+; the runner's own is enough.
+      - run: node --version
+      - name: Test the app the engine builds and opens
+        run: ${{ matrix.display }} bun run test:example
+      # Opens the binary the previous step built.
+      - name: Test the app a command opens
+        run: ${{ matrix.display }} bun run test:example
+        env:
+          E2E_TAURI_MODE: launch
+      - name: Show the end of each run.log
+        if: failure()
+        run: find examples/minimal/.tmp/e2e-tauri -name run.log -exec tail -n 100 {} +
