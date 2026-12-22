@@ -15,8 +15,8 @@ import {
 
 const READY = `
 import signal, sys, time
-print("▶ E2E_TAURI_READY pid=1", flush=True)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("▶ E2E_TAURI_READY pid=1", flush=True)
 while True:
     time.sleep(0.05)
 `;
@@ -33,8 +33,8 @@ while True:
 
 const IGNORE_TERM = `
 import signal, time
-print("▶ E2E_TAURI_READY pid=1", flush=True)
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print("▶ E2E_TAURI_READY pid=1", flush=True)
 while True:
     time.sleep(0.05)
 `;
@@ -518,21 +518,15 @@ describe("finish budget", () => {
 
   // Mutation captured: a share without its minimum (SIGKILL would come at once).
   test("a budget below the margin still gives SIGTERM time to work", async () => {
-    const { lifecycle, logFile } = fakeChild(`
-import signal, sys, time
-def bye(*_):
-    time.sleep(0.03)
-    print("CLEAN EXIT", flush=True)
-    sys.exit(0)
-signal.signal(signal.SIGTERM, bye)
-print("E2E_TAURI_READY", flush=True)
-while True:
-    time.sleep(0.01)
-`);
+    const { lifecycle } = fakeChild(IGNORE_TERM);
     await lifecycle.start();
-    trackPid(lifecycle);
+    const pid = trackPid(lifecycle);
+    // Measured on a child that only SIGKILL ends: how fast a child reacts to
+    // SIGTERM depends on the machine.
+    const started = performance.now();
     await lifecycle.finish({ timeoutMs: 10 });
-    expect(readFileSync(logFile, "utf8")).toContain("CLEAN EXIT");
+    expect(performance.now() - started).toBeGreaterThanOrEqual(95);
+    expect(pidAlive(pid)).toBe(false);
   });
 
   // Mutation captured: a share that exceeds the configured limit.
