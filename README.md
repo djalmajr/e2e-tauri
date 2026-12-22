@@ -11,26 +11,15 @@ The engine drives the page inside your app's own window, through the WebSocket t
 - Tauri 2, with `tauri-plugin-mcp-bridge` 0.13
 - `e2e` 0.26.1, exactly: the engine interface still changes between versions
 - Node.js 22.22.3 or newer on 22, or 24.8 or newer
-- Bun 1.5, to build this package
 - macOS or Linux. Windows is untested, and the `app` option below does not work there.
 
 ## Install
 
-The package is not on npm yet. Build it from a checkout and depend on the folder:
+The package is not on npm yet. Install it from the [GitHub release](https://github.com/djalmajr/e2e-tauri/releases):
 
 ```sh
-git clone https://github.com/djalmajr/e2e-tauri
-cd e2e-tauri && bun install && bun run build
-```
-
-```json
-{
-  "devDependencies": {
-    "@types/node": "^24",
-    "e2e": "0.26.1",
-    "e2e-tauri": "file:../e2e-tauri"
-  }
-}
+npm install --save-dev --save-exact e2e@0.26.1
+npm install --save-dev @types/node https://github.com/djalmajr/e2e-tauri/releases/download/v0.1.0/e2e-tauri-0.1.0.tgz
 ```
 
 ## Prepare the app
@@ -283,6 +272,8 @@ afterReady: async ({ invoke }) => {
 - **"ready expression never became true":** try the expression in the app's web inspector. An empty window usually means that `devUrl` is still set.
 
 ## Development
+
+You need Bun 1.5.
 
 ```sh
 bun install
