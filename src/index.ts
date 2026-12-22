@@ -1,0 +1,720 @@
+import {
+  ConfigurationError,
+  defineEngine,
+  EngineError,
+  resolveExpression,
+} from "e2e/engine";
+import type {
+  EngineFixtureContext,
+  EngineHandle,
+  EngineSnapshot,
+  LocatorAction,
+  NodeRef,
+  OperationContext,
+  SemanticNode,
+} from "e2e/engine";
+import { BridgeTimeoutError, TauriBridgeClient } from "./bridge.ts";
+import {
+  assertE2eWindow,
+  resolveTauriOptions,
+  type TauriEngineOptions,
+} from "./options.ts";
+import { SpawnError, SpawnLifecycle } from "./lifecycle.ts";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  parsePressKey,
+  performScript,
+  throwIfActionError,
+  type PerformPayload,
+} from "./perform.ts";
+import {
+  ENTRY_PENDING_SOURCE,
+  ENTRY_SETTLE_SOURCE,
+  parseReaderPayload,
+  readerScript,
+  stripEmptyForObservation,
+} from "./reader.ts";
+
+/** Storage wipe run before the reload of `session.reset` and `resetOnStart`. */
+const CLEAR_STORAGE_SCRIPT =
+  "try { localStorage.clear(); } catch (e) {} try { sessionStorage.clear(); } catch (e) {}";
+
+export type {
+  TauriAfterReadyContext,
+  TauriEngineMode,
+  TauriEngineOptions,
+  TauriLaunchOptions,
+} from "./options.ts";
+export {
+  DEFAULT_E2E_BRIDGE_PORT,
+  PLUGIN_DEFAULT_PORT,
+  resolveTauriOptions,
+} from "./options.ts";
+
+/** The fixture this engine contributes: non-UI steps over the bridge. */
+export interface TauriFixture {
+  evalJs(script: string): Promise<unknown>;
+  invoke(
+    command: string,
+    args?: Record<string, unknown>,
+  ): Promise<unknown>;
+  emit(event: string, payload?: unknown): Promise<unknown>;
+  /** Changes the inner size of the window, in CSS pixels. */
+  resize(width: number, height: number): Promise<void>;
+}
+
+/** Test fixtures a `tauri` target carries beside `screen`/`app`. */
+export interface TauriFixtures {
+  readonly tauri: TauriFixture;
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  delay(ms, undefined, { signal });
+
+/** What bounds a multi-step operation: its cancellation and its deadline. */
+interface Bounds {
+  readonly signal?: AbortSignal;
+  /** Epoch milliseconds; `Infinity` when only the step limits apply. */
+  readonly deadline: number;
+}
+
+const boundsOf = (context: Partial<OperationContext>): Bounds => ({
+  signal: context.signal,
+  deadline: Date.now() + (context.timeoutMs ?? Infinity),
+});
+
+/** `bounds` with at most `limitMs` left from now. */
+const within = (bounds: Bounds, limitMs: number): Bounds => ({
+  signal: bounds.signal,
+  deadline: Math.min(bounds.deadline, Date.now() + limitMs),
+});
+
+const throwIfCancelled = (signal: AbortSignal | undefined): void => {
+  if (signal?.aborted) {
+    throw new EngineError("CANCELLED", "tauri engine: operation cancelled", {
+      retryable: false,
+    });
+  }
+};
+
+/** Run `work` unless cancelled, and stop waiting for it on cancellation. */
+const cancellable = async <T>(
+  signal: AbortSignal | undefined,
+  work: () => Promise<T>,
+): Promise<T> => {
+  throwIfCancelled(signal);
+  if (signal === undefined) return work();
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([aborted.promise, work()]);
+  } catch (err) {
+    throwIfCancelled(signal);
+    throw err;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+};
+
+const ROOT_REF: NodeRef = { id: "root", revision: "" };
+
+export function tauri(
+  options: TauriEngineOptions,
+): EngineHandle<TauriFixtures, "tauri"> {
+  const resolved = resolveTauriOptions(options);
+  let client: TauriBridgeClient | null = null;
+  let lifecycle: SpawnLifecycle | null = null;
+  let warn: (line: string) => void = () => {};
+
+  const requireClient = (): TauriBridgeClient => {
+    if (client === null || client.closed) {
+      throw new EngineError(
+        "INVALID_STATE",
+        "tauri engine is not initialized (no bridge connection); init must run first",
+        { retryable: false },
+      );
+    }
+    return client;
+  };
+
+  const evalBounded = async (
+    script: string,
+    context?: OperationContext,
+    timeoutCode:
+      | "ENGINE_FAILURE"
+      | "ACTION_MAY_HAVE_COMMITTED"
+      | "OPERATION_TIMEOUT" = "ENGINE_FAILURE",
+  ): Promise<unknown> => {
+    const budget = context?.timeoutMs;
+    const timeoutMs =
+      budget !== undefined && budget > 0
+        ? Math.min(budget, 4_500)
+        : 4_500;
+    try {
+      return await requireClient().evalJs(script, timeoutMs);
+    } catch (err) {
+      if (err instanceof EngineError) throw err;
+      const message = (err as Error).message;
+      // Structured signal only: BridgeTimeoutError is raised solely by
+      // this client's own timer. A page/bridge error that merely says
+      // "timeout" is an ENGINE_FAILURE, never a timeout.
+      if (err instanceof BridgeTimeoutError) {
+        if (timeoutCode === "OPERATION_TIMEOUT") {
+          throw new EngineError(
+            "OPERATION_TIMEOUT",
+            `tauri bridge read timed out after ${timeoutMs}ms: ${message}`,
+            { retryable: false, cause: err },
+          );
+        }
+        if (timeoutCode === "ACTION_MAY_HAVE_COMMITTED") {
+          throw new EngineError(
+            "ACTION_MAY_HAVE_COMMITTED",
+            `tauri bridge execute_js timed out; the action may already have reached the app: ${message}`,
+            { retryable: false, cause: err },
+          );
+        }
+      }
+      throw new EngineError(
+        "ENGINE_FAILURE",
+        `tauri bridge execute_js failed: ${message}`,
+        { retryable: false, cause: err },
+      );
+    }
+  };
+
+  // The newline keeps a trailing `//` comment from eating the parentheses;
+  // the inner pair keeps a comma from splitting the expression into arguments.
+  const readyExpression = `Boolean((${resolved.ready}\n))`;
+
+  /** One page read of a bounded operation, never sent once its time is up. */
+  const evalWithin = (
+    script: string,
+    bounds: Bounds,
+    limitMs = 2_000,
+  ): Promise<unknown> =>
+    cancellable(bounds.signal, async () => {
+      const left = bounds.deadline - Date.now();
+      if (left <= 0) throw new Error("no time left in the operation budget");
+      return requireClient().evalJs(script, Math.min(limitMs, left));
+    });
+
+  /**
+   * After a reload, the old page can still answer until navigation commits.
+   * Mark it first; a fresh page has no mark and must also satisfy `ready`.
+   */
+  const waitForFreshPage = async (
+    token: string,
+    operation: Bounds,
+  ): Promise<void> => {
+    const started = Date.now();
+    const bounds = within(operation, Math.min(resolved.readyTimeoutMs, 30_000));
+    let lastError = "";
+    while (Date.now() < bounds.deadline) {
+      await cancellable(bounds.signal, () => sleep(200, bounds.signal));
+      try {
+        const probe = (await evalWithin(
+          `({ ready: ${readyExpression}, mark: window.__e2eTauriPageMark || null })`,
+          bounds,
+        )) as { ready?: unknown; mark?: unknown } | null;
+        if (probe?.ready === true && probe.mark !== token) return;
+        lastError = `ready=${String(probe?.ready)} mark=${String(probe?.mark)}`;
+      } catch (err) {
+        throwIfCancelled(bounds.signal);
+        lastError = (err as Error).message;
+      }
+    }
+    throw new EngineError(
+      "INVALID_STATE",
+      `tauri engine: fresh page after reload never became ready within ${Math.max(0, bounds.deadline - started)}ms (${lastError || "no response"})`,
+      { retryable: false },
+    );
+  };
+
+  const reloadAndWait = async (
+    prepareScript: string,
+    bounds: Bounds,
+  ): Promise<void> => {
+    const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    // The plugin's execute_js does not reliably return the script's
+    // completion value, so confirm the mark by reading it back.
+    try {
+      await evalWithin(
+        `${prepareScript} window.__e2eTauriPageMark = ${JSON.stringify(token)}; 'marked'`,
+        bounds,
+      );
+    } catch (err) {
+      throwIfCancelled(bounds.signal);
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark write failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
+    let readBack: unknown;
+    try {
+      readBack = await evalWithin("window.__e2eTauriPageMark || null", bounds);
+    } catch (err) {
+      throwIfCancelled(bounds.signal);
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark read-back failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
+    if (readBack !== token) {
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark was not written (read back ${JSON.stringify(readBack)}), refusing to treat the current page as fresh after reload`,
+        { retryable: false },
+      );
+    }
+    try {
+      await evalWithin("location.reload(); 'reloading'", bounds, 4_500);
+    } catch {
+      // A reload dispatch can interrupt its own script_result round-trip;
+      // the written mark and fresh-page poll decide whether it happened.
+      throwIfCancelled(bounds.signal);
+    }
+    await waitForFreshPage(token, bounds);
+  };
+
+  const waitForReady = async (
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const bounds = within({ signal, deadline: Infinity }, timeoutMs);
+    let lastError = "";
+    while (Date.now() < bounds.deadline) {
+      try {
+        const ready = await evalWithin(readyExpression, bounds);
+        if (ready === true) return;
+        lastError = `ready expression returned ${JSON.stringify(ready)}`;
+      } catch (err) {
+        throwIfCancelled(signal);
+        lastError = (err as Error).message;
+      }
+      await cancellable(signal, () => sleep(250, signal));
+    }
+    throw new EngineError(
+      "INVALID_STATE",
+      `tauri engine: ready expression never became true within ${timeoutMs}ms (${lastError || "no response"})`,
+      { retryable: false },
+    );
+  };
+
+  /**
+   * Run the configured `afterReady`, bounded by `readyTimeoutMs` and by what
+   * is left of the operation.
+   */
+  const runAfterReady = async ({ signal, deadline }: Bounds): Promise<void> => {
+    const hook = resolved.afterReady;
+    if (hook === undefined) return;
+    throwIfCancelled(signal);
+    const timeoutMs = Math.min(resolved.readyTimeoutMs, deadline - Date.now());
+    if (timeoutMs <= 0) {
+      throw new EngineError(
+        "INVALID_STATE",
+        "tauri engine: afterReady did not run: no time left in the operation budget",
+        { retryable: false },
+      );
+    }
+    const controller = new AbortController();
+    const onAbort = () => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(
+      () => controller.abort(new Error(`did not finish within ${timeoutMs}ms`)),
+      timeoutMs,
+    );
+    // A hook that outlives its deadline must not keep driving the page.
+    const page = () => {
+      controller.signal.throwIfAborted();
+      return requireClient();
+    };
+    const aborted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener(
+        "abort",
+        () => reject(controller.signal.reason),
+        { once: true },
+      );
+    });
+    try {
+      await Promise.race([
+        aborted,
+        (async () =>
+          hook({
+            evalJs: async (script) => page().evalJs(script),
+            invoke: async (command, args = {}) => page().invoke(command, args),
+            signal: controller.signal,
+          }))(),
+      ]);
+    } catch (err) {
+      throwIfCancelled(signal);
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: afterReady failed: ${err instanceof Error ? err.message : String(err)}`,
+        { retryable: false, cause: err },
+      );
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  };
+
+  interface SnapshotInternal {
+    root: SemanticNode;
+    children: SemanticNode[];
+    carry: { truncated: boolean; viewport: { width: number; height: number }; location: string };
+  }
+
+  /** Settle entry transitions before an observation reads the page. */
+  const settleEntryTransitions = async (
+    context?: OperationContext,
+  ): Promise<void> => {
+    let pending: unknown;
+    try {
+      pending = await evalBounded(ENTRY_PENDING_SOURCE, context, "OPERATION_TIMEOUT");
+    } catch {
+      return;
+    }
+    if (typeof pending !== "number" || pending <= 0) return;
+    try {
+      await evalBounded(ENTRY_SETTLE_SOURCE, context, "OPERATION_TIMEOUT");
+    } catch {
+      return;
+    }
+    const deadline = Date.now() + 450;
+    while (Date.now() < deadline) {
+      await sleep(20);
+      let slot: unknown;
+      try {
+        slot = await evalBounded(
+          "globalThis.__e2eTauriEntrySettle || null",
+          context,
+          "OPERATION_TIMEOUT",
+        );
+      } catch {
+        return;
+      }
+      if (
+        slot === null ||
+        typeof slot !== "object" ||
+        (slot as { done?: unknown }).done === true
+      ) {
+        return;
+      }
+    }
+  };
+
+  const readSnapshot = async (
+    context?: OperationContext,
+  ): Promise<SnapshotInternal> => {
+    await settleEntryTransitions(context);
+    const data = await evalBounded(
+      readerScript(resolved.nodeCap),
+      context,
+      "OPERATION_TIMEOUT",
+    );
+    const payload = parseReaderPayload(data);
+    const root: SemanticNode = {
+      ref: { id: "root", revision: "" },
+      role: "window",
+      children: payload.nodes,
+    };
+    return {
+      root,
+      children: payload.nodes,
+      carry: {
+        truncated: payload.truncated,
+        viewport: payload.viewport,
+        location: payload.title || payload.url,
+      },
+    };
+  };
+
+  const runPerform = async (
+    payload: PerformPayload,
+    ref: NodeRef,
+    context?: OperationContext,
+  ): Promise<void> => {
+    const result = await evalBounded(
+      performScript(payload),
+      context,
+      "ACTION_MAY_HAVE_COMMITTED",
+    );
+    throwIfActionError(result, ref);
+  };
+
+  const toSnapshot = (internal: SnapshotInternal): EngineSnapshot => ({
+    ...(internal.carry.location
+      ? { location: internal.carry.location }
+      : {}),
+    root: {
+      ref: internal.root.ref,
+      role: "window",
+      children: internal.root.children
+        ? stripEmptyForObservation(internal.root.children)
+        : [],
+    },
+    viewport: internal.carry.viewport,
+    ...(internal.carry.truncated ? { truncated: true } : {}),
+  });
+
+  return defineEngine<TauriFixtures, "tauri">({
+    name: "tauri",
+    version: "0.1.0",
+    spiVersion: 1,
+    platform: "tauri",
+    workers: 1,
+    validateApp(_app, info) {
+      // No app URL/command is consumed in either mode: spawn mode starts
+      // the configured launch command itself; attach mode only reads a
+      // bridge belonging to an externally held instance.
+      void info;
+    },
+    async init(info) {
+      client?.close();
+      client = null;
+      const deadline = Date.now() + resolved.readyTimeoutMs;
+      let lastError = "";
+      let connected: TauriBridgeClient | null = null;
+      while (Date.now() < deadline) {
+        throwIfCancelled(info.signal);
+        try {
+          connected = await TauriBridgeClient.connect(
+            resolved.bridgeHost,
+            resolved.bridgePort,
+            Math.min(2_000, Math.max(250, deadline - Date.now())),
+          );
+          break;
+        } catch (err) {
+          lastError = (err as Error).message;
+          await cancellable(info.signal, () => sleep(250, info.signal));
+        }
+      }
+      if (connected === null) {
+        throw new EngineError(
+          "INVALID_STATE",
+          `tauri engine: cannot connect to the bridge at ${resolved.bridgeHost}:${resolved.bridgePort} within ${resolved.readyTimeoutMs}ms (${lastError}); is the isolated e2e instance running? ${
+            resolved.mode === "spawn"
+              ? `Spawn mode starts it in prepare (log: ${lifecycle?.logPath ?? "not started"}); a prepare failure is reported before any test runs.`
+              : "Attach mode never starts the app: start it before the run."
+          }`,
+          { retryable: false },
+        );
+      }
+      const bridge = connected;
+      // Identity guard first: the bridge is assigned to `client` only
+      // after the handshake title proves it is the e2e instance.
+      try {
+        // A newly opened bridge can answer before Tauri has created its
+        // window. Retry only the missing-window case; a wrong title is
+        // refused immediately.
+        const identityDeadline = Date.now() + resolved.readyTimeoutMs;
+        for (;;) {
+          const windows = await cancellable(info.signal, () =>
+            bridge.listWindows(),
+          );
+          if (windows.some((win) => win.label === resolved.windowLabel)) {
+            assertE2eWindow(windows, resolved.windowLabel, resolved.expectedTitle);
+            break;
+          }
+          if (Date.now() >= identityDeadline) {
+            assertE2eWindow(windows, resolved.windowLabel, resolved.expectedTitle);
+          }
+          await cancellable(info.signal, () => sleep(250, info.signal));
+        }
+      } catch (err) {
+        connected.close();
+        throw err;
+      }
+      client = connected;
+      try {
+        await waitForReady(resolved.readyTimeoutMs, info.signal);
+        const bounds: Bounds = { signal: info.signal, deadline: Infinity };
+        if (resolved.resetOnStart) {
+          await reloadAndWait(CLEAR_STORAGE_SCRIPT, bounds);
+        }
+        await runAfterReady(bounds);
+      } catch (err) {
+        client = null;
+        connected.close();
+        throw err;
+      }
+      info.log(
+        `tauri bridge connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")`,
+      );
+    },
+    async dispose() {
+      client?.close();
+      client = null;
+    },
+    async prepare(info) {
+      // Attach mode never spawns or signals a process.
+      if (resolved.mode === "attach") return;
+      if (info.slots === 0) return;
+      const launch = resolved.launch;
+      if (launch === undefined) {
+        throw new EngineError(
+          "INVALID_STATE",
+          "tauri spawn mode requires a launch command",
+          { retryable: false },
+        );
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const env: Record<string, string> = {};
+      for (const [key, value] of Object.entries(info.env)) {
+        if (typeof value === "string") env[key] = value;
+      }
+      warn = info.log;
+      lifecycle = new SpawnLifecycle({
+        command: launch.command,
+        args: launch.args ?? [],
+        cwd: launch.cwd ?? info.projectRoot,
+        env: { ...env, ...(launch.env ?? {}) },
+        logFile: join(
+          info.projectRoot,
+          ".tmp",
+          "e2e-tauri",
+          stamp,
+          "run.log",
+        ),
+        ...(launch.readyMarker !== undefined
+          ? { readyMarker: launch.readyMarker }
+          : {}),
+        startTimeoutMs: resolved.startTimeoutMs,
+        ports: [
+          { host: resolved.bridgeHost, port: resolved.bridgePort },
+          ...(launch.ports ?? []).flatMap((port) => [
+            // A server on `localhost` may listen on either family alone.
+            { host: "127.0.0.1", port },
+            { host: "::1", port },
+          ]),
+        ],
+        onWarning: (message) => warn(message),
+      });
+      try {
+        const started = await lifecycle.start(info.signal);
+        info.log(
+          `tauri spawn mode: isolated instance up (pid ${started.pid}, log ${started.logPath})`,
+        );
+      } catch (err) {
+        const message =
+          err instanceof SpawnError
+            ? err.message
+            : (err as Error).message;
+        const code = info.signal?.aborted ? "CANCELLED" : "INVALID_STATE";
+        throw new EngineError(code, message, {
+          retryable: false,
+          cause: err instanceof Error ? err : undefined,
+        });
+      }
+    },
+    async finish(info) {
+      if (resolved.mode === "attach" || lifecycle === null) return;
+      warn = info.log;
+      await lifecycle.finish({ timeoutMs: info.timeoutMs });
+    },
+    async observe(context) {
+      const internal = await readSnapshot(context);
+      return toSnapshot(internal);
+    },
+    async locate(expression, context) {
+      // A read that times out throws; an empty array means a completed read.
+      const internal = await readSnapshot(context);
+      return resolveExpression(expression, [internal.root]);
+    },
+    actions: [
+      "tap",
+      "doubleTap",
+      "secondaryTap",
+      "fill",
+      "clear",
+      "press",
+      "focus",
+      "hover",
+      "scrollIntoView",
+      "swipe",
+    ],
+    async perform(ref, action: LocatorAction, context) {
+      if (action.kind === "fill" && action.sensitive) {
+        throw new EngineError(
+          "UNSUPPORTED_CAPABILITY",
+          "tauri engine: sensitive (secret) fill is not supported",
+          { retryable: false },
+        );
+      }
+      const payload: PerformPayload =
+        action.kind === "press"
+          ? { refId: ref.id, action, parsedKey: parsePressKey(action.key) }
+          : { refId: ref.id, action };
+      await runPerform(payload, ref, context);
+    },
+    keyboard: {
+      async type(text, keyboardOptions, context) {
+        const payload: PerformPayload = {
+          refId: "root",
+          action: {
+            kind: "keyboard-type",
+            text,
+            replace: keyboardOptions.replace,
+          } as never,
+        };
+        const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
+        throwIfActionError(result, ROOT_REF);
+      },
+      async press(key, context) {
+        const parsed = parsePressKey(key);
+        const payload: PerformPayload = {
+          refId: "root",
+          action: { kind: "keyboard-press" } as never,
+          parsedKey: parsed,
+        };
+        const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
+        throwIfActionError(result, ROOT_REF);
+      },
+    },
+    session: {
+      async restart(context) {
+        const bounds = boundsOf(context);
+        await reloadAndWait("", bounds);
+        await runAfterReady(bounds);
+      },
+      async reset(context) {
+        const bounds = boundsOf(context);
+        await reloadAndWait(CLEAR_STORAGE_SCRIPT, bounds);
+        await runAfterReady(bounds);
+      },
+    },
+    fixtures: {
+      tauri: (context: EngineFixtureContext) =>
+        context.fixture(
+          "tauri",
+          {
+            evalJs: async (script: string) => {
+              return requireClient().evalJs(script);
+            },
+            invoke: async (
+              command: string,
+              args: Record<string, unknown> = {},
+            ) => requireClient().invoke(command, args),
+            emit: async (event: string, payload: unknown = null) =>
+              requireClient().emit(event, payload),
+            resize: async (width: number, height: number) => {
+              await requireClient().send("resize_window", { width, height, logical: true });
+            },
+          } satisfies TauriFixture,
+          {
+            evalJs: { kind: "resource" },
+            invoke: { kind: "resource" },
+            emit: { kind: "resource" },
+            resize: { kind: "resource" },
+          },
+        ),
+    },
+  });
+}
+
+export default tauri;
+export { ConfigurationError };
