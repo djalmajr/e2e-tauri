@@ -622,6 +622,31 @@ describe("tab order excludes hidden subtrees; focus is verified", () => {
     expect(env.document.activeElement).toBe(third);
   });
 
+  test("Tab skips a button under a visibility:hidden ancestor, but not a visible one in it", () => {
+    const wrap = new FakeEl("div", env.log, { visibility: "hidden" });
+    const { first, third } = tabScene(wrap);
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(third);
+
+    const seen = wrap.append(new FakeEl("button", env.log, { visibility: "visible" }));
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(seen);
+  });
+
+  test("Tab skips a hidden button however deep it is", () => {
+    let wrap = new FakeEl("div", env.log);
+    const top = new FakeEl("div", env.log, { display: "none" });
+    top.append(wrap);
+    for (let depth = 0; depth < 600; depth++) wrap = wrap.append(new FakeEl("div", env.log));
+    const first = new FakeEl("button", env.log).stamp("n1");
+    const third = new FakeEl("button", env.log);
+    const deep = wrap.append(new FakeEl("button", env.log));
+    (deep as unknown as { checkVisibility: undefined }).checkVisibility = undefined;
+    for (const el of [first, top, third]) env.document.body.append(el);
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(third);
+  });
+
   test("Tab skips a button under an inert ancestor", () => {
     const { first, third } = tabScene(
       new FakeEl("div", env.log, { inert: true }),

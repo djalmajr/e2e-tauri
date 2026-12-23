@@ -128,15 +128,24 @@ export const READER_SOURCE = `(function (opts) {
     }
     return id;
   }
+  function styleOf(el, doc) {
+    try {
+      var view = doc && doc.defaultView ? doc.defaultView : null;
+      return view && typeof view.getComputedStyle === 'function' ? view.getComputedStyle(el) : getComputedStyle(el);
+    } catch (e) { return null; }
+  }
+  // The element alone: a child can be visible inside it.
+  function isInvisible(el, doc) {
+    var st = styleOf(el, doc);
+    return !!st && (st.visibility === 'hidden' || st.visibility === 'collapse');
+  }
+  // The element and everything in it.
   function isHidden(el, doc) {
     if (el.hidden) return true;
     if (el.getAttribute('aria-hidden') === 'true') return true;
-    var st = null;
-    try {
-      var view = doc && doc.defaultView ? doc.defaultView : null;
-      st = view && typeof view.getComputedStyle === 'function' ? view.getComputedStyle(el) : getComputedStyle(el);
-    } catch (e) { return false; }
-    if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true;
+    var st = styleOf(el, doc);
+    if (!st) return false;
+    if (st.display === 'none') return true;
     // Computed opacity 0 (self; ancestors prune the descent in
     // buildInto, so an opacity-0 wrapper excludes its whole subtree,
     // including same-origin frame contents reached through it).
@@ -304,6 +313,11 @@ export const READER_SOURCE = `(function (opts) {
       if (!tag || SKIP[tag]) continue;
       if (tag === 'INPUT' && (child.getAttribute('type') || '').toLowerCase() === 'hidden') continue;
       if (isHidden(child, doc)) continue;
+      if (isInvisible(child, doc)) {
+        // Nothing in an invisible frame can be seen.
+        if (tag !== 'IFRAME') buildInto(child, into, depth + 1, doc, offX, offY, frameDepth);
+        continue;
+      }
       var role = roleOf(child);
       var name = accName(child, role, doc);
       var text = directText(child);

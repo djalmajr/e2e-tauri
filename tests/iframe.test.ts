@@ -817,6 +817,13 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(findAll(readTree(), (n) => n.name === "Draw")).toHaveLength(0);
   });
 
+  test("an invisible iframe hides its contents, whatever they say", () => {
+    const guest = makeFrameDoc();
+    frameButton(guest, "Draw").visibility = "visible";
+    guestFrame(guest, env.document.body, { visibility: "hidden" });
+    expect(readTree()).toEqual([]);
+  });
+
   test("an opacity-0 host ancestor hides frame contents (crossing frames)", () => {
     const guest = makeFrameDoc();
     frameButton(guest, "Draw");

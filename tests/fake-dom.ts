@@ -70,6 +70,10 @@ export interface FakeWindowLike {
   };
 }
 
+function visibilityOf(el: FakeEl | null | undefined): string {
+  return el ? (el.visibility ?? visibilityOf(el.parentElement)) : "visible";
+}
+
 export function makeFakeWindow(): FakeWindowLike {
   class FrameKeyboardEvent extends FakeEvent {}
   class FrameMouseEvent extends FakeEvent {}
@@ -91,7 +95,7 @@ export function makeFakeWindow(): FakeWindowLike {
     innerHeight: 600,
     getComputedStyle: (el?: FakeEl) => ({
       display: el?.display ?? "block",
-      visibility: el?.visibility ?? "visible",
+      visibility: visibilityOf(el),
       opacity: el?.opacity ?? "1",
     }),
   };
@@ -208,6 +212,7 @@ export class FakeEl {
     [];
   parentElement: FakeEl | null = null;
   readonly shadowRoot: null = null;
+  readonly assignedSlot: null = null;
   readonly #attrs = new Map<string, string>();
   readonly #log: string[];
   value: string;
@@ -236,7 +241,8 @@ export class FakeEl {
   hidden: boolean;
   inert: boolean;
   display: string;
-  visibility: string;
+  /** Inherited when not set. */
+  visibility: string | undefined;
   opacity: string;
   scrollHeight: number;
   clientHeight: number;
@@ -288,7 +294,7 @@ export class FakeEl {
     this.hidden = options.hidden ?? this.#attrs.has("hidden");
     this.inert = options.inert ?? this.#attrs.has("inert");
     this.display = options.display ?? "block";
-    this.visibility = options.visibility ?? "visible";
+    this.visibility = options.visibility;
     this.opacity = options.opacity ?? "1";
     this.scrollHeight = options.scrollHeight ?? 0;
     this.clientHeight = options.clientHeight ?? 0;
@@ -498,7 +504,10 @@ export class FakeEl {
     return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
   }
 
-  getRootNode(): { elementFromPoint(x: number, y: number): FakeEl | null } {
+  getRootNode(): {
+    host?: FakeEl;
+    elementFromPoint(x: number, y: number): FakeEl | null;
+  } {
     const doc =
       this.ownerDocument ?? (globalThis as unknown as { document: FakeDocumentLike }).document;
     return { elementFromPoint: (x, y) => elementFromPoint(doc, x, y) };
@@ -591,7 +600,7 @@ export function installFakeDom(): FakeDomEnv {
   };
   const fakeGetComputedStyle = (el?: FakeEl) => ({
     display: el?.display ?? "block",
-    visibility: el?.visibility ?? "visible",
+    visibility: visibilityOf(el),
     opacity: el?.opacity ?? "1",
   });
   const window = {

@@ -555,25 +555,11 @@ export const PERFORM_SOURCE = `(function (payload) {
     } catch (e) {}
     return null;
   }
+  // What an element is shown in: its slot, its parent or the host of its shadow root.
+  function parentOf(el) { return el.assignedSlot || el.parentElement || el.getRootNode().host || null; }
   function walkSelfAndAncestors(el, visit) {
-    var seen = [];
-    var cur = el;
-    var curDoc = null;
-    try { curDoc = el ? docOf(el) : null; } catch (e) { curDoc = null; }
-    var guard = 0;
-    while (cur && guard++ < 512) {
-      if (seen.indexOf(cur) >= 0) break;
-      seen.push(cur);
+    for (var cur = el; cur; cur = parentOf(cur) || frameHostOf(docOf(cur))) {
       if (visit(cur) === true) return true;
-      var parent = null;
-      try { parent = cur.parentElement; } catch (e) { parent = null; }
-      if (parent) { cur = parent; continue; }
-      var topDoc = null;
-      try { topDoc = cur.ownerDocument ? cur.ownerDocument : curDoc; } catch (e) { topDoc = curDoc; }
-      var host = frameHostOf(topDoc);
-      if (!host || seen.indexOf(host) >= 0) break;
-      cur = host;
-      try { curDoc = docOf(cur); } catch (e) { curDoc = topDoc; }
     }
     return false;
   }
@@ -590,7 +576,13 @@ export const PERFORM_SOURCE = `(function (payload) {
     var excluded = walkSelfAndAncestors(el, function (cur) {
       if (cur.hidden === true) return true;
       try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return true; } catch (e) {}
-      try { var st = winOf(cur).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true; } catch (e) {}
+      // A child can be visible inside a hidden parent, so only the element's own
+      // visibility counts, and that of the frames it is in.
+      try {
+        var st = winOf(cur).getComputedStyle(cur);
+        if (st.display === 'none') return true;
+        if ((cur === el || cur.tagName === 'IFRAME') && st.visibility !== 'visible') return true;
+      } catch (e) {}
       // computed opacity is deliberately NOT an exclusion
       // here -- native sequential focus keeps opacity-0 focusables
       // in tab order (the spec checkVisibility() likewise ignores
@@ -863,7 +855,7 @@ export const PERFORM_SOURCE = `(function (payload) {
     var cur = el;
     while (cur && cur !== document.body && cur !== document.documentElement) {
       if (isFocusableForTap(cur)) return cur;
-      cur = cur.parentElement;
+      cur = parentOf(cur);
     }
     return null;
   }
@@ -946,7 +938,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       var origin = originOf(cur);
       var hit = cur.getRootNode().elementFromPoint(at.x - origin.x, at.y - origin.y);
       // What a component shows in a slot is not among its button's children.
-      while (hit && hit !== cur) hit = hit.assignedSlot || hit.parentElement || hit.getRootNode().host;
+      while (hit && hit !== cur) hit = parentOf(hit);
       if (!hit) return false;
     }
     return true;

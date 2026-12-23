@@ -45,3 +45,17 @@ test("images have the role the CLI looks for", () => {
     ["image", "Chart"],
   ]);
 });
+
+test("what is visible inside a hidden parent is read, and the parent is not", () => {
+  const parent = new FakeEl("nav", env.log, { visibility: "hidden" });
+  const seen = new FakeEl("button", env.log, { visibility: "visible" });
+  seen.appendText("Seen");
+  const unseen = new FakeEl("button", env.log);
+  unseen.appendText("Unseen");
+  parent.append(seen);
+  parent.append(unseen);
+  env.document.body.append(parent);
+
+  const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+  expect(nodes.map(({ role, name }) => [role, name])).toEqual([["button", "Seen"]]);
+});
