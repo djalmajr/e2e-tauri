@@ -233,3 +233,41 @@ for (const [where, script] of Object.entries(places)) {
     });
   }
 }
+
+// A person touches what shows of the item. A scroll would close its menu.
+test("an item partly outside the window is touched without scrolling", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const item = document.createElement("button");
+    item.textContent = "Last item";
+    item.style.cssText = "position: absolute; height: 60px; top: " + (innerHeight - 20) + "px";
+    item.onclick = () => { document.querySelector("header").after("Chosen"); };
+    addEventListener("scroll", () => item.remove());
+    document.body.append(item);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Last item").tap();
+  expect(await tauri.evalJs('document.body.textContent.includes("Chosen")')).toBe(true);
+});
+
+test("a page that grows on scroll still gets the tap inside the window", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const space = document.createElement("div");
+    space.style.height = "3000px";
+    const button = document.createElement("button");
+    button.textContent = "Moving";
+    button.onclick = ({ clientY }) => {
+      button.textContent = clientY > 0 && clientY < innerHeight ? "Inside" : "Outside";
+    };
+    addEventListener("scroll", () => { space.style.height = "5000px"; }, { once: true });
+    document.body.append(space, button);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Moving").tap();
+  await expect(screen.getByRole("button", "Inside")).toBeVisible();
+});

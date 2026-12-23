@@ -150,6 +150,8 @@ function newRunDir(projectRoot: string): string {
 
 /** How long a pointer action waits for a page that draws no frame. */
 const SCROLL_HEARD_MS = 500;
+/** A page can move the target again as it hears of a scroll. */
+const MAX_SCROLLS = 3;
 
 const ROOT_REF: NodeRef = { id: "root", revision: "" };
 
@@ -487,19 +489,18 @@ export function tauri(
     context?: OperationContext,
   ): Promise<void> => {
     const bounds = boundsOf(context ?? {});
-    const act = async (step: PerformPayload, budget: Budget) => {
+    let budget: Budget = context;
+    for (let scrolls = 0; ; scrolls++) {
       const result = await evalBounded(
-        performScript(step),
+        performScript({ ...payload, scrolled: scrolls === MAX_SCROLLS }),
         budget,
         "ACTION_MAY_HAVE_COMMITTED",
       );
       throwIfActionError(result, ref);
-      return result as { readonly scrolled?: boolean };
-    };
-    const { scrolled } = await act(payload, context);
-    if (!scrolled) return;
-    await waitForScroll(bounds);
-    await act({ ...payload, scrolled }, leftOf(bounds));
+      if (!(result as { scrolled?: boolean }).scrolled) return;
+      await waitForScroll(bounds);
+      budget = leftOf(bounds);
+    }
   };
 
   const toSnapshot = (internal: SnapshotInternal): EngineSnapshot => ({

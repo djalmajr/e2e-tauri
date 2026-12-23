@@ -482,6 +482,19 @@ export class FakeEl {
     return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
   }
 
+  contains(other: unknown): boolean {
+    for (let cur = other as FakeEl | null; cur; cur = cur.parentElement) {
+      if (cur === this) return true;
+    }
+    return false;
+  }
+
+  getRootNode(): { elementFromPoint(x: number, y: number): FakeEl | null } {
+    const doc =
+      this.ownerDocument ?? (globalThis as unknown as { document: FakeDocumentLike }).document;
+    return { elementFromPoint: (x, y) => elementFromPoint(doc, x, y) };
+  }
+
   getClientRects(): Array<{ x: number; y: number; width: number; height: number }> {
     return this.clientRects ?? [this.getBoundingClientRect()];
   }
@@ -499,6 +512,22 @@ export class FakeEl {
       this.selectionEnd = start + text.length;
     }
   }
+}
+
+/** The last element drawn at a point of the document's window, or none. */
+function elementFromPoint(doc: FakeDocumentLike, x: number, y: number): FakeEl | null {
+  const { innerWidth, innerHeight } = doc.defaultView as FakeWindowLike;
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+  let hit: FakeEl | null = null;
+  const visit = (el: FakeEl) => {
+    const inside = el
+      .getClientRects()
+      .some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+    if (inside) hit = el;
+    el.children.forEach(visit);
+  };
+  visit(doc.documentElement);
+  return hit;
 }
 
 export interface FakeDomEnv {

@@ -787,10 +787,8 @@ describe("pointer position (executed in-page source)", () => {
         rect.y = 580;
       };
       env.document.body.append(btn.stamp("n1"));
-      const run = (scrolled?: boolean) =>
-        evalInFakeDom<unknown>(
-          performScript({ refId: "n1", action: { kind } as never, scrolled }),
-        );
+      const run = () =>
+        evalInFakeDom<unknown>(performScript({ refId: "n1", action: { kind } as never }));
       const heard = () => evalInFakeDom<unknown>(SCROLL_HEARD_SOURCE);
 
       expect(run()).toEqual({ ok: true, scrolled: true });
@@ -800,7 +798,7 @@ describe("pointer position (executed in-page source)", () => {
       for (const frame of env.frames) frame();
       expect(heard()).toBe(true);
 
-      expect(run(true)).toEqual({ ok: true });
+      expect(run()).toEqual({ ok: true });
       expect(btn.scrollIntoViewCalls.length).toBe(1);
       expect(btn.dispatched.length).toBeGreaterThan(0);
       for (const { clientX, clientY } of btn.dispatched) {
@@ -814,6 +812,35 @@ describe("pointer position (executed in-page source)", () => {
       expect(evalInFakeDom<unknown>(SCROLL_HEARD_SOURCE)).toBe(true);
     });
   }
+
+  // A menu that closes on scroll would close under the pointer.
+  test("an element partly outside the window is touched on what shows of it", () => {
+    const btn = button({ x: 100, y: 590, width: 60, height: 40 });
+    expect(act("tap", btn).at(-1)).toEqual(["click", 130, 595]);
+    expect(btn.scrollIntoViewCalls).toEqual([]);
+  });
+
+  test("an element with something over it is scrolled to, and touched if that moves nothing", () => {
+    const btn = button({ x: 100, y: 40, width: 60, height: 20 });
+    env.document.body.append(btn.stamp("n1"));
+    env.document.body.append(button({ x: 0, y: 0, width: 800, height: 100 }));
+    const run = (scrolled?: boolean) =>
+      evalInFakeDom<unknown>(
+        performScript({ refId: "n1", action: { kind: "tap" }, scrolled }),
+      );
+    expect(run()).toEqual({ ok: true });
+    expect(btn.scrollIntoViewCalls.length).toBe(1);
+    expect(run(true)).toEqual({ ok: true });
+    expect(btn.scrollIntoViewCalls.length).toBe(1);
+    expect(btn.clickCount).toBe(2);
+  });
+
+  test("a child of the element counts as the element", () => {
+    const btn = button({ x: 100, y: 40, width: 60, height: 20 });
+    btn.append(new FakeEl("span", env.log, { rect: { x: 100, y: 40, width: 60, height: 20 } }));
+    act("tap", btn);
+    expect(btn.scrollIntoViewCalls).toEqual([]);
+  });
 
   test("a disabled element is refused before any scroll", () => {
     const btn = new FakeEl("button", env.log, { disabled: true }).stamp("n1");

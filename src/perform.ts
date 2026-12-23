@@ -50,7 +50,8 @@ import type {
  * Every pointer and mouse event carries the position of the target
  * (`pointOf`), so a menu opens where it was asked for and a page that
  * compares two taps can tell them apart. A pointer action on an element
- * outside the window scrolls to it first (`bringIntoView`).
+ * that nobody could touch where it is scrolls to it first
+ * (`bringIntoView`).
  *
  * Every synthetic KeyboardEvent carries a US-layout `code`
  * (`codeOfKey`: `KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…)
@@ -179,7 +180,7 @@ export interface PerformPayload {
   readonly refId: string;
   readonly action: LocatorAction;
   readonly parsedKey?: ParsedKey;
-  /** The page has scrolled to the target and heard of it: act where it is. */
+  /** The page has scrolled enough to the target: act where it is. */
   readonly scrolled?: boolean;
 }
 
@@ -187,8 +188,7 @@ export interface PerformPayload {
  * In-page action runner. Self-contained string (no backticks/`${}` inside).
  * Returns `{ok:true}` or `{__e2eError, message}`; the engine maps the
  * sentinel to an `EngineError`. `{ok:true, scrolled:true}` is a pointer action
- * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again with
- * `scrolled`.
+ * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again.
  */
 export const PERFORM_SOURCE = `(function (payload) {
   var REF = Symbol.for('e2e.observation.ref');
@@ -914,6 +914,17 @@ export const PERFORM_SOURCE = `(function (payload) {
     for (var key in init) all[key] = init[key];
     return el.dispatchEvent(new (evOf(el, name))(type, all));
   }
+  // Whether the pointer would touch the element, and not something that covers
+  // it or its frame. It is asked at the point where the pointer acts.
+  function isTouchable(el) {
+    var at = pointOf(el);
+    for (var cur = el; cur; cur = frameHostOf(docOf(cur))) {
+      var origin = originOf(cur);
+      var hit = cur.getRootNode().elementFromPoint(at.x - origin.x, at.y - origin.y);
+      if (!cur.contains(hit)) return false;
+    }
+    return true;
+  }
   // Whether it scrolled, at once even in a page with smooth scrolling. The page
   // hears of it only after this script, so a menu opened now would close if it
   // closes on scroll. The next frame comes after every scroll event, those of
@@ -1008,7 +1019,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
     }
   }
-  if ((kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'hover') && !payload.scrolled && bringIntoView(el)) return { ok: true, scrolled: true };
+  if ((kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'hover') && !payload.scrolled && !isTouchable(el) && bringIntoView(el)) return { ok: true, scrolled: true };
   switch (kind) {
     case 'tap':
       fireClick(el, 1);

@@ -185,6 +185,9 @@ describe("reader: same-origin iframe is read into the tree", () => {
     );
     expect(result).toEqual({ ok: true, scrolled: true });
     expect(btn.dispatched).toEqual([]);
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
+    expect(btn.clickCount).toBe(1);
+    expect(btn.scrollIntoViewCalls.length).toBe(1);
   });
 
   // Mutation captured: the size of the host window as the limit of the frame.

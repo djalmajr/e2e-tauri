@@ -13,12 +13,12 @@ afterEach(() => {
 });
 
 /**
- * An engine on a page that must scroll, unless `scrolls` is false. `onAsk`
- * answers "did you hear of it?".
+ * An engine on a page that scrolls `scrolls` times before the target can be
+ * touched. `onAsk` answers "did you hear of it?".
  */
 async function pageThatScrolls(
   onAsk: (times: number) => boolean | "silence",
-  { scrolls = true, answersActions = true } = {},
+  { scrolls = 1, answersActions = true } = {},
 ) {
   const steps: string[] = [];
   let asked = 0;
@@ -40,7 +40,7 @@ async function pageThatScrolls(
           if (heard === true) steps.push("heard");
           if (heard !== "silence") reply(heard);
         } else if (script.includes('"refId":"n1"')) {
-          const acts = !scrolls || script.includes('"scrolled":true');
+          const acts = scrolls-- <= 0 || script.includes('"scrolled":true');
           steps.push(acts ? "acted" : "scrolled");
           if (!acts) reply({ ok: true, scrolled: true });
           else if (answersActions) reply({ ok: true });
@@ -75,9 +75,21 @@ test("it acts once, after the page heard of the scroll", async () => {
 });
 
 test("without a scroll, it acts at once and only once", async () => {
-  const { steps, hover } = await pageThatScrolls(() => false, { scrolls: false });
+  const { steps, hover } = await pageThatScrolls(() => false, { scrolls: 0 });
   await hover(5_000);
   expect(steps).toEqual(["acted"]);
+});
+
+test("it scrolls again when the page moved the target, but not forever", async () => {
+  const twice = await pageThatScrolls(() => true, { scrolls: 2 });
+  await twice.hover(5_000);
+  expect(twice.steps).toEqual(["scrolled", "heard", "scrolled", "heard", "acted"]);
+  server?.stop(true);
+
+  const always = await pageThatScrolls(() => true, { scrolls: Infinity });
+  await always.hover(5_000);
+  expect(always.steps.filter((step) => step === "scrolled").length).toBe(3);
+  expect(always.steps.at(-1)).toBe("acted");
 });
 
 test("the wait is taken from the time of the action", async () => {
