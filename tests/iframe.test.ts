@@ -663,6 +663,22 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(guest.defaultView.KeyboardEvent).not.toBe(FakeEvent);
   });
 
+  test("the first tap inside a frame fires no blur on its body, and one across it names no target", () => {
+    const guest = makeFrameDoc();
+    guest.activeElement = guest.body;
+    const inside = frameButton(guest, "Inside").stamp("n1");
+    const frame = guestFrame(guest, env.document.body);
+    const outside = env.document.body.append(new FakeEl("button", env.log)).stamp("n2");
+    env.document.activeElement = frame;
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(env.log).not.toContain("BODY:blur");
+    evalInFakeDom(performScript({ refId: "n2", action: { kind: "tap" } }));
+    const blur = inside.dispatched.find(({ type }) => type === "blur");
+    expect(blur).toBeDefined();
+    expect(blur?.relatedTarget).toBe(null);
+    expect(env.document.activeElement).toBe(outside);
+  });
+
   test("press on a guest button dispatches KeyboardEvents from the guest window", () => {
     const guest = makeFrameDoc();
     const btn = frameButton(guest, "Save").stamp("n77");

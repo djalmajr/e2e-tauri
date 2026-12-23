@@ -67,6 +67,8 @@ export interface FakeWindowLike {
     display: string;
     visibility: string;
     opacity: string;
+    overflowX: string;
+    overflowY: string;
   };
 }
 
@@ -97,6 +99,8 @@ export function makeFakeWindow(): FakeWindowLike {
       display: el?.display ?? "block",
       visibility: visibilityOf(el),
       opacity: el?.opacity ?? "1",
+      overflowX: el?.overflow ?? "visible",
+      overflowY: el?.overflow ?? "visible",
     }),
   };
 }
@@ -104,6 +108,7 @@ export function makeFakeWindow(): FakeWindowLike {
 /** Minimal stand-in for a `Document` (host or a same-origin frame's). */
 export interface FakeDocumentLike {
   documentElement: FakeEl;
+  scrollingElement: FakeEl;
   body: FakeEl;
   activeElement: FakeEl | null;
   title: string;
@@ -135,6 +140,7 @@ export function makeFakeFrameDocument(
   documentElement.append(body);
   const doc: FakeFrameDocumentLike = {
     documentElement,
+    scrollingElement: documentElement,
     body,
     activeElement: null,
     title,
@@ -192,6 +198,7 @@ interface FakeElOptions {
   readonly display?: string;
   readonly visibility?: string;
   readonly opacity?: string;
+  readonly overflow?: string;
   readonly scrollHeight?: number;
   readonly clientHeight?: number;
   readonly scrollWidth?: number;
@@ -244,6 +251,7 @@ export class FakeEl {
   /** Inherited when not set. */
   visibility: string | undefined;
   opacity: string;
+  overflow: string;
   scrollHeight: number;
   clientHeight: number;
   scrollWidth: number;
@@ -296,6 +304,7 @@ export class FakeEl {
     this.display = options.display ?? "block";
     this.visibility = options.visibility;
     this.opacity = options.opacity ?? "1";
+    this.overflow = options.overflow ?? "visible";
     this.scrollHeight = options.scrollHeight ?? 0;
     this.clientHeight = options.clientHeight ?? 0;
     this.scrollWidth = options.scrollWidth ?? 0;
@@ -580,6 +589,7 @@ export function installFakeDom(): FakeDomEnv {
   documentElement.append(body);
   const document = {
     documentElement,
+    scrollingElement: documentElement,
     body,
     activeElement: null as FakeEl | null,
     title: "Fake",
@@ -602,6 +612,8 @@ export function installFakeDom(): FakeDomEnv {
     display: el?.display ?? "block",
     visibility: visibilityOf(el),
     opacity: el?.opacity ?? "1",
+    overflowX: el?.overflow ?? "visible",
+    overflowY: el?.overflow ?? "visible",
   });
   const window = {
     HTMLInputElement: class {},
