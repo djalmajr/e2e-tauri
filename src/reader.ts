@@ -153,10 +153,12 @@ export const READER_SOURCE = `(function (opts) {
     }
     return false;
   }
+  // The CLI calls an image 'image', also when a test asks for 'img'.
   function explicitRole(el) {
     var r = el.getAttribute('role');
     if (!r) return null;
     var first = norm(r).split(' ')[0];
+    if (first === 'img') return 'image';
     return first ? first : null;
   }
   function roleOf(el) {
@@ -193,7 +195,7 @@ export const READER_SOURCE = `(function (opts) {
       case 'TR': return 'row';
       case 'TD': return 'cell';
       case 'TH': return 'columnheader';
-      case 'IMG': return el.getAttribute('alt') === '' ? 'presentation' : 'img';
+      case 'IMG': return el.getAttribute('alt') === '' ? 'presentation' : 'image';
       case 'SUMMARY': return 'button';
       case 'PROGRESS': return 'progressbar';
       case 'HR': return 'separator';

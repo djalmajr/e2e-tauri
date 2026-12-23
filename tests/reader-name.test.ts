@@ -29,3 +29,19 @@ test("a name from content leaves out what is hidden from screen readers", () => 
   const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
   expect(nodes.find(({ role }) => role === "button")?.name).toBe("Salvar tudo");
 });
+
+test("images have the role the CLI looks for", () => {
+  for (const [tag, attrs] of [
+    ["img", { alt: "Logo" }],
+    ["div", { role: "img", "aria-label": "Chart" }],
+    ["img", { alt: "" }],
+  ] as const) {
+    env.document.body.append(new FakeEl(tag, env.log, { attrs }));
+  }
+
+  const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+  expect(nodes.map(({ role, name }) => [role, name])).toEqual([
+    ["image", "Logo"],
+    ["image", "Chart"],
+  ]);
+});
