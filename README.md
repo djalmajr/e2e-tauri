@@ -19,7 +19,7 @@ The package is not on npm yet. Install it from the [GitHub release](https://gith
 
 ```sh
 npm install --save-dev --save-exact e2e@0.26.1
-npm install --save-dev @types/node https://github.com/djalmajr/e2e-tauri/releases/download/v0.1.0/e2e-tauri-0.1.0.tgz
+npm install --save-dev @types/node https://github.com/djalmajr/e2e-tauri/releases/download/v0.2.0/e2e-tauri-0.2.0.tgz
 ```
 
 ## Prepare the app
