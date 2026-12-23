@@ -218,6 +218,8 @@ export class FakeEl {
   checked = false;
   clickCount = 0;
   readonly scrollIntoViewCalls: unknown[] = [];
+  /** Moves the element, or its frame, when the page has to scroll to it. */
+  onScrollIntoView: () => void = () => {};
   clientLeft = 0;
   clientTop = 0;
   /** The boxes of an element broken over several lines; one box by default. */
@@ -413,9 +415,12 @@ export class FakeEl {
 
   scrollIntoView(options?: unknown): void {
     this.scrollIntoViewCalls.push(options);
+    this.onScrollIntoView();
   }
 
-  focus(): void {
+  readonly focusCalls: unknown[] = [];
+  focus(options?: unknown): void {
+    this.focusCalls.push(options);
     // Browser-like: focus() is a no-op for elements that are not
     // focusable (a plain div without tabindex, a disabled control).
     if (this.disabled) return;
@@ -498,6 +503,8 @@ export class FakeEl {
 
 export interface FakeDomEnv {
   readonly log: string[];
+  /** What the page asked to run in its next frame. */
+  readonly frames: Array<() => void>;
   readonly document: {
     documentElement: FakeEl;
     body: FakeEl;
@@ -518,7 +525,9 @@ export function installFakeDom(): FakeDomEnv {
   // a previous test in this process parked on the shared global.
   delete (globalThis as unknown as Record<string, unknown | undefined>)
     .__e2eTauriHoveredEl;
+  delete (globalThis as { __e2eTauriScroll?: unknown }).__e2eTauriScroll;
   const log: string[] = [];
+  const frames: Array<() => void> = [];
   const documentElement = new FakeEl("html", log);
   const body = new FakeEl("body", log);
   documentElement.append(body);
@@ -571,6 +580,7 @@ export function installFakeDom(): FakeDomEnv {
     window,
     location: { href: "http://127.0.0.1:9323/" },
     getComputedStyle: fakeGetComputedStyle,
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
     KeyboardEvent: FakeEvent,
     MouseEvent: FakeEvent,
     PointerEvent: FakeEvent,
@@ -589,6 +599,7 @@ export function installFakeDom(): FakeDomEnv {
   }
   return {
     log,
+    frames,
     document,
     restore() {
       for (const key of Object.keys(install)) {

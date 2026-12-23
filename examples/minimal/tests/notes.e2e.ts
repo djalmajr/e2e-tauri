@@ -177,30 +177,59 @@ test("a tap below the fold carries its position in the page", async ({
   ).toBeVisible();
 });
 
-// The page hears of a scroll a moment after it happens. A secondary tap that
-// scrolled would open the menu first, and the scroll would close it.
-test("a menu that closes on scroll stays open below the fold", async ({
-  screen,
-  tauri,
-}) => {
-  await tauri.evalJs(`(() => {
-    const space = document.createElement("div");
-    space.style.height = "3000px";
-    const item = document.createElement("button");
-    item.textContent = "Item with a menu";
-    item.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      const menu = document.createElement("p");
-      menu.textContent = "Open menu";
-      item.after(menu);
-      addEventListener("scroll", () => { menu.textContent = "Closed menu"; }, { once: true });
-      setTimeout(() => { menu.textContent += ", half a second later"; }, 500);
+// The page hears of a scroll a moment after it happens. An action that did not
+// wait for that would open the menu first, and the scroll would close it.
+const places = {
+  "the page": "place(document.body);",
+  "a frame": `
+    const above = document.createElement("div");
+    above.style.height = "3000px";
+    const frame = document.createElement("iframe");
+    document.body.append(above, frame);
+    place(frame.contentDocument.body);`,
+  "a shadow root": `
+    const host = document.createElement("div");
+    document.body.append(host);
+    const box = document.createElement("div");
+    box.style.cssText = "height: 100px; overflow: auto";
+    host.attachShadow({ mode: "open" }).append(box);
+    place(box);`,
+};
+const pointerActions = [
+  ["tap", "click"],
+  ["secondaryTap", "contextmenu"],
+  ["hover", "mousemove"],
+] as const;
+for (const [where, script] of Object.entries(places)) {
+  for (const [action, type] of pointerActions) {
+    test(`${action} opens a menu that closes on scroll below the fold of ${where}`, async ({
+      screen,
+      tauri,
+    }) => {
+      await tauri.evalJs(`(() => {
+        const menu = document.createElement("p");
+        document.querySelector("header").after(menu);
+        function place(parent) {
+          const page = parent.ownerDocument;
+          const space = page.createElement("div");
+          space.style.height = "3000px";
+          const item = page.createElement("button");
+          item.textContent = "Item with a menu";
+          item.addEventListener("${type}", ({ clientY }) => {
+            const inside = clientY > 0 && clientY < page.defaultView.innerHeight;
+            menu.textContent = inside ? "Open menu" : "Menu out of sight";
+            for (const root of [window, page.defaultView, item.getRootNode()]) {
+              root.addEventListener("scroll", () => { menu.textContent = "Closed menu"; }, true);
+            }
+            setTimeout(() => { menu.textContent += ", later"; }, 300);
+          }, { once: true });
+          parent.append(space, item);
+        }
+        ${script}
+        return "ready";
+      })()`);
+      await screen.getByRole("button", "Item with a menu")[action]();
+      await expect(screen.getByText("Open menu, later")).toHaveCount(1);
     });
-    document.body.append(space, item);
-    return "ready";
-  })()`);
-  await screen.getByRole("button", "Item with a menu").secondaryTap();
-  await expect(
-    screen.getByText("Open menu, half a second later"),
-  ).toBeVisible();
-});
+  }
+}
