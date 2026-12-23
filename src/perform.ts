@@ -647,7 +647,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     try { return el.tagName === 'DIALOG' && el.matches(':modal'); } catch (e) { return false; }
   }
   // The modal dialog that is open: the one with the focus, or the one on top,
-  // which is the only one that the pointer reaches.
+  // which is the only one that the pointer reaches. When it reaches none, as
+  // with pointer-events: none, the last one of the page.
   function openModal(el, all) {
     function modalOf(inner) {
       var found = null;
@@ -658,10 +659,13 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return found;
     }
     var modal = modalOf(el);
+    var last = null;
     for (var i = 0; i < all.length && !modal; i++) {
-      if (isModal(all[i]) && modalOf(elementAt(pointOf(all[i]))) === all[i]) modal = all[i];
+      if (!isModal(all[i])) continue;
+      last = all[i];
+      if (modalOf(elementAt(pointOf(last))) === last) modal = last;
     }
-    return modal;
+    return modal || last;
   }
   // A modal dialog keeps the focus from the rest of its document.
   function isBehind(el, modal) {

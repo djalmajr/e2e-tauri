@@ -583,6 +583,26 @@ test("Tab goes to the dialog on top when nothing has the focus", async ({ screen
   await expect(screen.getByRole("button", "Top")).toBeFocused();
 });
 
+test("Tab goes into a dialog that lets the pointer through when nothing has the focus", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const dialog = document.createElement("dialog");
+    dialog.style.cssText = "width: 100vw; height: 100vh; max-width: none; max-height: none; border: 0; padding: 0; pointer-events: none";
+    dialog.innerHTML = '<div style="pointer-events: auto; width: 150px"><button>First</button><button>Last</button></div>';
+    document.body.append(dialog);
+    dialog.showModal();
+    document.activeElement.blur();
+    return "ready";
+  })()`);
+  await tauri.press("Tab");
+  await expect(screen.getByRole("button", "First")).toBeFocused();
+  await tauri.evalJs(`document.activeElement.blur(), "ready"`);
+  await tauri.press("Shift+Tab");
+  await expect(screen.getByRole("button", "Last")).toBeFocused();
+});
+
 for (const place of ["shadow root", "frame"]) {
   test(`a tap at a point reaches a button in a ${place}`, async ({ screen, tauri }) => {
     await tauri.evalJs(`(() => {

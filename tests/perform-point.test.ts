@@ -174,6 +174,24 @@ test("of two modal dialogs, Tab stays in the one with the focus, or in the one o
   expect(env.document.activeElement).toBe(dialogs[0]!.inside);
 });
 
+test("with nothing focused, Tab stays in a modal dialog that lets the pointer through", () => {
+  // The first is out of the window, and what is at the center of the last is the page.
+  const [, dialog] = [700, 50].map((y) => {
+    const modal = env.document.body.append(
+      new FakeEl("dialog", env.log, { rect: { x: 0, y, width: 200, height: 100 } }),
+    );
+    modal.modal = true;
+    return modal;
+  });
+  const inside = [button(500, 0, dialog), button(500, 50, dialog)];
+  button(50, 80);
+  for (const [key, target] of [["Tab", inside[0]], ["Shift+Tab", inside[1]]] as const) {
+    env.document.activeElement = env.document.body;
+    expect(press(key)).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(target!);
+  }
+});
+
 test("the focus action reaches an element in a shadow root", () => {
   const host = env.document.body.append(new FakeEl("div", env.log));
   const inner = host.appendToShadow(new FakeEl("button", env.log)).stamp("n1");
