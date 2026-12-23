@@ -59,16 +59,17 @@ import type {
  * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
  * never runs the native default, so the defaults below are emulated
  * explicitly or the key is refused with UNSUPPORTED_CAPABILITY —
- * never a silent no-op success. When the dispatched `keydown` is
- * defaultPrevented the emulated default is skipped entirely
- * (activation, insertion, newline, submit, caret moves, deletion,
- * scrolling; `keypress` is not dispatched either) and `keyup`
- * still fires — a real browser does the same, so a handler that
+ * never a silent no-op success. When the dispatched `keydown` or
+ * `keypress` is defaultPrevented the emulated default is skipped
+ * entirely (activation, insertion, newline, submit, caret moves,
+ * deletion, scrolling; after a prevented `keydown`, `keypress` is
+ * not dispatched either) and `keyup` still fires — a real browser does the same, so a handler that
  * consumes Enter (mention popup) or Space (keybinding recorder)
  * is not overridden by the engine. Emulated: characters and Space as
  * text insertion in input/textarea/contenteditable; Enter on a
- * button/link/input-button (click), Enter in a form's single-line
- * input (`requestSubmit()`), Enter-newline in textarea; Space on a
+ * button/link/input-button or a file/color input (click), Enter in
+ * another input of a form (`submitImplicitly`), Enter-newline in
+ * textarea; Space on a
  * button/checkbox/radio (click after keyup, as native); Tab/
  * Shift+Tab focus movement in tab order; Backspace/Delete and
  * caret keys (arrows/Home/End) and Ctrl/Cmd+A select-all in
@@ -89,8 +90,9 @@ import type {
  * PageUp/PageDown everywhere; Insert on input/textarea; Space on
  * a link or other non-button non-editable; Alt modifier combos;
  * characters, Space, Backspace/
- * Delete and (outside a form) Enter on non-text-like inputs
- * (number/date/time/month/week/color/range/file/…), whose arrows
+ * Delete on non-text-like inputs (number/date/time/month/week/
+ * color/range/file/…), and Enter on them outside a form, except
+ * the click of file/color; their arrows
  * only adjust on number/range; selection keys on <select> and
  * radio-group arrows; Shift+digit/punctuation (shifted form is
  * layout-dependent). Other named keys (Escape, F1–F12, Enter on
@@ -438,6 +440,31 @@ export const PERFORM_SOURCE = `(function (payload) {
     try { if (el.form) return el.form; } catch (e) {}
     try { return el.closest ? el.closest('form') : null; } catch (e) { return null; }
   }
+  function opensPickerEl(el) { var t = inputTypeOf(el); return t === 'file' || t === 'color'; }
+  function isSubmitButtonEl(el) {
+    if (el.tagName === 'INPUT') { var t = inputTypeOf(el); return t === 'submit' || t === 'image'; }
+    if (el.tagName !== 'BUTTON') return false;
+    var type = String(el.getAttribute('type') || '').toLowerCase();
+    return type !== 'button' && type !== 'reset';
+  }
+  // Enter in a field of a form, as WebKit does it. The first submit button is
+  // clicked, which does nothing when it is disabled. Without one, the form is
+  // submitted only from its single text field; a date is not a text field.
+  function submitImplicitly(el, form) {
+    function isTextField(field) { return field.tagName === 'INPUT' && (isTextLikeEl(field) || inputTypeOf(field) === 'number'); }
+    var textFields = 0;
+    var all = collectAll();
+    for (var i = 0; i < all.length; i++) {
+      var control = all[i];
+      if ((control.tagName !== 'INPUT' && control.tagName !== 'BUTTON') || formOfEl(control) !== form) continue;
+      if (isSubmitButtonEl(control)) {
+        control.click();
+        return;
+      }
+      if (isTextField(control)) textFields++;
+    }
+    if (textFields === 1 && isTextField(el)) form.requestSubmit();
+  }
   function insertTextWithEvents(el, text) {
     var proceed = true;
     try { proceed = el.dispatchEvent(new (evOf(el, 'InputEvent'))('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); } catch (e) { proceed = true; }
@@ -632,7 +659,7 @@ export const PERFORM_SOURCE = `(function (payload) {
     if (isNonTextInputEl(el)) {
       if (selectAll) return unsupportedPress(rawKey, el, 'select-all is only emulated in text-like inputs and textarea');
       if (isChar || rawKey === 'Space' || rawKey === 'Backspace' || rawKey === 'Delete') return unsupportedPress(rawKey, el, 'characters, Space and deletion cannot be emulated on this input type; set the value with fill/clear instead');
-      if (rawKey === 'Enter' && !formOfEl(el)) return unsupportedPress(rawKey, el, 'Enter on this input type outside a form has no emulated default');
+      if (rawKey === 'Enter' && !opensPickerEl(el) && !formOfEl(el)) return unsupportedPress(rawKey, el, 'Enter on this input type outside a form has no emulated default');
       if (isArrowKey && !inputIsNumberOrRangeEl(el)) return unsupportedPress(rawKey, el, 'arrow/Home/End adjustment on this input type is not emulated (only number/range inputs adjust their value)');
     }
     if (el.tagName === 'SELECT' && (isChar || rawKey === 'Space' || rawKey === 'Enter' || rawKey === 'Backspace' || rawKey === 'Delete' || isArrowKey)) return unsupportedPress(rawKey, el, 'selection changes on <select> (type-ahead, arrows/Home/End, Enter/Space) are not emulated');
@@ -645,18 +672,19 @@ export const PERFORM_SOURCE = `(function (payload) {
     var keyInit = { key: evName, code: codeOfKey(evName), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
     var focusBeforeTab = null;
     if (isTab) { try { focusBeforeTab = docOf(el).activeElement; } catch (e) { focusBeforeTab = null; } }
-    var keydownPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', keyInit)) === false;
+    var prevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', keyInit)) === false;
     // A prevented keydown suppresses the native default -- and with
-    // it keypress -- exactly as in a browser; every emulated default
-    // below is gated on it. Keyup still fires (see the tail).
-    if (withPress && !keydownPrevented) el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit));
+    // it keypress -- exactly as in a browser, and so does a prevented
+    // keypress; every emulated default below is gated on it. Keyup
+    // still fires (see the tail).
+    if (withPress && !prevented) prevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit)) === false;
     var activateAfterKeyup = false;
     var insertFailed = false;
     var lateError = null;
     if (isTab) {
       var focusAfterTab = null;
       try { focusAfterTab = docOf(el).activeElement; } catch (e) { focusAfterTab = null; }
-      var pageHandledTab = keydownPrevented === true || (focusBeforeTab !== null && focusAfterTab !== null && focusAfterTab !== focusBeforeTab);
+      var pageHandledTab = prevented === true || (focusBeforeTab !== null && focusAfterTab !== null && focusAfterTab !== focusBeforeTab);
       if (!pageHandledTab) {
         var tabList = tabbableList();
         var tabIdx = -1;
@@ -674,34 +702,30 @@ export const PERFORM_SOURCE = `(function (payload) {
         }
       }
     } else if (selectAll) {
-      if (!keydownPrevented) setCaret(el, 0, String(el.value == null ? '' : el.value).length);
+      if (!prevented) setCaret(el, 0, String(el.value == null ? '' : el.value).length);
     } else if (isChar) {
-      if (!keydownPrevented && (isTextLikeEl(el) || ce)) { if (!insertTextWithEvents(el, effectiveChar)) insertFailed = true; }
+      if (!prevented && (isTextLikeEl(el) || ce)) { if (!insertTextWithEvents(el, effectiveChar)) insertFailed = true; }
     } else if (rawKey === 'Space') {
-      if (!keydownPrevented) {
+      if (!prevented) {
         if (ce) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
         else if (isCheckableEl(el) || isButtonLikeEl(el)) { activateAfterKeyup = true; }
         else if (isTextLikeEl(el)) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
       }
     } else if (rawKey === 'Enter') {
-      if (!keydownPrevented) {
-        if (isCheckableEl(el)) {
-        } else if (isButtonLikeEl(el)) {
+      if (!prevented) {
+        if (isButtonLikeEl(el) || opensPickerEl(el)) {
           if (typeof el.click === 'function') el.click();
         } else if (el.tagName === 'TEXTAREA') {
           insertTextWithEvents(el, String.fromCharCode(10));
         } else if (el.tagName === 'INPUT') {
           var form = formOfEl(el);
-          if (form) {
-            if (typeof form.requestSubmit === 'function') form.requestSubmit();
-            else lateError = unsupportedPress(rawKey, el, 'Enter in a form input needs form.requestSubmit(), which this form does not provide');
-          }
+          if (form) submitImplicitly(el, form);
         }
       }
     } else if (rawKey === 'Backspace' || rawKey === 'Delete') {
-      if (!keydownPrevented && isTextLikeEl(el)) deleteAtCaret(el, rawKey);
+      if (!prevented && isTextLikeEl(el)) deleteAtCaret(el, rawKey);
     } else if (isArrowKey) {
-      if (!keydownPrevented) {
+      if (!prevented) {
         if (isTextLikeEl(el)) moveCaret(el, rawKey);
         else if (inputIsNumberOrRangeEl(el)) adjustValueInput(el, rawKey);
         else scrollForArrowKey(el, rawKey);

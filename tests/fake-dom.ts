@@ -179,6 +179,8 @@ interface FakeElOptions {
   readonly rect?: { x: number; y: number; width: number; height: number };
   readonly value?: string;
   readonly tabIndex?: number;
+  /** The form its `form` attribute names, when it is outside of it. */
+  readonly form?: FakeEl;
   readonly isContentEditable?: boolean;
   readonly disabled?: boolean;
   readonly hidden?: boolean;
@@ -207,7 +209,7 @@ export class FakeEl {
   tabIndex: number;
   isContentEditable: boolean;
   disabled: boolean;
-  readonly form: FakeEl | null = null;
+  readonly form: FakeEl | null;
   selectionStart: number | null = null;
   selectionEnd: number | null = null;
   /** Same-origin frame document, or null (cross-origin/sandboxed). */
@@ -265,6 +267,7 @@ export class FakeEl {
       this.#attrs.set(k, v);
     }
     this.value = options.value ?? "";
+    this.form = options.form ?? null;
     const natural =
       this.tagName === "BUTTON" ||
       this.tagName === "INPUT" ||
