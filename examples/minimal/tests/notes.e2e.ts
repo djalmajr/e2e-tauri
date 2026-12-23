@@ -416,6 +416,26 @@ test("a field that takes only digits gets them, and nothing else", async ({
   }
 });
 
+test("the spaces of a text do not scroll what is around the field", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const box = document.createElement("div");
+    box.id = "box";
+    box.style.cssText = "height: 200px; overflow: auto";
+    box.innerHTML = '<input aria-label="Phrase"><div style="height: 900px"></div>';
+    document.body.append(box);
+    return "ready";
+  })()`);
+  const field = screen.getByRole("textbox", "Phrase");
+  await field.fill("the big red dog");
+  await expect(field).toHaveValue("the big red dog");
+  // WebKit scrolls with an animation, which takes a few frames to start.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(await tauri.evalJs('document.getElementById("box").scrollTop')).toBe(0);
+});
+
 test("the first tap blurs nothing, and the next one says where the focus went", async ({
   screen,
   tauri,

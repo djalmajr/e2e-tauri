@@ -1515,13 +1515,12 @@ describe("the codes of a key", () => {
     });
   }
 
-  // With the charCode of a real one, WebKit would also click by itself.
-  test("press sends those of Enter, without a charCode", () => {
+  test("press sends those of Enter", () => {
     const btn = env.document.body.append(new FakeEl("button", env.log)).stamp("n1");
     pressOn(btn, "Enter");
     expect(codesOf(btn)).toEqual([
       ["keydown", 13, 0],
-      ["keypress", 13, 0],
+      ["keypress", 13, 13],
       ["keyup", 13, 0],
     ]);
   });

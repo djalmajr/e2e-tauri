@@ -371,13 +371,15 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var code = codeOfKey(key);
     var charCode = type !== 'keypress' ? 0 : (code === 'Enter' ? 13 : key.codePointAt(0));
     var keyCode = charCode || keyCodeOf(code);
-    // WebKit acts by itself on a keypress whose charCode is that of Enter, even
-    // one sent by a script: it would click or submit a second time.
-    if (charCode === 13) charCode = 0;
-    return el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))(type, {
-      key: key, code: code, keyCode: keyCode, charCode: charCode, which: keyCode, bubbles: true, cancelable: true,
+    var event = new (evOf(el, 'KeyboardEvent'))(type, {
+      key: key, code: code, keyCode: keyCode, which: keyCode, bubbles: true, cancelable: true,
       shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey
-    }));
+    });
+    // For the page alone. WebKit acts by itself on the charCode of a keypress,
+    // even one sent by a script: Enter would click or submit a second time, and
+    // a space would scroll what is around the field.
+    Object.defineProperty(event, 'charCode', { value: charCode });
+    return el.dispatchEvent(event);
   }
   function announceClear(el) {
     // Announce a landed clear the way a deletion input event does,
