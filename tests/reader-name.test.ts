@@ -158,11 +158,13 @@ test("the rendered text of what a read found, in the page and in a frame", () =>
   }
   const { nodes } = evalInFakeDom<{ nodes: Node[] }>(`${READER_SOURCE}({nodeCap: 800})`);
   const ids = [...nodes, ...nodes.flatMap(({ children = [] }) => children)].map(({ ref }) => ref.id);
-  expect(evalInFakeDom<unknown>(renderedTextScript([...ids, "root"]))).toEqual([
+  Object.assign(env.document.documentElement, { innerText: "The page" });
+  expect(evalInFakeDom<unknown>(renderedTextScript([...ids, "root", "gone"]))).toEqual([
     "All of it",
     null,
     null,
     "In the frame",
-    null,
+    "The page",
+    false,
   ]);
 });

@@ -45,11 +45,18 @@ import {
 const OPENED_AT_SCRIPT =
   "(performance.getEntriesByType('navigation')[0] || {}).name || location.href";
 
-/** Loads the page again at `address`. */
+const SITE_SCRIPT = "location.protocol + '//' + location.host";
+
+/**
+ * Loads the page again at `address`. `replaceState` is refused in a page of
+ * another site, and to one that used it too often; there, an address that
+ * differs only after the `#` would not load anything.
+ */
 const reopenScript = (address: string): string =>
   `(() => { const address = ${JSON.stringify(address)};
+  const samePage = location.href.split('#')[0] === address.split('#')[0];
   try { history.replaceState(null, '', address); location.reload(); }
-  catch (e) { location.replace(address); } // From another origin.
+  catch (e) { location.replace(address); if (samePage) location.reload(); }
   return 'reloading'; })()`;
 
 /** Storage wipe run before the reload of `session.reset` and `resetOnStart`. */
@@ -283,6 +290,7 @@ export function tauri(
   };
 
   let openedAt = "";
+  let site: unknown;
 
   const reloadAndWait = async (
     prepareScript: string,
@@ -330,6 +338,27 @@ export function tauri(
       throwIfCancelled(bounds.signal);
     }
     await waitForFreshPage(token, bounds);
+  };
+
+  const whereabouts = async (script: string, bounds: Bounds): Promise<unknown> => {
+    try {
+      return await evalWithin(script, bounds);
+    } catch (err) {
+      throwIfCancelled(bounds.signal);
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: the page did not say where it is: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
+  };
+
+  /** Storage belongs to a site, so a page of another one goes back first. */
+  const clearAndReload = async (bounds: Bounds): Promise<void> => {
+    if ((await whereabouts(SITE_SCRIPT, bounds)) !== site) {
+      await reloadAndWait("", bounds);
+    }
+    await reloadAndWait(CLEAR_STORAGE_SCRIPT, bounds);
   };
 
   const waitForReady = async (
@@ -443,7 +472,7 @@ export function tauri(
 
   /** Settle entry transitions before an observation reads the page. */
   const settleEntryTransitions = async (
-    context?: OperationContext,
+    context?: Budget,
   ): Promise<void> => {
     let pending: unknown;
     try {
@@ -481,7 +510,7 @@ export function tauri(
   };
 
   const readSnapshot = async (
-    context?: OperationContext,
+    context?: Budget,
   ): Promise<SnapshotInternal> => {
     await settleEntryTransitions(context);
     const data = await evalBounded(
@@ -509,18 +538,19 @@ export function tauri(
   /**
    * A tree carries the text placed directly in each element, which is what a
    * text query looks for. What a test reads of a match is all it shows.
+   * `undefined` when the page is no longer the one of the tree.
    */
   const withRenderedText = async (
     matches: readonly SemanticNode[],
-    context?: OperationContext,
-  ): Promise<readonly SemanticNode[]> => {
+    budget: Budget,
+  ): Promise<readonly SemanticNode[] | undefined> => {
     if (matches.length === 0) return matches;
     const texts = await evalBounded(
       renderedTextScript(matches.map(({ ref }) => ref.id)),
-      context,
+      budget,
       "OPERATION_TIMEOUT",
     );
-    if (!Array.isArray(texts)) return matches;
+    if (!Array.isArray(texts) || texts.includes(false)) return undefined;
     return matches.map((node, index) => {
       const text: unknown = texts[index];
       return typeof text === "string" ? { ...node, text } : node;
@@ -649,10 +679,9 @@ export function tauri(
       try {
         await waitForReady(resolved.readyTimeoutMs, info.signal);
         const bounds: Bounds = { signal: info.signal, deadline: Infinity };
-        openedAt = String(await evalWithin(OPENED_AT_SCRIPT, bounds));
-        if (resolved.resetOnStart) {
-          await reloadAndWait(CLEAR_STORAGE_SCRIPT, bounds);
-        }
+        openedAt = String(await whereabouts(OPENED_AT_SCRIPT, bounds));
+        site = await whereabouts(SITE_SCRIPT, bounds);
+        if (resolved.resetOnStart) await clearAndReload(bounds);
         await runAfterReady(bounds);
       } catch (err) {
         client = null;
@@ -739,9 +768,14 @@ export function tauri(
     },
     async locate(expression, context) {
       // A read that times out throws; an empty array means a completed read.
-      const internal = await readSnapshot(context);
-      const matches = resolveExpression(expression, [internal.root]);
-      return withRenderedText(matches, context);
+      const bounds = boundsOf(context);
+      for (;;) {
+        const internal = await readSnapshot(leftOf(bounds));
+        const matches = resolveExpression(expression, [internal.root]);
+        const answer = await withRenderedText(matches, leftOf(bounds));
+        if (answer !== undefined) return answer;
+        throwIfCancelled(bounds.signal);
+      }
     },
     actions: [
       "tap",
@@ -801,7 +835,7 @@ export function tauri(
       },
       async reset(context) {
         const bounds = boundsOf(context);
-        await reloadAndWait(CLEAR_STORAGE_SCRIPT, bounds);
+        await clearAndReload(bounds);
         await runAfterReady(bounds);
       },
     },

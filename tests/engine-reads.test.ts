@@ -26,8 +26,9 @@ type Mode =
   | "never-window"
   | "evaluates"
   | "with-text"
-  | "text-lost"
-  | "text-none";
+  | "text-none"
+  | "text-moved"
+  | "text-slow";
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 
@@ -35,10 +36,10 @@ const READER_MARKER = "__e2eTauriNextId";
 
 function startFakeBridge(mode: Mode): {
   port: number;
-  state: { windowCalls: number; events: string[] };
+  state: { windowCalls: number; textCalls: number; events: string[] };
 } {
   let pageMark: string | null = null;
-  const state = { windowCalls: 0, events: [] as string[] };
+  const state = { windowCalls: 0, textCalls: 0, events: [] as string[] };
   server = Bun.serve({
     // On every interface, another process could take 127.0.0.1 on this port.
     hostname: "127.0.0.1",
@@ -82,12 +83,16 @@ function startFakeBridge(mode: Mode): {
           return;
         }
         const respond = () => {
-          if (script.includes("getEntriesByType")) {
+          if (script.includes("getEntriesByType") || script.includes("location.host")) {
             reply("app://localhost/");
             return;
           }
           if (script.includes("__e2eTauriFound || {}")) {
-            reply(mode === "text-lost" ? null : [mode === "with-text" ? "Slow heading and its subtitle" : null]);
+            state.textCalls += 1;
+            if (mode === "text-slow") return;
+            // The page loads again between the first tree and its text.
+            const moved = mode === "text-moved" && state.textCalls === 1;
+            reply([mode === "text-none" ? null : !moved && "Slow heading and its subtitle"]);
             return;
           }
           if (mode === "evaluates") {
@@ -240,10 +245,29 @@ describe("locate/observe timeout classification", () => {
     }
   });
 
-  // Mutation captured: answering with the text of the tree.
+  // Mutations captured: the second read without the time left, or as a failure.
+  test("a text that never comes is OPERATION_TIMEOUT within the operation's time", async () => {
+    const engine = tauri({
+      bridgePort: startFakeBridge("text-slow").port,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+    });
+    await engine.init!(info);
+    try {
+      const started = performance.now();
+      expect(await codeOf(engine.locate!(headingExpr, ctx(300)))).toBe("OPERATION_TIMEOUT");
+      expect(performance.now() - started).toBeLessThan(1_500);
+    } finally {
+      await engine.dispose!({} as never).catch(() => {});
+    }
+  });
+
+  // Mutations captured: answering with the text of the tree, or of a tree whose
+  // page is gone.
   for (const [mode, text] of [
     ["with-text", "Slow heading and its subtitle"],
-    ["text-lost", "Slow heading"],
+    ["text-moved", "Slow heading and its subtitle"],
     ["text-none", "Slow heading"],
   ] as const) {
     test(`locate answers with the rendered text, or that of the tree (${mode})`, async () => {
