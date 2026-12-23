@@ -402,7 +402,7 @@ export function tauri(
         throwIfCancelled(signal);
         // What only repeats the abort adds nothing.
         if (
-          lastWords !== undefined &&
+          lastWords != null &&
           lastWords !== err &&
           (lastWords as Error).name !== "AbortError"
         ) {

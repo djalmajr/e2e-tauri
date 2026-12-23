@@ -98,6 +98,32 @@ describe("the body itself", () => {
     expect(read().map(({ role }) => role)).toEqual(["button"]);
   });
 
+  // Mutations captured: a body that takes one of the levels; no limit at all.
+  test("48 levels are read inside the body, and inside that of a frame", () => {
+    const nest = (body: FakeEl, levels: number, ownerDocument?: ReturnType<typeof makeFakeFrameDocument>) => {
+      let parent = body;
+      for (let i = 0; i < levels; i++) {
+        parent = parent.append(new FakeEl("div", env.log, { ownerDocument }));
+      }
+      return parent;
+    };
+    nest(env.document.body, 48).append(button());
+    nest(env.document.body, 49).append(button());
+    expect(read().length).toBe(1);
+
+    env.document.body.children.length = 0;
+    const guest = makeFakeFrameDocument(env.log);
+    env.document.body.append(attachFrameDocument(new FakeEl("iframe", env.log), guest));
+    nest(guest.body, 47, guest).append(button(guest));
+    nest(guest.body, 48, guest).append(button(guest));
+    expect(read()[0]?.children?.length).toBe(1);
+  });
+
+  test("a document without a root is an empty page", () => {
+    Object.assign(env.document, { body: null, documentElement: null });
+    expect(read()).toEqual([]);
+  });
+
   test("the text and the editor of a frame's body are read", () => {
     const guest = makeFakeFrameDocument(env.log);
     guest.body.appendText("Draft");

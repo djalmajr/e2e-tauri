@@ -315,6 +315,7 @@ test("Enter submits a form when a real key would", async ({
 }) => {
   const button = '<button name="save">Save</button>';
   const cases = [
+    ['<button type="button" data-testid="field">Plain</button>', "clicked button"],
     ['<input data-testid="field">' + button, "clicked button, submitted by save"],
     ['<input data-testid="field" type="checkbox">' + button, "clicked button, submitted by save"],
     ['<input data-testid="field" type="color">' + button, "clicked input"],
@@ -388,19 +389,31 @@ test("arrow keys and swipe scroll what a person could scroll", async ({
   expect(await scrolled()).toBe(440);
 });
 
-test("a field that refuses a key stays without its character", async ({
+// Pages filter keys by their name or, the older ones, by their codes.
+test("a field that takes only digits gets them, and nothing else", async ({
   screen,
   tauri,
 }) => {
   await tauri.evalJs(`(() => {
-    const field = document.createElement("input");
-    field.ariaLabel = "Digits";
-    field.onkeydown = (event) => { if (/^[a-z]$/.test(event.key)) event.preventDefault(); };
-    document.body.append(field);
+    const filters = {
+      onkeydown: [(event) => !/^[a-z]$/.test(event.key), (event) => event.keyCode <= 57],
+      onkeypress: [(event) => event.charCode >= 48 && event.charCode <= 57, (event) => event.which <= 57],
+    };
+    for (const [name, all] of Object.entries(filters)) {
+      all.forEach((filter, index) => {
+        const field = document.createElement("input");
+        field.ariaLabel = name + index;
+        field[name] = filter;
+        document.body.append(field);
+      });
+    }
     return "ready";
   })()`);
-  await screen.getByRole("textbox", "Digits").fill("a1b2");
-  await expect(screen.getByRole("textbox", "Digits")).toHaveValue("12");
+  for (const name of ["onkeydown0", "onkeydown1", "onkeypress0", "onkeypress1"]) {
+    const field = screen.getByRole("textbox", name);
+    await field.fill("a1b2");
+    await expect(field).toHaveValue("12");
+  }
 });
 
 test("the first tap blurs nothing, and the next one says where the focus went", async ({

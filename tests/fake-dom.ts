@@ -11,6 +11,9 @@ export class FakeEvent {
   readonly type: string;
   readonly key?: string;
   readonly code?: string;
+  readonly keyCode: number;
+  readonly charCode: number;
+  readonly which: number;
   readonly bubbles: boolean;
   readonly relatedTarget?: unknown;
   readonly data?: unknown;
@@ -29,6 +32,9 @@ export class FakeEvent {
     this.type = type;
     if (typeof init.key === "string") this.key = init.key;
     if (typeof init.code === "string") this.code = init.code;
+    this.keyCode = Number(init.keyCode ?? 0);
+    this.charCode = Number(init.charCode ?? 0);
+    this.which = Number(init.which ?? 0);
     this.bubbles = init.bubbles === true;
     if ("relatedTarget" in init) this.relatedTarget = init.relatedTarget;
     if ("data" in init) this.data = init.data;
@@ -122,12 +128,13 @@ function fieldClass(): new () => unknown {
 function styleIn(window: unknown, el: FakeEl | undefined): ReturnType<FakeWindowLike["getComputedStyle"]> {
   const own = el === undefined || el.ownerDocument?.defaultView === window;
   const of = (value: string) => (own ? value : "");
+  const [overflowX = "visible", overflowY = overflowX] = el?.overflow.split(" ") ?? [];
   return {
     display: of(el?.display ?? "block"),
     visibility: of(visibilityOf(el)),
     opacity: of(el?.opacity ?? "1"),
-    overflowX: of(el?.overflow ?? "visible"),
-    overflowY: of(el?.overflow ?? "visible"),
+    overflowX: of(overflowX),
+    overflowY: of(overflowY),
     paddingLeft: of(`${el?.padding ?? 0}px`),
     paddingTop: of(`${el?.padding ?? 0}px`),
   };
@@ -234,6 +241,11 @@ interface FakeElOptions {
   readonly animations?: FakeAnimationLike[];
 }
 
+interface FakeShadowRoot {
+  readonly host: FakeEl;
+  readonly children: FakeEl[];
+}
+
 const INPUT_TYPES = new Set(
   ("button checkbox color date datetime-local email file hidden image month number" +
     " password radio range reset search submit tel text time url week").split(" "),
@@ -246,8 +258,10 @@ export class FakeEl {
   readonly childNodes: Array<FakeEl | { nodeType: 3; textContent: string }> =
     [];
   parentElement: FakeEl | null = null;
-  readonly shadowRoot: null = null;
-  readonly assignedSlot: null = null;
+  shadowRoot: FakeShadowRoot | null = null;
+  assignedSlot: FakeEl | null = null;
+  /** The shadow root this element is directly in. */
+  #inShadow: FakeShadowRoot | null = null;
   readonly #attrs = new Map<string, string>();
   readonly #log: string[];
   value: string;
@@ -282,6 +296,7 @@ export class FakeEl {
   /** Inherited when not set. */
   visibility: string | undefined;
   opacity: string;
+  /** One value for both axes, or the horizontal one and the vertical one. */
   overflow: string;
   scrollHeight: number;
   clientHeight: number;
@@ -421,6 +436,14 @@ export class FakeEl {
     return child;
   }
 
+  /** Puts `child` in the shadow root of this element. */
+  appendToShadow(child: FakeEl): FakeEl {
+    this.shadowRoot ??= { host: this, children: [] };
+    this.shadowRoot.children.push(child);
+    child.#inShadow = this.shadowRoot;
+    return child;
+  }
+
   appendText(text: string): void {
     this.childNodes.push({ nodeType: 3, textContent: text });
   }
@@ -551,7 +574,12 @@ export class FakeEl {
   } {
     const doc =
       this.ownerDocument ?? (globalThis as unknown as { document: FakeDocumentLike }).document;
-    return { elementFromPoint: (x, y) => elementFromPoint(doc, x, y) };
+    let top: FakeEl = this;
+    while (top.parentElement) top = top.parentElement;
+    return {
+      host: top.#inShadow?.host,
+      elementFromPoint: (x, y) => elementFromPoint(doc, x, y),
+    };
   }
 
   get offsetWidth(): number {
@@ -592,6 +620,7 @@ function elementFromPoint(doc: FakeDocumentLike, x: number, y: number): FakeEl |
       .some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
     if (inside) hit = el;
     el.children.forEach(visit);
+    el.shadowRoot?.children.forEach(visit);
   };
   visit(doc.documentElement);
   return hit;

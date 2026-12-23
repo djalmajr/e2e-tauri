@@ -621,6 +621,7 @@ describe("summary activation, Shift+char, arrow scrolling", () => {
       ["hidden", "visible", "nothing"],
       ["hidden", "auto", "body"],
       ["scroll", "hidden", "page"],
+      ["clip", "visible", "nothing"],
     ] as const) {
       test(`${action} with <html> ${html} and <body> ${body} scrolls ${scrolls}`, () => {
         Object.assign(env.document.documentElement, tall, { overflow: html });
@@ -634,6 +635,31 @@ describe("summary activation, Shift+char, arrow scrolling", () => {
       });
     }
   }
+
+  test("only the overflow of the direction counts", () => {
+    const size = { scrollHeight: 900, clientHeight: 100, scrollWidth: 900, clientWidth: 100 };
+    const outer = new FakeEl("div", env.log, { ...size, overflow: "auto hidden" });
+    const inner = outer.append(new FakeEl("div", env.log, { ...size, overflow: "hidden auto" }));
+    const btn = inner.append(new FakeEl("button", env.log)).stamp("n1");
+    env.document.body.append(outer);
+    pressOn(btn, "ArrowRight");
+    pressOn(btn, "ArrowDown");
+    expect([outer.scrollLeft, outer.scrollTop]).toEqual([40, 0]);
+    expect([inner.scrollLeft, inner.scrollTop]).toEqual([0, 40]);
+  });
+
+  test("an arrow inside a shadow root scrolls the area around its host", () => {
+    const area = new FakeEl("div", env.log, {
+      scrollHeight: 900,
+      clientHeight: 100,
+      overflow: "auto",
+    });
+    const host = area.append(new FakeEl("div", env.log));
+    const btn = host.appendToShadow(new FakeEl("button", env.log)).stamp("n1");
+    env.document.body.append(area);
+    pressOn(btn, "ArrowDown");
+    expect(area.scrollTop).toBe(40);
+  });
 
   test("swipe on the screen scrolls the largest area that can scroll", () => {
     const size = { scrollHeight: 900, clientHeight: 300 };
@@ -1047,6 +1073,17 @@ describe("tap focus default (defocus blur)", () => {
     expect(icon.focusCalls).toEqual([]);
   });
 
+  test("tapping what a button shows in a slot focuses the button", () => {
+    const component = new FakeEl("div", env.log);
+    const btn = component.appendToShadow(new FakeEl("button", env.log));
+    const slot = btn.append(new FakeEl("slot", env.log));
+    const label = component.append(new FakeEl("span", env.log)).stamp("n1");
+    label.assignedSlot = slot;
+    env.document.body.append(component);
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(env.document.activeElement).toBe(btn);
+  });
+
   test("no second blur when the webview fires blur natively during focus()", () => {
     const { input, btn } = focusedInputWithButton();
     let blurs = 0;
@@ -1444,7 +1481,87 @@ describe("hover dispatches the real pointer boundary sequence", () => {
   });
 });
 
+// What real keys carry in a WKWebView, on a US keyboard:
+// [keyCode on keydown and keyup, keyCode and charCode on keypress].
+describe("the codes of a key", () => {
+  const codesOf = (el: FakeEl) =>
+    el.dispatched
+      .filter(({ type }) => type.startsWith("key"))
+      .map(({ type, keyCode, charCode, which }) => {
+        expect(which).toBe(keyCode);
+        return [type, keyCode, charCode];
+      });
+  const typed: Array<[string, number, number]> = [
+    ["a", 65, 97],
+    ["A", 65, 65],
+    ["1", 49, 49],
+    ["!", 49, 33],
+    [".", 190, 46],
+    ["-", 189, 45],
+    ["'", 222, 39],
+    ["/", 191, 47],
+    [" ", 32, 32],
+    ["\u4e2d", 0, 0x4e2d], // On no key of that keyboard.
+  ];
+  for (const [char, key, press] of typed) {
+    test(`fill sends those of ${JSON.stringify(char)}`, () => {
+      const input = env.document.body.append(new FakeEl("input", env.log)).stamp("n1");
+      evalInFakeDom(performScript({ refId: "n1", action: { kind: "fill", value: char } as never }));
+      expect(codesOf(input)).toEqual([
+        ["keydown", key, 0],
+        ["keypress", press, press],
+        ["keyup", key, 0],
+      ]);
+    });
+  }
+
+  // With the charCode of a real one, WebKit would also click by itself.
+  test("press sends those of Enter, without a charCode", () => {
+    const btn = env.document.body.append(new FakeEl("button", env.log)).stamp("n1");
+    pressOn(btn, "Enter");
+    expect(codesOf(btn)).toEqual([
+      ["keydown", 13, 0],
+      ["keypress", 13, 0],
+      ["keyup", 13, 0],
+    ]);
+  });
+
+  test("press sends those of the other keys, and of a shortcut", () => {
+    for (const [key, code] of [
+      ["Escape", 27],
+      ["Backspace", 8],
+      ["ArrowLeft", 37],
+      ["F1", 112],
+      ["F12", 123],
+      ["Control+k", 75],
+    ] as const) {
+      const input = env.document.body.append(new FakeEl("input", env.log)).stamp("n1");
+      input.handlers = { keydown: (event) => event.preventDefault() };
+      pressOn(input, key);
+      expect(codesOf(input)).toEqual([
+        ["keydown", code, 0],
+        ["keyup", code, 0],
+      ]);
+      input.stamp("done");
+    }
+  });
+});
+
 describe("a prevented key keeps its character out of fill and keyboard.type", () => {
+  test("filters by keyCode and charCode let their digits in", () => {
+    const filters: Array<FakeEl["handlers"]> = [
+      { keydown: (e) => void (e.keyCode > 57 && e.preventDefault()) },
+      { keypress: (e) => void ((e.charCode < 48 || e.charCode > 57) && e.preventDefault()) },
+    ];
+    for (const handlers of filters) {
+      const input = env.document.body.append(new FakeEl("input", env.log)).stamp("n1");
+      input.handlers = handlers;
+      evalInFakeDom(performScript({ refId: "n1", action: { kind: "fill", value: "a1b2" } as never }));
+      expect(input.value).toBe("12");
+      input.stamp("done");
+    }
+  });
+
   const digitsOnly = (event: FakeEvent) => {
     if (/^[a-z]$/.test(event.key ?? "")) event.preventDefault();
   };

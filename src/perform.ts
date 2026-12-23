@@ -59,7 +59,8 @@ import type {
  * Every synthetic KeyboardEvent carries a US-layout `code`
  * (`codeOfKey`: `KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…)
  * derived from its `key`, so handlers reading `event.code` (the
- * Settings keybinding recorder) see what a real keyboard sends.
+ * Settings keybinding recorder) see what a real keyboard sends, and
+ * the `keyCode`, `charCode` and `which` that go with it (`fireKey`).
  *
  * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
  * never runs the native default, so the defaults below are emulated
@@ -352,6 +353,32 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     return '';
   }
+  // The keyCode of a key on a US keyboard, by its code; 0 when it has none there.
+  var KEY_CODES = {
+    Backspace: 8, Tab: 9, Enter: 13, Escape: 27, Space: 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46,
+    Semicolon: 186, Equal: 187, Comma: 188, Minus: 189, Period: 190, Slash: 191, Backquote: 192,
+    BracketLeft: 219, Backslash: 220, BracketRight: 221, Quote: 222
+  };
+  function keyCodeOf(code) {
+    if (/^(Key|Digit)/.test(code)) return code.charCodeAt(code.length - 1);
+    if (/^F[0-9]/.test(code)) return 111 + Number(code.slice(1));
+    return KEY_CODES[code] || 0;
+  }
+  // Sends a key event as the keyboard would, with the codes that filters of
+  // older pages read. Whether the page let it be.
+  function fireKey(el, type, key, mods) {
+    var code = codeOfKey(key);
+    var charCode = type !== 'keypress' ? 0 : (code === 'Enter' ? 13 : key.codePointAt(0));
+    var keyCode = charCode || keyCodeOf(code);
+    // WebKit acts by itself on a keypress whose charCode is that of Enter, even
+    // one sent by a script: it would click or submit a second time.
+    if (charCode === 13) charCode = 0;
+    return el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))(type, {
+      key: key, code: code, keyCode: keyCode, charCode: charCode, which: keyCode, bubbles: true, cancelable: true,
+      shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey
+    }));
+  }
   function announceClear(el) {
     // Announce a landed clear the way a deletion input event does,
     // so frameworks syncing a signal from input (Solid) drop the
@@ -360,9 +387,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     catch (e) { try { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); } catch (e2) {} }
   }
   function typeChar(el, ch) {
-    function fire(type) {
-      return el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))(type, { key: ch, code: codeOfKey(ch), bubbles: true, cancelable: true }));
-    }
+    function fire(type) { return fireKey(el, type, ch, {}); }
     // A page that prevents the key keeps the character out: not a refusal.
     if (!fire('keydown') || !fire('keypress')) {
       fire('keyup');
@@ -401,12 +426,6 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       if (!typeChar(el, chars[i])) return false;
     }
     return true;
-  }
-  function dispatchKey(el, keyName, mods, withPress) {
-    var init = { key: keyName, code: codeOfKey(keyName), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', init));
-    if (withPress) el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', init));
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', init));
   }
   function pressModsOf(parsed) {
     var mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
@@ -639,9 +658,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if ((mods.ctrlKey || mods.metaKey) && !selectAll) {
       if (isChar && mods.shiftKey && !/^[a-z]$/.test(rawKey) && rawKey.toLowerCase() === rawKey.toUpperCase()) return unsupportedPress(rawKey, el, 'Shift+character has no derivable shifted form on an unknown keyboard layout (letters shift to uppercase; digits and punctuation are refused)');
       var scKey = rawKey === 'Space' ? ' ' : (isChar && mods.shiftKey ? rawKey.toUpperCase() : rawKey);
-      var scInit = { key: scKey, code: codeOfKey(scKey), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: false, metaKey: !!mods.metaKey };
-      if (el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', scInit)) !== false) return unsupportedPress(rawKey, el, 'Ctrl/Cmd combination was not claimed by any handler (keydown not defaultPrevented); its native default is not emulated');
-      el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', scInit));
+      if (fireKey(el, 'keydown', scKey, mods)) return unsupportedPress(rawKey, el, 'Ctrl/Cmd combination was not claimed by any handler (keydown not defaultPrevented); its native default is not emulated');
+      fireKey(el, 'keyup', scKey, mods);
       return { ok: true };
     }
     var effectiveChar = rawKey;
@@ -671,17 +689,16 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (selectAll && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return unsupportedPress(rawKey, el, 'select-all is only emulated in input/textarea');
     var isTab = rawKey === 'Tab';
     var withPress = isChar || rawKey === 'Enter';
-    var keyInit = { key: evName, code: codeOfKey(evName), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
     var focusBeforeTab = null;
     if (isTab) { try { focusBeforeTab = docOf(el).activeElement; } catch (e) { focusBeforeTab = null; } }
-    var prevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', keyInit)) === false;
+    var prevented = !fireKey(el, 'keydown', evName, mods);
     // A prevented keydown suppresses the native default -- and with
     // it keypress -- exactly as in a browser; every emulated default
     // below is gated on it. Keyup still fires (see the tail). A
     // prevented keypress does the same, except for what a browser does
     // on keydown already: following a link and selecting all.
     if (withPress && !prevented) {
-      var pressPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit)) === false;
+      var pressPrevented = !fireKey(el, 'keypress', evName, mods);
       prevented = pressPrevented && !selectAll && !isLinkEl(el);
     }
     var activateAfterKeyup = false;
@@ -737,7 +754,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         else scrollForArrowKey(el, rawKey);
       }
     }
-    var keyupPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', keyInit)) === false;
+    var keyupPrevented = !fireKey(el, 'keyup', evName, mods);
     // Space activates on the keyup default; preventing keyup
     // suppresses that activation in a browser too.
     if (activateAfterKeyup && !keyupPrevented && typeof el.click === 'function') el.click();
@@ -866,8 +883,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   function moveFocusForTap(el) {
     var target = hasInertSelfOrAncestor(el) ? null : tapFocusTarget(el);
     var prev = focusedEl();
-    // With nothing focused the active element is <body>, which gets no blur.
-    var hadFocus = !!prev && prev !== docOf(prev).body;
+    // With nothing focused the active element is <body>, which gets no blur
+    // unless it is an editor.
+    var hadFocus = !!prev && (prev !== docOf(prev).body || prev.isContentEditable);
     if (target ? prev === target : !hadFocus || prev === el) return;
     var fired = false;
     var onBlur = function () { fired = true; };
@@ -900,7 +918,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   }
   function fromTop(el, at) {
     var box = boxOf(el);
-    return { x: (at.x - box.x) / box.scaleX, y: (at.y - box.y) / box.scaleY };
+    // A frame scaled to nothing has no point to go back to: any finite one does.
+    return { x: (at.x - box.x) / (box.scaleX || 1), y: (at.y - box.y) / (box.scaleY || 1) };
   }
   // Where the pointer is while it acts on an element, in the coordinates of the
   // top page: the middle of the first part that is on the screen. A link broken

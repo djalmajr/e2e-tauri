@@ -252,6 +252,7 @@ afterReady: async ({ invoke }) => {
 
 - `app.restart()` reloads the page and keeps its storage. `app.clearState()` clears `localStorage` and `sessionStorage`, then reloads. Neither restarts the Rust side or removes files your app wrote.
 - The `tauri` fixture has `invoke(command, args)`, `evalJs(script)`, `emit(event, payload)` and `resize(width, height)`.
+- `evalJs` returns the value of a script that is one expression. Wrap one that has a `;` inside, or it may return `null` without an error: `evalJs("(() => { const n = 1; return n; })()")`.
 
 ## Limits
 

@@ -400,11 +400,12 @@ export const READER_SOURCE = `(function (opts) {
     if (sub.length) node.children = sub;
   }
   // From the body itself, which can hold text or be an editor. What hides
-  // <html> hides the page even when the body is styled visible.
+  // <html> hides the page even when the body is styled visible. depth is that
+  // of what the body holds.
   function visitPage(doc, into, depth, box, frameDepth) {
     var html = doc.documentElement;
-    if (html && isHidden(html, doc)) return;
-    visit(doc.body || html, into, depth, doc, box, frameDepth);
+    if (!html || isHidden(html, doc)) return;
+    visit(doc.body || html, into, depth - 1, doc, box, frameDepth);
   }
   var roots = [];
   visitPage(document, roots, 0, { x: 0, y: 0, scaleX: 1, scaleY: 1 }, 0);

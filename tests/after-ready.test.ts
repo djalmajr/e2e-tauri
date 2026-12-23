@@ -172,6 +172,7 @@ describe("afterReady", () => {
     ["only its abort", untilAborted],
     ["the abort of a page call", (page) => untilAborted(page).catch(async () => void (await page.evalJs("1")))],
     ["nothing", (page) => untilAborted(page).catch(() => {})],
+    ["null", (page) => untilAborted(page).catch(() => Promise.reject(null))],
   ] as Array<[string, (page: TauriAfterReadyContext) => Promise<void>]>) {
     test(`a hook past its deadline that ends with ${name} adds nothing`, async () => {
       const { err } = await timedOut(hook);
@@ -243,6 +244,22 @@ async function readyEngine(
   armed = true;
   return engine;
 }
+
+// Mutation captured: not looking at the run's signal after the last words.
+test("cancelling the run while a late hook has its last words reports CANCELLED", async () => {
+  const run = new AbortController();
+  const engine = engineWith(
+    startFakeBridge().port,
+    async ({ signal }) => {
+      await sleep(10_000, undefined, { signal }).catch(() => {});
+      run.abort();
+      throw new Error("too late");
+    },
+    { readyTimeoutMs: 300 },
+  );
+  const err = await engine.init!(info(run.signal)).catch((e: unknown) => e);
+  expect((err as EngineError).code).toBe("CANCELLED");
+});
 
 describe("cancellation and budget of restart and reset", () => {
   for (const kind of ["restart", "reset"] as const) {

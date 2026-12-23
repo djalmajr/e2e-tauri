@@ -265,6 +265,19 @@ describe("reader: same-origin iframe is read into the tree", () => {
     expect(at(outerFrame)).toEqual([148, 98]);
   });
 
+  // Mutation captured: dividing by the scale as it is.
+  test("the pointer has a position in a frame scaled to nothing", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body, {
+      rect: { x: 100, y: 50, width: 0, height: 0 },
+    }).layout = { width: 300, height: 200 };
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "hover" } }));
+    const event = btn.dispatched.findLast((e) => e.type === "mouseenter");
+    expect([event?.clientX, event?.clientY]).toEqual([0, 0]);
+  });
+
   test("the rounding of the layout size is not a scale", () => {
     const guest = makeFrameDoc();
     frameButton(guest, "Draw", { x: 700.2, y: 7, width: 40, height: 20 });
@@ -721,6 +734,16 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(blur).toBeDefined();
     expect(blur?.relatedTarget).toBe(null);
     expect(env.document.activeElement).toBe(outside);
+  });
+
+  test("a frame's body that is an editor gets its blur", () => {
+    const guest = makeFrameDoc();
+    guest.body.isContentEditable = true;
+    guest.activeElement = guest.body;
+    env.document.activeElement = guestFrame(guest, env.document.body);
+    env.document.body.append(new FakeEl("button", env.log).stamp("n1"));
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(env.log.filter((line) => line === "BODY:blur").length).toBe(1);
   });
 
   // The fake field classes and styles belong to one window, as in a browser.
