@@ -58,6 +58,10 @@ function startFakeBridge(): {
           reply("marked");
           return;
         }
+        if (script.includes("getEntriesByType")) {
+          reply("app://localhost/first?a='1'");
+          return;
+        }
         if (script.includes("location.reload")) {
           events.push("reload");
           pageMark = null;
@@ -244,6 +248,44 @@ async function readyEngine(
   armed = true;
   return engine;
 }
+
+describe("the address of restart and reset", () => {
+  const reopen = async (kind: "restart" | "reset", sameOrigin: boolean) => {
+    const fake = startFakeBridge();
+    const engine = engineWith(fake.port, undefined);
+    await engine.init!(info());
+    await engine.session![kind]!({} as never);
+    const script = fake.scripts.find((text) => text.includes("location.reload"))!;
+    const calls: unknown[] = [];
+    new Function("history", "location", script)(
+      {
+        replaceState: (...args: unknown[]) => {
+          if (!sameOrigin) throw new Error("SecurityError");
+          calls.push(["replaceState", ...args]);
+        },
+      },
+      {
+        reload: () => calls.push(["reload"]),
+        replace: (address: string) => calls.push(["replace", address]),
+      },
+    );
+    return calls;
+  };
+
+  // Mutation captured: a reload where the app is.
+  for (const kind of ["restart", "reset"] as const) {
+    test(`${kind} opens the page where it was opened first`, async () => {
+      expect(await reopen(kind, true)).toEqual([
+        ["replaceState", null, "", "app://localhost/first?a='1'"],
+        ["reload"],
+      ]);
+    });
+  }
+
+  test("also from a page of another origin", async () => {
+    expect(await reopen("reset", false)).toEqual([["replace", "app://localhost/first?a='1'"]]);
+  });
+});
 
 // Mutation captured: not looking at the run's signal after the last words.
 test("cancelling the run while a late hook has its last words reports CANCELLED", async () => {

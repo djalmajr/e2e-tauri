@@ -24,7 +24,10 @@ type Mode =
   | "mark-ok-never-fresh"
   | "late-window"
   | "never-window"
-  | "evaluates";
+  | "evaluates"
+  | "with-text"
+  | "text-lost"
+  | "text-none";
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 
@@ -79,6 +82,14 @@ function startFakeBridge(mode: Mode): {
           return;
         }
         const respond = () => {
+          if (script.includes("getEntriesByType")) {
+            reply("app://localhost/");
+            return;
+          }
+          if (script.includes("__e2eTauriFound || {}")) {
+            reply(mode === "text-lost" ? null : [mode === "with-text" ? "Slow heading and its subtitle" : null]);
+            return;
+          }
           if (mode === "evaluates") {
             // What the page's own engine makes of the expression.
             try {
@@ -228,6 +239,30 @@ describe("locate/observe timeout classification", () => {
       await engine.dispose!({} as never).catch(() => {});
     }
   });
+
+  // Mutation captured: answering with the text of the tree.
+  for (const [mode, text] of [
+    ["with-text", "Slow heading and its subtitle"],
+    ["text-lost", "Slow heading"],
+    ["text-none", "Slow heading"],
+  ] as const) {
+    test(`locate answers with the rendered text, or that of the tree (${mode})`, async () => {
+      const engine = tauri({
+        bridgePort: startFakeBridge(mode).port,
+        mode: "attach",
+        expectedTitle: "Sample App (e2e)",
+        ready: "true",
+      });
+      await engine.init!(info);
+      try {
+        const [heading] = await engine.locate!(headingExpr, ctx(5_000));
+        expect(heading?.text).toBe(text);
+        expect(heading?.name).toBe("Slow heading");
+      } finally {
+        await engine.dispose!({} as never).catch(() => {});
+      }
+    });
+  }
 
   test("a completed read with no matches returns [] (negative control)", async () => {
     const fake = startFakeBridge("empty-reader");

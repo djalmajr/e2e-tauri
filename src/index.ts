@@ -37,8 +37,20 @@ import {
   ENTRY_SETTLE_SOURCE,
   parseReaderPayload,
   readerScript,
+  renderedTextScript,
   stripEmptyForObservation,
 } from "./reader.ts";
+
+/** The address the page was opened at, before the app changed it. */
+const OPENED_AT_SCRIPT =
+  "(performance.getEntriesByType('navigation')[0] || {}).name || location.href";
+
+/** Loads the page again at `address`. */
+const reopenScript = (address: string): string =>
+  `(() => { const address = ${JSON.stringify(address)};
+  try { history.replaceState(null, '', address); location.reload(); }
+  catch (e) { location.replace(address); } // From another origin.
+  return 'reloading'; })()`;
 
 /** Storage wipe run before the reload of `session.reset` and `resetOnStart`. */
 const CLEAR_STORAGE_SCRIPT =
@@ -270,6 +282,8 @@ export function tauri(
     );
   };
 
+  let openedAt = "";
+
   const reloadAndWait = async (
     prepareScript: string,
     bounds: Bounds,
@@ -309,7 +323,7 @@ export function tauri(
       );
     }
     try {
-      await evalWithin("location.reload(); 'reloading'", bounds, 4_500);
+      await evalWithin(reopenScript(openedAt), bounds, 4_500);
     } catch {
       // A reload dispatch can interrupt its own script_result round-trip;
       // the written mark and fresh-page poll decide whether it happened.
@@ -493,6 +507,27 @@ export function tauri(
   };
 
   /**
+   * A tree carries the text placed directly in each element, which is what a
+   * text query looks for. What a test reads of a match is all it shows.
+   */
+  const withRenderedText = async (
+    matches: readonly SemanticNode[],
+    context?: OperationContext,
+  ): Promise<readonly SemanticNode[]> => {
+    if (matches.length === 0) return matches;
+    const texts = await evalBounded(
+      renderedTextScript(matches.map(({ ref }) => ref.id)),
+      context,
+      "OPERATION_TIMEOUT",
+    );
+    if (!Array.isArray(texts)) return matches;
+    return matches.map((node, index) => {
+      const text: unknown = texts[index];
+      return typeof text === "string" ? { ...node, text } : node;
+    });
+  };
+
+  /**
    * Wait until the page has heard of the scroll that `perform` started. A page
    * that draws no frame, as behind a locked screen, does not stop the action.
    */
@@ -614,6 +649,7 @@ export function tauri(
       try {
         await waitForReady(resolved.readyTimeoutMs, info.signal);
         const bounds: Bounds = { signal: info.signal, deadline: Infinity };
+        openedAt = String(await evalWithin(OPENED_AT_SCRIPT, bounds));
         if (resolved.resetOnStart) {
           await reloadAndWait(CLEAR_STORAGE_SCRIPT, bounds);
         }
@@ -704,7 +740,8 @@ export function tauri(
     async locate(expression, context) {
       // A read that times out throws; an empty array means a completed read.
       const internal = await readSnapshot(context);
-      return resolveExpression(expression, [internal.root]);
+      const matches = resolveExpression(expression, [internal.root]);
+      return withRenderedText(matches, context);
     },
     actions: [
       "tap",
