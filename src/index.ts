@@ -49,14 +49,14 @@ const SITE_SCRIPT = "location.protocol + '//' + location.host";
 
 /**
  * Loads the page again at `address`. `replaceState` is refused in a page of
- * another site, and to one that used it too often; there, an address that
- * differs only after the `#` would not load anything.
+ * another site, and to one that used it too often. There, going to an address
+ * with a `#` in the same page loads nothing, and to any other loads it.
  */
 const reopenScript = (address: string): string =>
   `(() => { const address = ${JSON.stringify(address)};
-  const samePage = location.href.split('#')[0] === address.split('#')[0];
+  const loadsNothing = address.includes('#') && location.href.split('#')[0] === address.split('#')[0];
   try { history.replaceState(null, '', address); location.reload(); }
-  catch (e) { location.replace(address); if (samePage) location.reload(); }
+  catch (e) { location.replace(address); if (loadsNothing) location.reload(); }
   return 'reloading'; })()`;
 
 /** Storage wipe run before the reload of `session.reset` and `resetOnStart`. */

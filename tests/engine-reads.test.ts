@@ -28,6 +28,7 @@ type Mode =
   | "with-text"
   | "text-none"
   | "text-moved"
+  | "text-always-moved"
   | "text-slow";
 
 let server: ReturnType<typeof Bun.serve> | null = null;
@@ -91,7 +92,8 @@ function startFakeBridge(mode: Mode): {
             state.textCalls += 1;
             if (mode === "text-slow") return;
             // The page loads again between the first tree and its text.
-            const moved = mode === "text-moved" && state.textCalls === 1;
+            const moved =
+              mode === "text-always-moved" || (mode === "text-moved" && state.textCalls === 1);
             reply([mode === "text-none" ? null : !moved && "Slow heading and its subtitle"]);
             return;
           }
@@ -258,6 +260,28 @@ describe("locate/observe timeout classification", () => {
       const started = performance.now();
       expect(await codeOf(engine.locate!(headingExpr, ctx(300)))).toBe("OPERATION_TIMEOUT");
       expect(performance.now() - started).toBeLessThan(1_500);
+    } finally {
+      await engine.dispose!({} as never).catch(() => {});
+    }
+  });
+
+  // Mutation captured: reading again after the cancellation.
+  test("cancelling while the page keeps changing is CANCELLED", async () => {
+    const engine = tauri({
+      bridgePort: startFakeBridge("text-always-moved").port,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+    });
+    await engine.init!(info);
+    try {
+      const run = new AbortController();
+      setTimeout(() => run.abort(), 100);
+      const located = engine.locate!(headingExpr, {
+        timeoutMs: 2_000,
+        signal: run.signal,
+      } as never);
+      expect(await codeOf(located)).toBe("CANCELLED");
     } finally {
       await engine.dispose!({} as never).catch(() => {});
     }

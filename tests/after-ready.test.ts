@@ -9,7 +9,7 @@ let server: ReturnType<typeof Bun.serve> | null = null;
 
 const FIRST_ADDRESS = "app://localhost/first?a='1'#/notes";
 
-function startFakeBridge(): {
+function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   port: number;
   events: string[];
   scripts: string[];
@@ -64,7 +64,7 @@ function startFakeBridge(): {
           return;
         }
         if (script.includes("getEntriesByType")) {
-          reply(events.includes("reload") ? "app://localhost/later" : FIRST_ADDRESS);
+          reply(events.includes("reload") ? "app://localhost/later" : firstAddress);
           return;
         }
         if (script === "location.protocol + '//' + location.host") {
@@ -299,6 +299,17 @@ describe("the address of restart and reset", () => {
       ]);
     });
   }
+
+  // Mutation captured: a reload that cancels the load of the first address.
+  test("a first address without a # is loaded by going to it", async () => {
+    const { port, scripts } = startFakeBridge("app://localhost/");
+    const engine = engineWith(port, undefined);
+    await engine.init!(info());
+    await engine.session!.restart!({} as never);
+    expect(reopened(scripts, "app://localhost/#/other", true)).toEqual([
+      ["replace", "app://localhost/"],
+    ]);
+  });
 
   // Mutation captured: asking for the address after the first reload.
   test("resetOnStart does not change the first address", async () => {
