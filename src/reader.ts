@@ -1,4 +1,5 @@
 import type { SemanticNode } from "e2e/engine";
+import { FRAME_BOX_SOURCE } from "./frame-box.ts";
 
 /**
  * Minimal in-page semantic reader. Runs inside the Tauri webview through one `execute_js`:
@@ -119,7 +120,7 @@ export const READER_SOURCE = `(function (opts) {
   var SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, HEAD: 1, NOSCRIPT: 1, SVG: 1, MATH: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1, OBJECT: 1, EMBED: 1, LINK: 1, META: 1, TITLE: 1, BR: 1, WBR: 1 };
   function norm(s) { return String(s == null ? '' : s).replace(/[ \\t\\r\\n\\u00a0]+/g, ' ').trim(); }
   function cut(s, n) { return s.length > n ? s.slice(0, n) : s; }
-  ${ENTRY_ANIM_HELPER}
+  ${ENTRY_ANIM_HELPER}${FRAME_BOX_SOURCE}
   function stamp(el) {
     var id = el[REF];
     if (id === undefined) {
@@ -303,107 +304,110 @@ export const READER_SOURCE = `(function (opts) {
     }
     return out;
   }
-  function buildInto(el, into, depth, doc, offX, offY, frameDepth) {
+  function buildInto(el, into, depth, doc, box, frameDepth) {
     if (depth > 48) { truncated = true; return; }
     var kids = childElements(el);
     for (var i = 0; i < kids.length; i++) {
       if (truncated && count >= cap) return;
-      var child = kids[i];
-      var tag = child.tagName;
-      if (!tag || SKIP[tag]) continue;
-      if (tag === 'INPUT' && (child.getAttribute('type') || '').toLowerCase() === 'hidden') continue;
-      if (isHidden(child, doc)) continue;
-      if (isInvisible(child, doc)) {
-        // Nothing in an invisible frame can be seen.
-        if (tag !== 'IFRAME') buildInto(child, into, depth + 1, doc, offX, offY, frameDepth);
-        continue;
-      }
-      var role = roleOf(child);
-      var name = accName(child, role, doc);
-      var text = directText(child);
-      var testId = child.getAttribute('data-testid');
-      var interesting = !!testId || (role !== 'generic' && role !== 'none' && role !== 'presentation') || !!name || !!text;
-      if (!interesting) { buildInto(child, into, depth + 1, doc, offX, offY, frameDepth); continue; }
-      count++;
-      if (count > cap) { truncated = true; return; }
-      var node = { ref: { id: stamp(child), revision: '' } };
-      if (role) node.role = role;
-      if (name) node.name = cut(name, 256);
-      if (text) node.text = cut(text, 512);
-      if (testId) node.testId = testId;
-      if (/^H[1-6]$/.test(tag)) node.level = Number(tag.slice(1));
-      var states = {};
-      var r = child.getBoundingClientRect ? child.getBoundingClientRect() : null;
-      if (r) node.rect = { x: Math.round(r.x + offX), y: Math.round(r.y + offY), width: Math.round(r.width), height: Math.round(r.height) };
-      var itype = tag === 'INPUT' ? (child.getAttribute('type') || 'text').toLowerCase() : '';
-      var isSecure = itype === 'password';
-      if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (!isSecure) node.value = cut(String(child.value == null ? '' : child.value), 512);
-        // states.empty is never reported on a secure field (contract:
-        // absent means the engine does not say) — not even derived
-        // from the withheld value.
-        if (!isSecure) states.empty = String(child.value == null ? '' : child.value) === '';
-        if (child.hasAttribute('readonly')) states.readonly = true;
-      } else if (tag === 'SELECT') {
-        if (child.value != null) node.value = cut(String(child.value), 512);
-        states.empty = !child.value;
-      } else {
-        states.empty = norm(child.textContent) === '';
-      }
-      if (isSecure) states.secure = true;
-      if (child.disabled === true || child.getAttribute('aria-disabled') === 'true') states.disabled = true;
-      if (itype === 'checkbox' || itype === 'radio') states.checked = !!child.checked;
-      var ac = child.getAttribute('aria-checked');
-      if (ac !== null && states.checked === undefined) states.checked = ac === 'true';
-      var asel = child.getAttribute('aria-selected');
-      if (tag === 'OPTION') states.selected = !!child.selected;
-      else if (asel !== null) states.selected = asel === 'true';
-      var aexp = child.getAttribute('aria-expanded');
-      if (aexp !== null) states.expanded = aexp === 'true';
-      var ap = child.getAttribute('aria-pressed');
-      if (ap !== null) states.pressed = ap === 'true';
-      if (doc && child === doc.activeElement) states.focused = true;
-      if (child.getAttribute('aria-readonly') === 'true') states.readonly = true;
-      node.states = states;
-      var attrs = {};
-      var ph = child.getAttribute('placeholder');
-      if (ph !== null) attrs.placeholder = ph;
-      if (itype) attrs.type = itype;
-      var href = child.getAttribute('href');
-      if (href !== null && (tag === 'A')) attrs.href = href;
-      if (tag === 'IFRAME') { var src = child.getAttribute('src'); if (src !== null) attrs.src = src; }
-      if (Object.keys(attrs).length) node.attributes = attrs;
-      if (isSecure) node.inputPurpose = 'password';
-      into.push(node);
-      var sub = [];
-      if (tag === 'IFRAME') {
-        var fdoc = null;
-        if (frameDepth < 4) {
-          try {
-            var cd = child.contentDocument;
-            if (cd && (cd.body || cd.documentElement)) fdoc = cd;
-          } catch (e) { fdoc = null; }
-        }
-        if (fdoc) {
-          var froot = fdoc.body || fdoc.documentElement;
-          var frootHidden = !froot || isHidden(froot, fdoc) || (fdoc.documentElement && froot !== fdoc.documentElement && isHidden(fdoc.documentElement, fdoc));
-          if (!frootHidden) buildInto(froot, sub, depth + 1, fdoc, offX + (r ? r.x : 0), offY + (r ? r.y : 0), frameDepth + 1);
-        } else {
-          node.text = cut(frameDepth < 4 ? '(frame content not readable)' : '(nested frame content not read)', 512);
-        }
-      } else {
-        buildInto(child, sub, depth + 1, doc, offX, offY, frameDepth);
-      }
-      if (sub.length) node.children = sub;
+      visit(kids[i], into, depth, doc, box, frameDepth);
     }
   }
+  function visit(child, into, depth, doc, box, frameDepth) {
+    var tag = child.tagName;
+    if (!tag || SKIP[tag]) return;
+    if (tag === 'INPUT' && (child.getAttribute('type') || '').toLowerCase() === 'hidden') return;
+    if (isHidden(child, doc)) return;
+    if (isInvisible(child, doc)) {
+      // Its children, not the document of a frame: nothing there can be seen.
+      buildInto(child, into, depth + 1, doc, box, frameDepth);
+      return;
+    }
+    var role = roleOf(child);
+    var name = accName(child, role, doc);
+    var text = directText(child);
+    var testId = child.getAttribute('data-testid');
+    var interesting = !!testId || (role !== 'generic' && role !== 'none' && role !== 'presentation') || !!name || !!text;
+    if (!interesting) { buildInto(child, into, depth + 1, doc, box, frameDepth); return; }
+    count++;
+    if (count > cap) { truncated = true; return; }
+    var node = { ref: { id: stamp(child), revision: '' } };
+    if (role) node.role = role;
+    if (name) node.name = cut(name, 256);
+    if (text) node.text = cut(text, 512);
+    if (testId) node.testId = testId;
+    if (/^H[1-6]$/.test(tag)) node.level = Number(tag.slice(1));
+    var states = {};
+    var r = child.getBoundingClientRect ? child.getBoundingClientRect() : null;
+    if (r) node.rect = { x: Math.round(box.x + r.x * box.scaleX), y: Math.round(box.y + r.y * box.scaleY), width: Math.round(r.width * box.scaleX), height: Math.round(r.height * box.scaleY) };
+    var itype = tag === 'INPUT' ? (child.getAttribute('type') || 'text').toLowerCase() : '';
+    var isSecure = itype === 'password';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      if (!isSecure) node.value = cut(String(child.value == null ? '' : child.value), 512);
+      // states.empty is never reported on a secure field (contract:
+      // absent means the engine does not say) — not even derived
+      // from the withheld value.
+      if (!isSecure) states.empty = String(child.value == null ? '' : child.value) === '';
+      if (child.hasAttribute('readonly')) states.readonly = true;
+    } else if (tag === 'SELECT') {
+      if (child.value != null) node.value = cut(String(child.value), 512);
+      states.empty = !child.value;
+    } else {
+      states.empty = norm(child.textContent) === '';
+    }
+    if (isSecure) states.secure = true;
+    if (child.disabled === true || child.getAttribute('aria-disabled') === 'true') states.disabled = true;
+    if (itype === 'checkbox' || itype === 'radio') states.checked = !!child.checked;
+    var ac = child.getAttribute('aria-checked');
+    if (ac !== null && states.checked === undefined) states.checked = ac === 'true';
+    var asel = child.getAttribute('aria-selected');
+    if (tag === 'OPTION') states.selected = !!child.selected;
+    else if (asel !== null) states.selected = asel === 'true';
+    var aexp = child.getAttribute('aria-expanded');
+    if (aexp !== null) states.expanded = aexp === 'true';
+    var ap = child.getAttribute('aria-pressed');
+    if (ap !== null) states.pressed = ap === 'true';
+    // With nothing focused the active element is <body>.
+    if (doc && child === doc.activeElement && (child !== doc.body || child.isContentEditable)) states.focused = true;
+    if (child.getAttribute('aria-readonly') === 'true') states.readonly = true;
+    node.states = states;
+    var attrs = {};
+    var ph = child.getAttribute('placeholder');
+    if (ph !== null) attrs.placeholder = ph;
+    if (itype) attrs.type = itype;
+    var href = child.getAttribute('href');
+    if (href !== null && (tag === 'A')) attrs.href = href;
+    if (tag === 'IFRAME') { var src = child.getAttribute('src'); if (src !== null) attrs.src = src; }
+    if (Object.keys(attrs).length) node.attributes = attrs;
+    if (isSecure) node.inputPurpose = 'password';
+    into.push(node);
+    var sub = [];
+    if (tag === 'IFRAME') {
+      var fdoc = null;
+      if (frameDepth < 4) {
+        try {
+          var cd = child.contentDocument;
+          if (cd && (cd.body || cd.documentElement)) fdoc = cd;
+        } catch (e) { fdoc = null; }
+      }
+      if (fdoc) {
+        visitPage(fdoc, sub, depth + 1, boxInside(box, frameBoxOf(child)), frameDepth + 1);
+      } else {
+        node.text = cut(frameDepth < 4 ? '(frame content not readable)' : '(nested frame content not read)', 512);
+      }
+    } else {
+      buildInto(child, sub, depth + 1, doc, box, frameDepth);
+    }
+    if (sub.length) node.children = sub;
+  }
+  // From the body itself, which can hold text or be an editor. What hides
+  // <html> hides the page even when the body is styled visible.
+  function visitPage(doc, into, depth, box, frameDepth) {
+    var html = doc.documentElement;
+    if (html && isHidden(html, doc)) return;
+    visit(doc.body || html, into, depth, doc, box, frameDepth);
+  }
   var roots = [];
-  var startEl = document.body || document.documentElement;
-  // the host root also checks documentElement, mirroring
-  // the frame branch above -- opacity/display on <html> hides the
-  // whole page even when <body> itself is styled visible.
-  var hostRootHidden = !startEl || isHidden(startEl, document) || (document.documentElement && startEl !== document.documentElement && isHidden(document.documentElement, document));
-  if (!hostRootHidden) buildInto(startEl, roots, 0, document, 0, 0, 0);
+  visitPage(document, roots, 0, { x: 0, y: 0, scaleX: 1, scaleY: 1 }, 0);
   return {
     nodes: roots,
     truncated: truncated,

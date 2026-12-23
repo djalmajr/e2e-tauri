@@ -1,4 +1,5 @@
 import { EngineError, parseKey } from "e2e/engine";
+import { FRAME_BOX_SOURCE } from "./frame-box.ts";
 import type {
   LocatorAction,
   NodeRef,
@@ -195,7 +196,7 @@ export interface PerformPayload {
  * sentinel to an `EngineError`. `{ok:true, scrolled:true}` is a pointer action
  * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again.
  */
-export const PERFORM_SOURCE = `(function (payload) {
+export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   var REF = Symbol.for('e2e.observation.ref');
   function err(code, message) { return { __e2eError: code, message: message }; }
   function docOf(el) {
@@ -887,42 +888,44 @@ export const PERFORM_SOURCE = `(function (payload) {
     walkSelfAndAncestors(el, function (cur) { chain.push(cur); return false; });
     return chain;
   }
-  // Where the document of an element starts, in the coordinates of the top page.
-  function originOf(el) {
-    var x = 0;
-    var y = 0;
-    for (var frame = frameHostOf(docOf(el)); frame; frame = frameHostOf(docOf(frame))) {
-      var r = frame.getBoundingClientRect();
-      x += r.x + (frame.clientLeft || 0);
-      y += r.y + (frame.clientTop || 0);
-    }
-    return { x: x, y: y };
+  // Between the document of an element and the top page.
+  function boxOf(el) {
+    var box = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+    for (var frame = frameHostOf(docOf(el)); frame; frame = frameHostOf(docOf(frame))) box = boxInside(frameBoxOf(frame), box);
+    return box;
+  }
+  function toTop(el, x, y) {
+    var box = boxOf(el);
+    return { x: box.x + x * box.scaleX, y: box.y + y * box.scaleY };
+  }
+  function fromTop(el, at) {
+    var box = boxOf(el);
+    return { x: (at.x - box.x) / box.scaleX, y: (at.y - box.y) / box.scaleY };
   }
   // Where the pointer is while it acts on an element, in the coordinates of the
   // top page: the middle of the first part that is on the screen. A link broken
   // over two lines has two parts, and the middle of both can be outside it.
   function pointOf(el) {
     var win = winOf(el);
-    var origin = originOf(el);
     var parts = el.getClientRects();
     for (var i = 0; i < parts.length; i++) {
       var left = Math.max(0, parts[i].x);
       var top = Math.max(0, parts[i].y);
       var right = Math.min(win.innerWidth, parts[i].x + parts[i].width);
       var bottom = Math.min(win.innerHeight, parts[i].y + parts[i].height);
-      if (right > left && bottom > top) return { x: origin.x + (left + right) / 2, y: origin.y + (top + bottom) / 2 };
+      if (right > left && bottom > top) return toTop(el, (left + right) / 2, (top + bottom) / 2);
     }
     var r = el.getBoundingClientRect();
-    return { x: origin.x + r.x + r.width / 2, y: origin.y + r.y + r.height / 2 };
+    return toTop(el, r.x + r.width / 2, r.y + r.height / 2);
   }
   // The position is in the target's own document, which differs between the two
   // sides of a frame. Without a view, WebKit computes pageX and offsetX as if
   // the page were not scrolled.
   function firePointer(el, name, type, at, init) {
-    var origin = originOf(el);
-    // The fraction absorbs the rounding error of adding and subtracting the origin.
+    var here = fromTop(el, at);
+    // The fraction absorbs the rounding error of going to the top page and back.
     function whole(value) { return Math.floor(value + 0.001); }
-    var all = { bubbles: true, cancelable: true, view: winOf(el), clientX: whole(at.x - origin.x), clientY: whole(at.y - origin.y) };
+    var all = { bubbles: true, cancelable: true, view: winOf(el), clientX: whole(here.x), clientY: whole(here.y) };
     for (var key in init) all[key] = init[key];
     return el.dispatchEvent(new (evOf(el, name))(type, all));
   }
@@ -931,8 +934,8 @@ export const PERFORM_SOURCE = `(function (payload) {
   function isTouchable(el) {
     var at = pointOf(el);
     for (var cur = el; cur; cur = frameHostOf(docOf(cur))) {
-      var origin = originOf(cur);
-      var hit = cur.getRootNode().elementFromPoint(at.x - origin.x, at.y - origin.y);
+      var here = fromTop(cur, at);
+      var hit = cur.getRootNode().elementFromPoint(here.x, here.y);
       // What a component shows in a slot is not among its button's children.
       while (hit && hit !== cur) hit = parentOf(hit);
       if (!hit) return false;
@@ -945,9 +948,9 @@ export const PERFORM_SOURCE = `(function (payload) {
   // frames and shadow roots included.
   function bringIntoView(el) {
     function place() {
-      var origin = originOf(el);
       var r = el.getBoundingClientRect();
-      return (origin.x + r.x) + ' ' + (origin.y + r.y);
+      var at = toTop(el, r.x, r.y);
+      return at.x + ' ' + at.y;
     }
     var before = place();
     try { el.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } catch (e) {}

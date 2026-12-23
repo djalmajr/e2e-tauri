@@ -1,6 +1,13 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { READER_SOURCE } from "../src/reader.ts";
-import { FakeEl, evalInFakeDom, installFakeDom, type FakeDomEnv } from "./fake-dom.ts";
+import {
+  FakeEl,
+  attachFrameDocument,
+  evalInFakeDom,
+  installFakeDom,
+  makeFakeFrameDocument,
+  type FakeDomEnv,
+} from "./fake-dom.ts";
 
 let env: FakeDomEnv;
 
@@ -58,4 +65,47 @@ test("what is visible inside a hidden parent is read, and the parent is not", ()
 
   const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
   expect(nodes.map(({ role, name }) => [role, name])).toEqual([["button", "Seen"]]);
+});
+
+describe("the body itself", () => {
+  interface Node {
+    role?: string;
+    text?: string;
+    states?: { focused?: boolean };
+    children?: Node[];
+  }
+  const read = () => evalInFakeDom<{ nodes: Node[] }>(`${READER_SOURCE}({nodeCap: 800})`).nodes;
+  const button = (ownerDocument?: ReturnType<typeof makeFakeFrameDocument>) => {
+    const el = new FakeEl("button", env.log, { ownerDocument });
+    el.appendText("Go");
+    return el;
+  };
+
+  test("its text is read, around what it holds and without a focus", () => {
+    env.document.body.appendText("Bare words");
+    env.document.body.append(button());
+    env.document.activeElement = env.document.body;
+    const [body, ...others] = read();
+    expect(others).toEqual([]);
+    expect(body?.text).toBe("Bare words");
+    expect(body?.states?.focused).toBeUndefined();
+    expect(body?.children?.map(({ role }) => role)).toEqual(["button"]);
+  });
+
+  test("without text it is left out, as before", () => {
+    env.document.body.appendText(" \n ");
+    env.document.body.append(button());
+    expect(read().map(({ role }) => role)).toEqual(["button"]);
+  });
+
+  test("the text and the editor of a frame's body are read", () => {
+    const guest = makeFakeFrameDocument(env.log);
+    guest.body.appendText("Draft");
+    guest.body.setAttribute("contenteditable", "true");
+    guest.body.isContentEditable = true;
+    guest.activeElement = guest.body;
+    env.document.body.append(attachFrameDocument(new FakeEl("iframe", env.log), guest));
+    const editor = read()[0]?.children?.[0];
+    expect([editor?.role, editor?.text, editor?.states?.focused]).toEqual(["textbox", "Draft", true]);
+  });
 });

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { EngineError } from "e2e/engine";
 import { tauri, type TauriAfterReadyContext } from "../src/index.ts";
 
@@ -140,6 +141,49 @@ describe("afterReady", () => {
     expect((err as Error).message).toContain("no such folder");
     const read = await engine.observe!({ timeoutMs: 1_000 } as never).catch((e: unknown) => e);
     expect((read as EngineError).code).toBe("INVALID_STATE");
+  });
+
+  const timedOut = async (hook: (page: TauriAfterReadyContext) => Promise<void>) => {
+    const started = performance.now();
+    const engine = engineWith(startFakeBridge().port, hook, { readyTimeoutMs: 300 });
+    const err = (await engine.init!(info()).catch((e: unknown) => e)) as EngineError;
+    expect(err.code).toBe("INVALID_STATE");
+    return { err, elapsed: performance.now() - started };
+  };
+  const untilAborted = ({ signal }: TauriAfterReadyContext) =>
+    sleep(10_000, undefined, { signal });
+
+  // Mutation captured: not waiting for the hook once it is aborted.
+  test("a hook past its deadline says what it was waiting for", async () => {
+    const reason = new Error("status was still: No workspace open");
+    const { err } = await timedOut((page) =>
+      untilAborted(page).catch(() => {
+        throw reason;
+      }),
+    );
+    expect(err.message).toBe(
+      "tauri engine: afterReady failed: did not finish within 300ms: status was still: No workspace open",
+    );
+    expect(err.cause).toBe(reason);
+  });
+
+  // Mutation captured: adding whatever the hook ends with.
+  for (const [name, hook] of [
+    ["only its abort", untilAborted],
+    ["the abort of a page call", (page) => untilAborted(page).catch(async () => void (await page.evalJs("1")))],
+    ["nothing", (page) => untilAborted(page).catch(() => {})],
+  ] as Array<[string, (page: TauriAfterReadyContext) => Promise<void>]>) {
+    test(`a hook past its deadline that ends with ${name} adds nothing`, async () => {
+      const { err } = await timedOut(hook);
+      expect(err.message).toBe("tauri engine: afterReady failed: did not finish within 300ms");
+    });
+  }
+
+  // Mutation captured: waiting for the hook without a limit.
+  test("a hook that ignores the deadline does not delay the failure", async () => {
+    const { err, elapsed } = await timedOut(() => new Promise<void>(() => {}));
+    expect(err.message).toEndWith("within 300ms");
+    expect(elapsed).toBeLessThan(1_500);
   });
 
   // Mutation captured: removing the deadline, or the abort check in evalJs.

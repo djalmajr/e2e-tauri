@@ -69,6 +69,8 @@ export interface FakeWindowLike {
     opacity: string;
     overflowX: string;
     overflowY: string;
+    paddingLeft: string;
+    paddingTop: string;
   };
 }
 
@@ -83,9 +85,9 @@ export function makeFakeWindow(): FakeWindowLike {
   class FrameInputEvent extends FakeEvent {}
   class FrameFocusEvent extends FakeEvent {}
   class FrameEvent extends FakeEvent {}
-  return {
-    HTMLInputElement: class {},
-    HTMLTextAreaElement: class {},
+  const window: FakeWindowLike = {
+    HTMLInputElement: fieldClass(),
+    HTMLTextAreaElement: fieldClass(),
     KeyboardEvent: FrameKeyboardEvent,
     MouseEvent: FrameMouseEvent,
     PointerEvent: FramePointerEvent,
@@ -95,13 +97,39 @@ export function makeFakeWindow(): FakeWindowLike {
     frameElement: null,
     innerWidth: 800,
     innerHeight: 600,
-    getComputedStyle: (el?: FakeEl) => ({
-      display: el?.display ?? "block",
-      visibility: visibilityOf(el),
-      opacity: el?.opacity ?? "1",
-      overflowX: el?.overflow ?? "visible",
-      overflowY: el?.overflow ?? "visible",
-    }),
+    getComputedStyle: (el) => styleIn(window, el),
+  };
+  return window;
+}
+
+/** A field class of one window. It refuses the fields of any other. */
+function fieldClass(): new () => unknown {
+  class Field {}
+  Object.defineProperty(Field.prototype, "value", {
+    set(this: FakeEl, value: string) {
+      const { HTMLInputElement, HTMLTextAreaElement } = this.ownerDocument!
+        .defaultView as FakeWindowLike;
+      if (Field !== HTMLInputElement && Field !== HTMLTextAreaElement) {
+        throw new TypeError("a field of another window");
+      }
+      this.value = value;
+    },
+  });
+  return Field;
+}
+
+/** An element of another window has no style: a test sees whose window was asked. */
+function styleIn(window: unknown, el: FakeEl | undefined): ReturnType<FakeWindowLike["getComputedStyle"]> {
+  const own = el === undefined || el.ownerDocument?.defaultView === window;
+  const of = (value: string) => (own ? value : "");
+  return {
+    display: of(el?.display ?? "block"),
+    visibility: of(visibilityOf(el)),
+    opacity: of(el?.opacity ?? "1"),
+    overflowX: of(el?.overflow ?? "visible"),
+    overflowY: of(el?.overflow ?? "visible"),
+    paddingLeft: of(`${el?.padding ?? 0}px`),
+    paddingTop: of(`${el?.padding ?? 0}px`),
   };
 }
 
@@ -231,7 +259,7 @@ export class FakeEl {
   selectionEnd: number | null = null;
   /** Same-origin frame document, or null (cross-origin/sandboxed). */
   contentDocument: unknown;
-  /** Owning document for frame-internal elements; undefined = host. */
+  /** The host document unless the test names a frame's. */
   ownerDocument: FakeDocumentLike | undefined;
   readonly #rect: { x: number; y: number; width: number; height: number } | undefined;
   checked = false;
@@ -241,6 +269,9 @@ export class FakeEl {
   onScrollIntoView: () => void = () => {};
   clientLeft = 0;
   clientTop = 0;
+  /** The size without transforms, rounded; as drawn when not set. */
+  layout: { width: number; height: number } | undefined;
+  padding = 0;
   /** The boxes of an element broken over several lines; one box by default. */
   clientRects: Array<{ x: number; y: number; width: number; height: number }> | undefined;
   readonly dispatched: FakeEvent[] = [];
@@ -313,7 +344,8 @@ export class FakeEl {
     this.#hasTabIndexAttr =
       options.tabIndex !== undefined || this.#attrs.has("tabindex");
     this.contentDocument = options.contentDocument ?? null;
-    this.ownerDocument = options.ownerDocument;
+    this.ownerDocument =
+      options.ownerDocument ?? (globalThis as unknown as { document?: FakeDocumentLike }).document;
     this.#rect = options.rect;
   }
 
@@ -522,6 +554,14 @@ export class FakeEl {
     return { elementFromPoint: (x, y) => elementFromPoint(doc, x, y) };
   }
 
+  get offsetWidth(): number {
+    return this.layout?.width ?? Math.round(this.getBoundingClientRect().width);
+  }
+
+  get offsetHeight(): number {
+    return this.layout?.height ?? Math.round(this.getBoundingClientRect().height);
+  }
+
   getClientRects(): Array<{ x: number; y: number; width: number; height: number }> {
     return this.clientRects ?? [this.getBoundingClientRect()];
   }
@@ -608,16 +648,10 @@ export function installFakeDom(): FakeDomEnv {
     },
     createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
   };
-  const fakeGetComputedStyle = (el?: FakeEl) => ({
-    display: el?.display ?? "block",
-    visibility: visibilityOf(el),
-    opacity: el?.opacity ?? "1",
-    overflowX: el?.overflow ?? "visible",
-    overflowY: el?.overflow ?? "visible",
-  });
+  const fakeGetComputedStyle = (el?: FakeEl) => styleIn(window, el);
   const window = {
-    HTMLInputElement: class {},
-    HTMLTextAreaElement: class {},
+    HTMLInputElement: fieldClass(),
+    HTMLTextAreaElement: fieldClass(),
     innerWidth: 800,
     innerHeight: 600,
     KeyboardEvent: FakeEvent,
@@ -630,6 +664,7 @@ export function installFakeDom(): FakeDomEnv {
     getComputedStyle: fakeGetComputedStyle,
   };
   document.defaultView = window;
+  documentElement.ownerDocument = body.ownerDocument = document;
   // Other suites in the same `bun test` process (happy-dom registrators)
   // may leave these globals as non-writable accessors, so install and
   // restore through property descriptors instead of plain assignment.

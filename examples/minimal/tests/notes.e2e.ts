@@ -351,3 +351,120 @@ test("Enter submits a form when a real key would", async ({
     expect(`${form}: ${seen}`).toBe(`${form}: ${expected}`);
   }
 });
+
+test("a visible item of a hidden parent is found and gets the focus", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const row = document.createElement("div");
+    row.innerHTML = '<button>First</button><div style="visibility: hidden">'
+      + '<button>Unseen</button><button style="visibility: visible">Seen</button></div>';
+    document.body.append(row);
+    return "ready";
+  })()`);
+  await expect(screen.getByRole("button", "Unseen")).toHaveCount(0);
+  await screen.getByRole("button", "First").press("Tab");
+  await expect(screen.getByRole("button", "Seen")).toBeFocused();
+});
+
+test("arrow keys and swipe scroll what a person could scroll", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const box = document.createElement("div");
+    box.id = "box";
+    box.style.cssText = "height: 60px; overflow: auto";
+    box.innerHTML = '<div style="height: 20px"><button>In the box</button><div style="height: 900px"></div></div>';
+    document.body.append(box);
+    return "ready";
+  })()`);
+  const scrolled = () => tauri.evalJs('document.getElementById("box").scrollTop');
+  const button = screen.getByRole("button", "In the box");
+  await button.press("ArrowDown");
+  expect(await scrolled()).toBe(40);
+  await button.swipe({ direction: "down" });
+  expect(await scrolled()).toBe(440);
+});
+
+test("a field that refuses a key stays without its character", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const field = document.createElement("input");
+    field.ariaLabel = "Digits";
+    field.onkeydown = (event) => { if (/^[a-z]$/.test(event.key)) event.preventDefault(); };
+    document.body.append(field);
+    return "ready";
+  })()`);
+  await screen.getByRole("textbox", "Digits").fill("a1b2");
+  await expect(screen.getByRole("textbox", "Digits")).toHaveValue("12");
+});
+
+test("the first tap blurs nothing, and the next one says where the focus went", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    document.activeElement.blur();
+    const row = document.createElement("div");
+    row.innerHTML = "<button>One</button><button>Two</button><p></p>";
+    document.addEventListener("blur", ({ target, relatedTarget }) => {
+      row.lastChild.append(target.textContent + " to " + relatedTarget?.textContent + ". ");
+    }, true);
+    document.body.append(row);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "One").tap();
+  await screen.getByRole("button", "Two").tap();
+  await expect(screen.getByText("One to Two.")).toHaveText("One to Two.");
+});
+
+for (const style of [
+  "border: 10px solid",
+  "border: 0; padding: 40px",
+  "border: 3px solid; padding: 20px; transform: scale(0.5); transform-origin: 0 0",
+]) {
+  test(`an element of a frame is where it is drawn, with ${style}`, async ({
+    screen,
+    tauri,
+  }) => {
+    await tauri.evalJs(`(() => {
+      const frame = document.createElement("iframe");
+      frame.style.cssText = ${JSON.stringify(style)};
+      frame.addEventListener("mouseenter", ({ clientX, clientY }) => { window.entered = [clientX, clientY]; });
+      document.querySelector("header").after(frame);
+      frame.contentDocument.body.innerHTML =
+        '<button style="position: absolute; left: 100px; top: 20px; width: 80px; height: 40px">Framed</button>';
+      return "ready";
+    })()`);
+    const button = screen.getByRole("button", "Framed");
+    await button.hover();
+    const box = (await button.boundingBox())!;
+    const [x, y] = (await tauri.evalJs("window.entered")) as [number, number];
+    expect(Math.abs(x - (box.x + box.width / 2))).toBeLessThan(1.5);
+    expect(Math.abs(y - (box.y + box.height / 2))).toBeLessThan(1.5);
+    // From what WebKit says of the frame and of the button in it.
+    const expected = await tauri.evalJs(`(() => {
+      const frame = document.querySelector("iframe");
+      const inner = frame.contentDocument.querySelector("button").getBoundingClientRect();
+      const range = frame.getBoundingClientRect();
+      const scale = range.width / frame.offsetWidth;
+      const style = getComputedStyle(frame);
+      return [
+        range.x + (frame.clientLeft + parseFloat(style.paddingLeft) + inner.x) * scale,
+        range.y + (frame.clientTop + parseFloat(style.paddingTop) + inner.y) * scale,
+        inner.width * scale,
+      ].map(Math.round);
+    })()`);
+    expect([box.x, box.y, box.width]).toEqual(expected);
+  });
+}
+
+test("text directly in the body is found", async ({ screen, tauri }) => {
+  await tauri.evalJs('document.body.append("Bare words"), "ready"');
+  await expect(screen.getByText("Bare words")).toBeVisible();
+  await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
+});
