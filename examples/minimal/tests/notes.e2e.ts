@@ -292,3 +292,62 @@ test("a page that grows on scroll still gets the tap inside the window", async (
   await screen.getByRole("button", "Moving").tap();
   await expect(screen.getByRole("button", "Inside")).toBeVisible();
 });
+
+test("images are found by their role", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const image = new Image(20, 20);
+    image.alt = "Logo";
+    const chart = document.createElement("div");
+    chart.setAttribute("role", "img");
+    chart.setAttribute("aria-label", "Chart");
+    chart.style.height = "20px";
+    document.body.append(image, chart);
+    return "ready";
+  })()`);
+  await expect(screen.getByRole("image", "Logo")).toBeVisible();
+  await expect(screen.getByRole("img", "Chart")).toBeVisible();
+});
+
+// What a real Enter does in a WKWebView, for each focused input and its form.
+test("Enter submits a form when a real key would", async ({
+  screen,
+  tauri,
+}) => {
+  const button = '<button name="save">Save</button>';
+  const cases = [
+    ['<input data-testid="field">' + button, "clicked button, submitted by save"],
+    ['<input data-testid="field" type="checkbox">' + button, "clicked button, submitted by save"],
+    ['<input data-testid="field" type="color">' + button, "clicked input"],
+    ['<input data-testid="field" type="file">' + button, "clicked input"],
+    ['<input data-testid="field"><button disabled>Save</button>', "nothing"],
+    ['<input data-testid="field"><input>', "nothing"],
+    ['<input data-testid="field"><input type="date">', "submitted by nothing"],
+  ] as const;
+  await tauri.evalJs(`(() => {
+    const place = document.createElement("div");
+    place.id = "place";
+    place.addEventListener("click", (event) => {
+      place.seen.push("clicked " + event.target.localName);
+      if (event.target.localName === "input") event.preventDefault();
+    });
+    place.addEventListener("submit", (event) => {
+      event.preventDefault();
+      place.seen.push("submitted by " + (event.submitter?.name ?? "nothing"));
+    });
+    document.body.append(place);
+    return "ready";
+  })()`);
+  for (const [form, expected] of cases) {
+    await tauri.evalJs(`(() => {
+      const place = document.getElementById("place");
+      place.seen = [];
+      place.innerHTML = ${JSON.stringify(`<form>${form}</form>`)};
+      return "ready";
+    })()`);
+    await screen.getByTestId("field").press("Enter");
+    const seen = await tauri.evalJs(
+      'document.getElementById("place").seen.join(", ") || "nothing"',
+    );
+    expect(`${form}: ${seen}`).toBe(`${form}: ${expected}`);
+  }
+});

@@ -179,6 +179,8 @@ interface FakeElOptions {
   readonly rect?: { x: number; y: number; width: number; height: number };
   readonly value?: string;
   readonly tabIndex?: number;
+  /** The form its `form` attribute names, when it is outside of it. */
+  readonly form?: FakeEl;
   readonly isContentEditable?: boolean;
   readonly disabled?: boolean;
   readonly hidden?: boolean;
@@ -192,6 +194,11 @@ interface FakeElOptions {
   readonly clientWidth?: number;
   readonly animations?: FakeAnimationLike[];
 }
+
+const INPUT_TYPES = new Set(
+  ("button checkbox color date datetime-local email file hidden image month number" +
+    " password radio range reset search submit tel text time url week").split(" "),
+);
 
 export class FakeEl {
   readonly nodeType = 1;
@@ -207,7 +214,7 @@ export class FakeEl {
   tabIndex: number;
   isContentEditable: boolean;
   disabled: boolean;
-  readonly form: FakeEl | null = null;
+  readonly form: FakeEl | null;
   selectionStart: number | null = null;
   selectionEnd: number | null = null;
   /** Same-origin frame document, or null (cross-origin/sandboxed). */
@@ -267,6 +274,7 @@ export class FakeEl {
       this.#attrs.set(k, v);
     }
     this.value = options.value ?? "";
+    this.form = options.form ?? null;
     const natural =
       this.tagName === "BUTTON" ||
       this.tagName === "INPUT" ||
@@ -307,6 +315,14 @@ export class FakeEl {
   /** WAAPI surface: the animations currently affecting this element. */
   getAnimations(): FakeAnimationLike[] {
     return this.animations.slice();
+  }
+
+  /** The type in effect, whatever the attribute says. */
+  get type(): string | undefined {
+    const type = (this.getAttribute("type") ?? "").toLowerCase();
+    if (this.tagName === "BUTTON") return /^(reset|button)$/.test(type) ? type : "submit";
+    if (this.tagName !== "INPUT") return undefined;
+    return INPUT_TYPES.has(type) ? type : "text";
   }
 
   get id(): string {
