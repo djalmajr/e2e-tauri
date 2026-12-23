@@ -37,6 +37,50 @@ test("a name from content leaves out what is hidden from screen readers", () => 
   expect(nodes.find(({ role }) => role === "button")?.name).toBe("Salvar tudo");
 });
 
+test("elements have the role HTML gives them", () => {
+  const roles = {
+    output: "status",
+    dialog: "dialog",
+    meter: "meter",
+    figure: "figure",
+    menu: "list",
+    fieldset: "group",
+    details: "group",
+    optgroup: "group",
+    thead: "rowgroup",
+    tbody: "rowgroup",
+    tfoot: "rowgroup",
+    section: "region",
+    form: "form",
+  };
+  for (const tag of Object.keys(roles)) {
+    env.document.body.append(new FakeEl(tag, env.log, { attrs: { "aria-label": tag } }));
+  }
+  // Without a name these are not landmarks, and have nothing to show.
+  env.document.body.append(new FakeEl("section", env.log));
+  env.document.body.append(new FakeEl("form", env.log));
+
+  const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+  expect(nodes.map(({ role, name }) => [name, role])).toEqual(Object.entries(roles));
+});
+
+test("what can be edited is a textbox before anything else", () => {
+  for (const tag of ["section", "fieldset", "div"]) {
+    env.document.body.append(new FakeEl(tag, env.log, { attrs: { contenteditable: "true", "aria-label": tag } }));
+  }
+  const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+  expect(nodes.map(({ role }) => role)).toEqual(["textbox", "textbox", "textbox"]);
+});
+
+test("a fieldset takes its name from its legend", () => {
+  const fieldset = new FakeEl("fieldset", env.log);
+  fieldset.append(new FakeEl("legend", env.log)).appendText("Delivery");
+  env.document.body.append(fieldset);
+
+  const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+  expect([nodes[0]?.role, nodes[0]?.name]).toEqual(["group", "Delivery"]);
+});
+
 test("images have the role the CLI looks for", () => {
   for (const [tag, attrs] of [
     ["img", { alt: "Logo" }],

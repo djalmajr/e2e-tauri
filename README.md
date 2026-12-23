@@ -251,13 +251,16 @@ afterReady: async ({ invoke }) => {
 ## In a test
 
 - `app.restart()` opens the page again at its first address and keeps its storage. `app.clearState()` also clears `localStorage` and `sessionStorage`. Neither restarts the Rust side or removes files your app wrote.
-- The `tauri` fixture has `invoke(command, args)`, `evalJs(script)`, `emit(event, payload)` and `resize(width, height)`.
+- The `tauri` fixture has `invoke(command, args)`, `evalJs(script)`, `emit(event, payload)`, `press(key)` and `resize(width, height)`.
+- `tauri.press("Tab")` sends a key to whatever has the focus. `press` on a locator focuses that element first.
+- `screen.tapAt({ x, y })` taps a point of the page, such as the area around a dialog. It does not scroll.
 - `evalJs` returns the value of a script that is one expression. Wrap one that has a `;` inside, or it may return `null` without an error: `evalJs("(() => { const n = 1; return n; })()")`.
 
 ## Limits
 
 - One window per target, and one worker: tests share the app and run one after another.
 - Actions are events sent to the page, not system input. Keys whose effect cannot be reproduced faithfully are refused with `UNSUPPORTED_CAPABILITY` instead of doing something else.
+- On macOS, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.
 - Content of an iframe from another origin is not read.

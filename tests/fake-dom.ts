@@ -150,6 +150,7 @@ export interface FakeDocumentLike {
   defaultView?: unknown;
   querySelector: (selector: string) => unknown;
   getElementById: (id: string) => unknown;
+  elementFromPoint: (x: number, y: number) => FakeEl | null;
   execCommand?: (command: string, _ui?: boolean, value?: unknown) => boolean;
   execCommandCalls?: Array<{ command: string; value: unknown }>;
   execCommandResult?: boolean;
@@ -182,6 +183,7 @@ export function makeFakeFrameDocument(
     defaultView: makeFakeWindow(),
     querySelector: () => null,
     getElementById: () => null,
+    elementFromPoint: (x, y) => elementFromPoint(doc, x, y),
     execCommandCalls: [],
     execCommandResult: true,
     execCommand(command: string, _ui?: boolean, value?: unknown): boolean {
@@ -244,6 +246,7 @@ interface FakeElOptions {
 interface FakeShadowRoot {
   readonly host: FakeEl;
   readonly children: FakeEl[];
+  activeElement: FakeEl | null;
 }
 
 const INPUT_TYPES = new Set(
@@ -286,6 +289,8 @@ export class FakeEl {
   /** The size without transforms, rounded; as drawn when not set. */
   layout: { width: number; height: number } | undefined;
   padding = 0;
+  /** A dialog opened with `showModal()`. */
+  modal = false;
   /** The boxes of an element broken over several lines; one box by default. */
   clientRects: Array<{ x: number; y: number; width: number; height: number }> | undefined;
   readonly dispatched: FakeEvent[] = [];
@@ -438,7 +443,7 @@ export class FakeEl {
 
   /** Puts `child` in the shadow root of this element. */
   appendToShadow(child: FakeEl): FakeEl {
-    this.shadowRoot ??= { host: this, children: [] };
+    this.shadowRoot ??= { host: this, children: [], activeElement: null };
     this.shadowRoot.children.push(child);
     child.#inShadow = this.shadowRoot;
     return child;
@@ -521,7 +526,13 @@ export class FakeEl {
     const doc =
       this.ownerDocument ??
       (globalThis as { document: { activeElement: FakeEl | null } }).document;
-    doc.activeElement = this;
+    // Each root names the element that has the focus, or the host around it.
+    let holder: FakeEl = this;
+    for (let root = this.#root(); root; root = holder.#root()) {
+      root.activeElement = holder;
+      holder = root.host;
+    }
+    doc.activeElement = holder;
   }
 
   /** Browser-like: a control disabled by its fieldset ignores it. */
@@ -532,6 +543,7 @@ export class FakeEl {
   }
 
   matches(selector: string): boolean {
+    if (selector === ":modal") return this.modal;
     if (selector !== ":disabled") throw new Error(`not modeled: ${selector}`);
     return this.disabled || this.closest("fieldset")?.disabled === true;
   }
@@ -568,16 +580,23 @@ export class FakeEl {
     return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
   }
 
+  #root(): FakeShadowRoot | null {
+    let top: FakeEl = this;
+    while (top.parentElement) top = top.parentElement;
+    return top.#inShadow;
+  }
+
   getRootNode(): {
     host?: FakeEl;
+    activeElement: FakeEl | null;
     elementFromPoint(x: number, y: number): FakeEl | null;
   } {
     const doc =
       this.ownerDocument ?? (globalThis as unknown as { document: FakeDocumentLike }).document;
-    let top: FakeEl = this;
-    while (top.parentElement) top = top.parentElement;
+    const root = this.#root();
     return {
-      host: top.#inShadow?.host,
+      host: root?.host,
+      activeElement: (root ?? doc).activeElement,
       elementFromPoint: (x, y) => elementFromPoint(doc, x, y),
     };
   }
@@ -667,6 +686,7 @@ export function installFakeDom(): FakeDomEnv {
     fakeSelection: null as unknown,
     querySelector: () => null,
     getElementById: () => null,
+    elementFromPoint: (x: number, y: number): FakeEl | null => elementFromPoint(document, x, y),
     defaultView: undefined as unknown,
     execCommand(command: string, _ui?: boolean, value?: unknown): boolean {
       this.execCommandCalls.push({ command, value });

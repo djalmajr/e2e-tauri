@@ -1081,7 +1081,7 @@ describe("tap focus default (defocus blur)", () => {
     label.assignedSlot = slot;
     env.document.body.append(component);
     evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
-    expect(env.document.activeElement).toBe(btn);
+    expect(component.shadowRoot?.activeElement).toBe(btn);
   });
 
   test("no second blur when the webview fires blur natively during focus()", () => {
