@@ -11,6 +11,9 @@ export class FakeEvent {
   readonly type: string;
   readonly key?: string;
   readonly code?: string;
+  readonly keyCode: number;
+  readonly charCode: number;
+  readonly which: number;
   readonly bubbles: boolean;
   readonly relatedTarget?: unknown;
   readonly data?: unknown;
@@ -29,6 +32,9 @@ export class FakeEvent {
     this.type = type;
     if (typeof init.key === "string") this.key = init.key;
     if (typeof init.code === "string") this.code = init.code;
+    this.keyCode = Number(init.keyCode ?? 0);
+    this.charCode = Number(init.charCode ?? 0);
+    this.which = Number(init.which ?? 0);
     this.bubbles = init.bubbles === true;
     if ("relatedTarget" in init) this.relatedTarget = init.relatedTarget;
     if ("data" in init) this.data = init.data;
@@ -67,7 +73,15 @@ export interface FakeWindowLike {
     display: string;
     visibility: string;
     opacity: string;
+    overflowX: string;
+    overflowY: string;
+    paddingLeft: string;
+    paddingTop: string;
   };
+}
+
+function visibilityOf(el: FakeEl | null | undefined): string {
+  return el ? (el.visibility ?? visibilityOf(el.parentElement)) : "visible";
 }
 
 export function makeFakeWindow(): FakeWindowLike {
@@ -77,9 +91,9 @@ export function makeFakeWindow(): FakeWindowLike {
   class FrameInputEvent extends FakeEvent {}
   class FrameFocusEvent extends FakeEvent {}
   class FrameEvent extends FakeEvent {}
-  return {
-    HTMLInputElement: class {},
-    HTMLTextAreaElement: class {},
+  const window: FakeWindowLike = {
+    HTMLInputElement: fieldClass(),
+    HTMLTextAreaElement: fieldClass(),
     KeyboardEvent: FrameKeyboardEvent,
     MouseEvent: FrameMouseEvent,
     PointerEvent: FramePointerEvent,
@@ -89,17 +103,47 @@ export function makeFakeWindow(): FakeWindowLike {
     frameElement: null,
     innerWidth: 800,
     innerHeight: 600,
-    getComputedStyle: (el?: FakeEl) => ({
-      display: el?.display ?? "block",
-      visibility: el?.visibility ?? "visible",
-      opacity: el?.opacity ?? "1",
-    }),
+    getComputedStyle: (el) => styleIn(window, el),
+  };
+  return window;
+}
+
+/** A field class of one window. It refuses the fields of any other. */
+function fieldClass(): new () => unknown {
+  class Field {}
+  Object.defineProperty(Field.prototype, "value", {
+    set(this: FakeEl, value: string) {
+      const { HTMLInputElement, HTMLTextAreaElement } = this.ownerDocument!
+        .defaultView as FakeWindowLike;
+      if (Field !== HTMLInputElement && Field !== HTMLTextAreaElement) {
+        throw new TypeError("a field of another window");
+      }
+      this.value = value;
+    },
+  });
+  return Field;
+}
+
+/** An element of another window has no style: a test sees whose window was asked. */
+function styleIn(window: unknown, el: FakeEl | undefined): ReturnType<FakeWindowLike["getComputedStyle"]> {
+  const own = el === undefined || el.ownerDocument?.defaultView === window;
+  const of = (value: string) => (own ? value : "");
+  const [overflowX = "visible", overflowY = overflowX] = el?.overflow.split(" ") ?? [];
+  return {
+    display: of(el?.display ?? "block"),
+    visibility: of(visibilityOf(el)),
+    opacity: of(el?.opacity ?? "1"),
+    overflowX: of(overflowX),
+    overflowY: of(overflowY),
+    paddingLeft: of(`${el?.padding ?? 0}px`),
+    paddingTop: of(`${el?.padding ?? 0}px`),
   };
 }
 
 /** Minimal stand-in for a `Document` (host or a same-origin frame's). */
 export interface FakeDocumentLike {
   documentElement: FakeEl;
+  scrollingElement: FakeEl;
   body: FakeEl;
   activeElement: FakeEl | null;
   title: string;
@@ -131,6 +175,7 @@ export function makeFakeFrameDocument(
   documentElement.append(body);
   const doc: FakeFrameDocumentLike = {
     documentElement,
+    scrollingElement: documentElement,
     body,
     activeElement: null,
     title,
@@ -188,11 +233,17 @@ interface FakeElOptions {
   readonly display?: string;
   readonly visibility?: string;
   readonly opacity?: string;
+  readonly overflow?: string;
   readonly scrollHeight?: number;
   readonly clientHeight?: number;
   readonly scrollWidth?: number;
   readonly clientWidth?: number;
   readonly animations?: FakeAnimationLike[];
+}
+
+interface FakeShadowRoot {
+  readonly host: FakeEl;
+  readonly children: FakeEl[];
 }
 
 const INPUT_TYPES = new Set(
@@ -207,7 +258,10 @@ export class FakeEl {
   readonly childNodes: Array<FakeEl | { nodeType: 3; textContent: string }> =
     [];
   parentElement: FakeEl | null = null;
-  readonly shadowRoot: null = null;
+  shadowRoot: FakeShadowRoot | null = null;
+  assignedSlot: FakeEl | null = null;
+  /** The shadow root this element is directly in. */
+  #inShadow: FakeShadowRoot | null = null;
   readonly #attrs = new Map<string, string>();
   readonly #log: string[];
   value: string;
@@ -219,7 +273,7 @@ export class FakeEl {
   selectionEnd: number | null = null;
   /** Same-origin frame document, or null (cross-origin/sandboxed). */
   contentDocument: unknown;
-  /** Owning document for frame-internal elements; undefined = host. */
+  /** The host document unless the test names a frame's. */
   ownerDocument: FakeDocumentLike | undefined;
   readonly #rect: { x: number; y: number; width: number; height: number } | undefined;
   checked = false;
@@ -229,6 +283,9 @@ export class FakeEl {
   onScrollIntoView: () => void = () => {};
   clientLeft = 0;
   clientTop = 0;
+  /** The size without transforms, rounded; as drawn when not set. */
+  layout: { width: number; height: number } | undefined;
+  padding = 0;
   /** The boxes of an element broken over several lines; one box by default. */
   clientRects: Array<{ x: number; y: number; width: number; height: number }> | undefined;
   readonly dispatched: FakeEvent[] = [];
@@ -236,8 +293,11 @@ export class FakeEl {
   hidden: boolean;
   inert: boolean;
   display: string;
-  visibility: string;
+  /** Inherited when not set. */
+  visibility: string | undefined;
   opacity: string;
+  /** One value for both axes, or the horizontal one and the vertical one. */
+  overflow: string;
   scrollHeight: number;
   clientHeight: number;
   scrollWidth: number;
@@ -288,8 +348,9 @@ export class FakeEl {
     this.hidden = options.hidden ?? this.#attrs.has("hidden");
     this.inert = options.inert ?? this.#attrs.has("inert");
     this.display = options.display ?? "block";
-    this.visibility = options.visibility ?? "visible";
+    this.visibility = options.visibility;
     this.opacity = options.opacity ?? "1";
+    this.overflow = options.overflow ?? "visible";
     this.scrollHeight = options.scrollHeight ?? 0;
     this.clientHeight = options.clientHeight ?? 0;
     this.scrollWidth = options.scrollWidth ?? 0;
@@ -298,7 +359,8 @@ export class FakeEl {
     this.#hasTabIndexAttr =
       options.tabIndex !== undefined || this.#attrs.has("tabindex");
     this.contentDocument = options.contentDocument ?? null;
-    this.ownerDocument = options.ownerDocument;
+    this.ownerDocument =
+      options.ownerDocument ?? (globalThis as unknown as { document?: FakeDocumentLike }).document;
     this.#rect = options.rect;
   }
 
@@ -371,6 +433,14 @@ export class FakeEl {
     child.parentElement = this;
     this.children.push(child);
     this.childNodes.push(child);
+    return child;
+  }
+
+  /** Puts `child` in the shadow root of this element. */
+  appendToShadow(child: FakeEl): FakeEl {
+    this.shadowRoot ??= { host: this, children: [] };
+    this.shadowRoot.children.push(child);
+    child.#inShadow = this.shadowRoot;
     return child;
   }
 
@@ -498,10 +568,26 @@ export class FakeEl {
     return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
   }
 
-  getRootNode(): { elementFromPoint(x: number, y: number): FakeEl | null } {
+  getRootNode(): {
+    host?: FakeEl;
+    elementFromPoint(x: number, y: number): FakeEl | null;
+  } {
     const doc =
       this.ownerDocument ?? (globalThis as unknown as { document: FakeDocumentLike }).document;
-    return { elementFromPoint: (x, y) => elementFromPoint(doc, x, y) };
+    let top: FakeEl = this;
+    while (top.parentElement) top = top.parentElement;
+    return {
+      host: top.#inShadow?.host,
+      elementFromPoint: (x, y) => elementFromPoint(doc, x, y),
+    };
+  }
+
+  get offsetWidth(): number {
+    return this.layout?.width ?? Math.round(this.getBoundingClientRect().width);
+  }
+
+  get offsetHeight(): number {
+    return this.layout?.height ?? Math.round(this.getBoundingClientRect().height);
   }
 
   getClientRects(): Array<{ x: number; y: number; width: number; height: number }> {
@@ -534,6 +620,7 @@ function elementFromPoint(doc: FakeDocumentLike, x: number, y: number): FakeEl |
       .some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
     if (inside) hit = el;
     el.children.forEach(visit);
+    el.shadowRoot?.children.forEach(visit);
   };
   visit(doc.documentElement);
   return hit;
@@ -571,6 +658,7 @@ export function installFakeDom(): FakeDomEnv {
   documentElement.append(body);
   const document = {
     documentElement,
+    scrollingElement: documentElement,
     body,
     activeElement: null as FakeEl | null,
     title: "Fake",
@@ -589,14 +677,10 @@ export function installFakeDom(): FakeDomEnv {
     },
     createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
   };
-  const fakeGetComputedStyle = (el?: FakeEl) => ({
-    display: el?.display ?? "block",
-    visibility: el?.visibility ?? "visible",
-    opacity: el?.opacity ?? "1",
-  });
+  const fakeGetComputedStyle = (el?: FakeEl) => styleIn(window, el);
   const window = {
-    HTMLInputElement: class {},
-    HTMLTextAreaElement: class {},
+    HTMLInputElement: fieldClass(),
+    HTMLTextAreaElement: fieldClass(),
     innerWidth: 800,
     innerHeight: 600,
     KeyboardEvent: FakeEvent,
@@ -609,6 +693,7 @@ export function installFakeDom(): FakeDomEnv {
     getComputedStyle: fakeGetComputedStyle,
   };
   document.defaultView = window;
+  documentElement.ownerDocument = body.ownerDocument = document;
   // Other suites in the same `bun test` process (happy-dom registrators)
   // may leave these globals as non-writable accessors, so install and
   // restore through property descriptors instead of plain assignment.

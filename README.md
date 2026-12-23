@@ -252,6 +252,7 @@ afterReady: async ({ invoke }) => {
 
 - `app.restart()` reloads the page and keeps its storage. `app.clearState()` clears `localStorage` and `sessionStorage`, then reloads. Neither restarts the Rust side or removes files your app wrote.
 - The `tauri` fixture has `invoke(command, args)`, `evalJs(script)`, `emit(event, payload)` and `resize(width, height)`.
+- `evalJs` returns the value of a script that is one expression. Wrap one that has a `;` inside, or it may return `null` without an error: `evalJs("(() => { const n = 1; return n; })()")`.
 
 ## Limits
 
@@ -260,7 +261,6 @@ afterReady: async ({ invoke }) => {
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.
 - Content of an iframe from another origin is not read.
-- Text placed directly in `<body>`, outside any element, is not read.
 - If your app starts a process in a session of its own, `app` cannot end it. The run fails if that process keeps one of the ports.
 
 ## Troubleshooting

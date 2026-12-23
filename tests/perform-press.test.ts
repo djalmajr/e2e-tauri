@@ -43,6 +43,12 @@ function pressOn(el: FakeEl, key: string): Record<string, unknown> {
   );
 }
 
+function swipeDown(refId: string): Record<string, unknown> {
+  return evalInFakeDom<Record<string, unknown>>(
+    performScript({ refId, action: { kind: "swipe", direction: "down" } as never }),
+  );
+}
+
 function keyboardPress(key: string): Record<string, unknown> {
   return evalInFakeDom<Record<string, unknown>>(
     performScript({
@@ -556,6 +562,7 @@ describe("summary activation, Shift+char, arrow scrolling", () => {
 
   test("ArrowDown/Home/End on a button scroll the nearest container by a line / to start / to end", () => {
     const wrap = new FakeEl("div", env.log, {
+      overflow: "auto",
       scrollHeight: 400,
       clientHeight: 100,
     });
@@ -575,6 +582,7 @@ describe("summary activation, Shift+char, arrow scrolling", () => {
 
   test("arrow scrolling is skipped when a keydown handler calls preventDefault()", () => {
     const wrap = new FakeEl("div", env.log, {
+      overflow: "auto",
       scrollHeight: 400,
       clientHeight: 100,
     });
@@ -585,6 +593,82 @@ describe("summary activation, Shift+char, arrow scrolling", () => {
     expect(pressOn(btn, "ArrowDown")).toEqual({ ok: true });
     expect(wrap.scrollTop).toBe(0);
     expect(btn.dispatched.map((e) => e.type)).toContain("keydown");
+  });
+
+  // Mutations captured: taking the first element whose content overflows.
+  for (const [action, run] of [
+    ["ArrowDown", (el: FakeEl) => pressOn(el, "ArrowDown")],
+    ["swipe", () => swipeDown("n1")],
+  ] as const) {
+    const tall = { scrollHeight: 400, clientHeight: 100, clientWidth: 100 };
+
+    test(`${action} passes over what only overflows, or hides it`, () => {
+      const outer = new FakeEl("div", env.log, { ...tall, overflow: "auto" });
+      const clipped = outer.append(new FakeEl("div", env.log, { ...tall, overflow: "hidden" }));
+      const inner = clipped.append(new FakeEl("div", env.log, tall));
+      const btn = inner.append(new FakeEl("button", env.log)).stamp("n1");
+      env.document.body.append(outer);
+      expect(run(btn)).toEqual({ ok: true });
+      expect(outer.scrollTop).toBeGreaterThan(0);
+      expect([clipped.scrollTop, inner.scrollTop]).toEqual([0, 0]);
+    });
+
+    // [overflow of <html>, overflow of <body>, what scrolls]
+    for (const [html, body, scrolls] of [
+      ["visible", "visible", "page"],
+      ["visible", "auto", "page"],
+      ["visible", "hidden", "nothing"],
+      ["hidden", "visible", "nothing"],
+      ["hidden", "auto", "body"],
+      ["scroll", "hidden", "page"],
+      ["clip", "visible", "nothing"],
+    ] as const) {
+      test(`${action} with <html> ${html} and <body> ${body} scrolls ${scrolls}`, () => {
+        Object.assign(env.document.documentElement, tall, { overflow: html });
+        Object.assign(env.document.body, tall, { overflow: body });
+        const btn = env.document.body.append(new FakeEl("button", env.log)).stamp("n1");
+        expect(run(btn)).toEqual({ ok: true });
+        expect([
+          env.document.documentElement.scrollTop > 0,
+          env.document.body.scrollTop > 0,
+        ]).toEqual([scrolls === "page", scrolls === "body"]);
+      });
+    }
+  }
+
+  test("only the overflow of the direction counts", () => {
+    const size = { scrollHeight: 900, clientHeight: 100, scrollWidth: 900, clientWidth: 100 };
+    const outer = new FakeEl("div", env.log, { ...size, overflow: "auto hidden" });
+    const inner = outer.append(new FakeEl("div", env.log, { ...size, overflow: "hidden auto" }));
+    const btn = inner.append(new FakeEl("button", env.log)).stamp("n1");
+    env.document.body.append(outer);
+    pressOn(btn, "ArrowRight");
+    pressOn(btn, "ArrowDown");
+    expect([outer.scrollLeft, outer.scrollTop]).toEqual([40, 0]);
+    expect([inner.scrollLeft, inner.scrollTop]).toEqual([0, 40]);
+  });
+
+  test("an arrow inside a shadow root scrolls the area around its host", () => {
+    const area = new FakeEl("div", env.log, {
+      scrollHeight: 900,
+      clientHeight: 100,
+      overflow: "auto",
+    });
+    const host = area.append(new FakeEl("div", env.log));
+    const btn = host.appendToShadow(new FakeEl("button", env.log)).stamp("n1");
+    env.document.body.append(area);
+    pressOn(btn, "ArrowDown");
+    expect(area.scrollTop).toBe(40);
+  });
+
+  test("swipe on the screen scrolls the largest area that can scroll", () => {
+    const size = { scrollHeight: 900, clientHeight: 300 };
+    const small = new FakeEl("div", env.log, { ...size, clientWidth: 100, overflow: "auto" });
+    const large = new FakeEl("div", env.log, { ...size, clientWidth: 200, overflow: "scroll" });
+    const larger = new FakeEl("div", env.log, { ...size, clientWidth: 300 });
+    for (const el of [small, large, larger]) env.document.body.append(el);
+    swipeDown("root");
+    expect([small, large, larger].map((el) => el.scrollTop)).toEqual([0, 400, 0]);
   });
 
   test("ArrowDown with nothing scrollable is ok (no default exists)", () => {
@@ -618,6 +702,31 @@ describe("tab order excludes hidden subtrees; focus is verified", () => {
     const { first, third } = tabScene(
       new FakeEl("div", env.log, { display: "none" }),
     );
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(third);
+  });
+
+  test("Tab skips a button under a visibility:hidden ancestor, but not a visible one in it", () => {
+    const wrap = new FakeEl("div", env.log, { visibility: "hidden" });
+    const { first, third } = tabScene(wrap);
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(third);
+
+    const seen = wrap.append(new FakeEl("button", env.log, { visibility: "visible" }));
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(seen);
+  });
+
+  test("Tab skips a hidden button however deep it is", () => {
+    let wrap = new FakeEl("div", env.log);
+    const top = new FakeEl("div", env.log, { display: "none" });
+    top.append(wrap);
+    for (let depth = 0; depth < 600; depth++) wrap = wrap.append(new FakeEl("div", env.log));
+    const first = new FakeEl("button", env.log).stamp("n1");
+    const third = new FakeEl("button", env.log);
+    const deep = wrap.append(new FakeEl("button", env.log));
+    (deep as unknown as { checkVisibility: undefined }).checkVisibility = undefined;
+    for (const el of [first, top, third]) env.document.body.append(el);
     expect(pressOn(first, "Tab")).toEqual({ ok: true });
     expect(env.document.activeElement).toBe(third);
   });
@@ -933,6 +1042,46 @@ describe("tap focus default (defocus blur)", () => {
     };
     expect(tapOn("tap")).toEqual({ ok: true });
     expect(blurs).toBe(1);
+  });
+
+  test("the first tap of a page fires no blur on body", () => {
+    env.document.activeElement = env.document.body;
+    env.document.body.append(new FakeEl("button", env.log).stamp("n1"));
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(env.log).not.toContain("BODY:blur");
+  });
+
+  test("the synthesized blur says where the focus went", () => {
+    const first = new FakeEl("button", env.log);
+    const second = new FakeEl("button", env.log).stamp("n1");
+    const text = new FakeEl("p", env.log).stamp("n2");
+    for (const el of [first, second, text]) env.document.body.append(el);
+    const blurOf = (el: FakeEl) => el.dispatched.find(({ type }) => type === "blur");
+    first.focus();
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(blurOf(first)?.relatedTarget).toBe(second);
+    evalInFakeDom(performScript({ refId: "n2", action: { kind: "tap" } }));
+    expect(blurOf(second)?.relatedTarget).toBe(null);
+  });
+
+  test("tapping inside a focusable parent focuses the parent", () => {
+    const btn = new FakeEl("button", env.log);
+    const icon = btn.append(new FakeEl("span", env.log)).stamp("n1");
+    env.document.body.append(btn);
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(env.document.activeElement).toBe(btn);
+    expect(icon.focusCalls).toEqual([]);
+  });
+
+  test("tapping what a button shows in a slot focuses the button", () => {
+    const component = new FakeEl("div", env.log);
+    const btn = component.appendToShadow(new FakeEl("button", env.log));
+    const slot = btn.append(new FakeEl("slot", env.log));
+    const label = component.append(new FakeEl("span", env.log)).stamp("n1");
+    label.assignedSlot = slot;
+    env.document.body.append(component);
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(env.document.activeElement).toBe(btn);
   });
 
   test("no second blur when the webview fires blur natively during focus()", () => {
@@ -1330,6 +1479,109 @@ describe("hover dispatches the real pointer boundary sequence", () => {
     );
     expect(b.clickCount).toBe(1);
   });
+});
+
+// What real keys carry in a WKWebView, on a US keyboard:
+// [keyCode on keydown and keyup, keyCode and charCode on keypress].
+describe("the codes of a key", () => {
+  const codesOf = (el: FakeEl) =>
+    el.dispatched
+      .filter(({ type }) => type.startsWith("key"))
+      .map(({ type, keyCode, charCode, which }) => {
+        expect(which).toBe(keyCode);
+        return [type, keyCode, charCode];
+      });
+  const typed: Array<[string, number, number]> = [
+    ["a", 65, 97],
+    ["A", 65, 65],
+    ["1", 49, 49],
+    ["!", 49, 33],
+    [".", 190, 46],
+    ["-", 189, 45],
+    ["'", 222, 39],
+    ["/", 191, 47],
+    [" ", 32, 32],
+    ["\u4e2d", 0, 0x4e2d], // On no key of that keyboard.
+  ];
+  for (const [char, key, press] of typed) {
+    test(`fill sends those of ${JSON.stringify(char)}`, () => {
+      const input = env.document.body.append(new FakeEl("input", env.log)).stamp("n1");
+      evalInFakeDom(performScript({ refId: "n1", action: { kind: "fill", value: char } as never }));
+      expect(codesOf(input)).toEqual([
+        ["keydown", key, 0],
+        ["keypress", press, press],
+        ["keyup", key, 0],
+      ]);
+    });
+  }
+
+  test("press sends those of Enter", () => {
+    const btn = env.document.body.append(new FakeEl("button", env.log)).stamp("n1");
+    pressOn(btn, "Enter");
+    expect(codesOf(btn)).toEqual([
+      ["keydown", 13, 0],
+      ["keypress", 13, 13],
+      ["keyup", 13, 0],
+    ]);
+  });
+
+  test("press sends those of the other keys, and of a shortcut", () => {
+    for (const [key, code] of [
+      ["Escape", 27],
+      ["Backspace", 8],
+      ["ArrowLeft", 37],
+      ["F1", 112],
+      ["F12", 123],
+      ["Control+k", 75],
+    ] as const) {
+      const input = env.document.body.append(new FakeEl("input", env.log)).stamp("n1");
+      input.handlers = { keydown: (event) => event.preventDefault() };
+      pressOn(input, key);
+      expect(codesOf(input)).toEqual([
+        ["keydown", code, 0],
+        ["keyup", code, 0],
+      ]);
+      input.stamp("done");
+    }
+  });
+});
+
+describe("a prevented key keeps its character out of fill and keyboard.type", () => {
+  test("filters by keyCode and charCode let their digits in", () => {
+    const filters: Array<FakeEl["handlers"]> = [
+      { keydown: (e) => void (e.keyCode > 57 && e.preventDefault()) },
+      { keypress: (e) => void ((e.charCode < 48 || e.charCode > 57) && e.preventDefault()) },
+    ];
+    for (const handlers of filters) {
+      const input = env.document.body.append(new FakeEl("input", env.log)).stamp("n1");
+      input.handlers = handlers;
+      evalInFakeDom(performScript({ refId: "n1", action: { kind: "fill", value: "a1b2" } as never }));
+      expect(input.value).toBe("12");
+      input.stamp("done");
+    }
+  });
+
+  const digitsOnly = (event: FakeEvent) => {
+    if (/^[a-z]$/.test(event.key ?? "")) event.preventDefault();
+  };
+  for (const type of ["keydown", "keypress"]) {
+    test(`fill leaves out what ${type} prevents, and goes on`, () => {
+      const input = new FakeEl("input", env.log).stamp("n1");
+      input.handlers = { [type]: digitsOnly };
+      env.document.body.append(input);
+      const result = evalInFakeDom<unknown>(
+        performScript({ refId: "n1", action: { kind: "fill", value: "a1" } as never }),
+      );
+      expect(result).toEqual({ ok: true });
+      expect(input.value).toBe("1");
+      expect(env.log.filter((line) => line.endsWith(":a"))).toEqual(
+        type === "keydown"
+          ? ["INPUT:keydown:a", "INPUT:keyup:a"]
+          : ["INPUT:keydown:a", "INPUT:keypress:a", "INPUT:keyup:a"],
+      );
+      expect(env.log.filter((line) => line === "INPUT:beforeinput").length).toBe(1);
+    });
+  }
 });
 
 describe("a prevented keydown suppresses the emulated default (keyup still fires)", () => {
@@ -1895,6 +2147,7 @@ describe("press on an aria-activedescendant option reaches its focusable owner",
 
   test("ArrowDown on a non-focusable container still dispatches and scrolls it (baseline)", () => {
     const wrap = new FakeEl("div", env.log, {
+      overflow: "auto",
       scrollHeight: 400,
       clientHeight: 100,
     }).stamp("n1");

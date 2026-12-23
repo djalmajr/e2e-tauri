@@ -230,6 +230,63 @@ describe("reader: same-origin iframe is read into the tree", () => {
     expect(at(outerFrame)).toEqual([165, 101]);
   });
 
+  // Mutations captured: a frame without its padding or its scale, in the reader
+  // or in the pointer events; a scale that leaves out the frames outside.
+  test("padding and scale count, for what is read and for the pointer", () => {
+    const outer = makeFrameDoc("Outer");
+    // Laid out at 600x400 and drawn at half of it.
+    const outerFrame = guestFrame(outer, env.document.body, {
+      rect: { x: 100, y: 50, width: 300, height: 200 },
+    });
+    outerFrame.layout = { width: 600, height: 400 };
+    outerFrame.padding = 40;
+    const inner = makeFrameDoc("Inner");
+    const innerFrame = guestFrame(inner, outer.body, {
+      rect: { x: 20, y: 30, width: 400, height: 300 },
+      ownerDocument: outer,
+    });
+    innerFrame.padding = 10;
+    innerFrame.clientLeft = 2;
+    const btn = frameButton(inner, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+
+    // In the outer frame: x 20 + 2 + 10 + 5, y 30 + 10 + 7. On the page, half
+    // of that and of the padding, from the corner of the frame.
+    const read = findAll(readTree(), (n) => n.name === "Draw")[0];
+    expect(read?.rect).toEqual({ x: 139, y: 94, width: 20, height: 10 });
+
+    btn.stamp("n77");
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "hover" } }));
+    const at = (el: FakeEl) => {
+      const event = el.dispatched.findLast((e) => e.type === "mouseenter");
+      return [event?.clientX, event?.clientY];
+    };
+    expect(at(btn)).toEqual([25, 17]);
+    expect(at(innerFrame)).toEqual([57, 57]);
+    expect(at(outerFrame)).toEqual([148, 98]);
+  });
+
+  // Mutation captured: dividing by the scale as it is.
+  test("the pointer has a position in a frame scaled to nothing", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    btn.stamp("n77");
+    guestFrame(guest, env.document.body, {
+      rect: { x: 100, y: 50, width: 0, height: 0 },
+    }).layout = { width: 300, height: 200 };
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "hover" } }));
+    const event = btn.dispatched.findLast((e) => e.type === "mouseenter");
+    expect([event?.clientX, event?.clientY]).toEqual([0, 0]);
+  });
+
+  test("the rounding of the layout size is not a scale", () => {
+    const guest = makeFrameDoc();
+    frameButton(guest, "Draw", { x: 700.2, y: 7, width: 40, height: 20 });
+    guestFrame(guest, env.document.body, {
+      rect: { x: 0, y: 0, width: 800.49, height: 600 },
+    }).layout = { width: 800, height: 600 };
+    expect(findAll(readTree(), (n) => n.name === "Draw")[0]?.rect?.x).toBe(700);
+  });
+
   // Mutation captured: a plain floor, since 51.362 + 25 - 51.362 is below 25.
   test("a frame at a fraction of a pixel does not cost the tap a pixel", () => {
     const guest = makeFrameDoc();
@@ -663,6 +720,59 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(guest.defaultView.KeyboardEvent).not.toBe(FakeEvent);
   });
 
+  test("the first tap inside a frame fires no blur on its body, and one across it names no target", () => {
+    const guest = makeFrameDoc();
+    guest.activeElement = guest.body;
+    const inside = frameButton(guest, "Inside").stamp("n1");
+    const frame = guestFrame(guest, env.document.body);
+    const outside = env.document.body.append(new FakeEl("button", env.log)).stamp("n2");
+    env.document.activeElement = frame;
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(env.log).not.toContain("BODY:blur");
+    evalInFakeDom(performScript({ refId: "n2", action: { kind: "tap" } }));
+    const blur = inside.dispatched.find(({ type }) => type === "blur");
+    expect(blur).toBeDefined();
+    expect(blur?.relatedTarget).toBe(null);
+    expect(env.document.activeElement).toBe(outside);
+  });
+
+  test("a frame's body that is an editor gets its blur", () => {
+    const guest = makeFrameDoc();
+    guest.body.isContentEditable = true;
+    guest.activeElement = guest.body;
+    env.document.activeElement = guestFrame(guest, env.document.body);
+    env.document.body.append(new FakeEl("button", env.log).stamp("n1"));
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(env.log.filter((line) => line === "BODY:blur").length).toBe(1);
+  });
+
+  // The fake field classes and styles belong to one window, as in a browser.
+  test("fill sets the value with the field class of the frame's own window", () => {
+    for (const tag of ["input", "textarea"]) {
+      const guest = makeFrameDoc();
+      const field = new FakeEl(tag, env.log, { ownerDocument: guest, value: "old" }).stamp("n1");
+      guest.body.append(field);
+      const frame = guestFrame(guest, env.document.body);
+      const result = evalInFakeDom<unknown>(
+        performScript({ refId: "n1", action: { kind: "fill", value: "new" } as never }),
+      );
+      expect(result).toEqual({ ok: true });
+      expect(field.value).toBe("new");
+      frame.contentDocument = null;
+    }
+  });
+
+  test("Tab asks the frame's own window for the style of what is in it", () => {
+    const guest = makeFrameDoc();
+    const first = frameButton(guest, "First").stamp("n1");
+    frameButton(guest, "Hidden").visibility = "hidden";
+    const third = frameButton(guest, "Third");
+    guestFrame(guest, env.document.body);
+    pressOn("n1", "Tab");
+    expect(guest.activeElement).toBe(third);
+    expect(first.visibility).toBeUndefined();
+  });
+
   test("press on a guest button dispatches KeyboardEvents from the guest window", () => {
     const guest = makeFrameDoc();
     const btn = frameButton(guest, "Save").stamp("n77");
@@ -815,6 +925,13 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     guestFrame(guest, env.document.body, { opacity: "0" });
     expect(findAll(readTree(), (n) => n.role === "iframe")).toHaveLength(0);
     expect(findAll(readTree(), (n) => n.name === "Draw")).toHaveLength(0);
+  });
+
+  test("an invisible iframe hides its contents, whatever they say", () => {
+    const guest = makeFrameDoc();
+    frameButton(guest, "Draw").visibility = "visible";
+    guestFrame(guest, env.document.body, { visibility: "hidden" });
+    expect(readTree()).toEqual([]);
   });
 
   test("an opacity-0 host ancestor hides frame contents (crossing frames)", () => {

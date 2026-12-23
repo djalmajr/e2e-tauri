@@ -148,6 +148,9 @@ function newRunDir(projectRoot: string): string {
   return dir;
 }
 
+/** How long an aborted `afterReady` has to say what it was waiting for. */
+const LAST_WORDS_MS = 100;
+
 /** How long a pointer action waits for a page that draws no frame. */
 const SCROLL_HEARD_MS = 500;
 /** A page can move the target again as it hears of a scroll. */
@@ -374,22 +377,43 @@ export function tauri(
         { once: true },
       );
     });
+    const running = (async () =>
+      hook({
+        evalJs: async (script) => page().evalJs(script),
+        invoke: async (command, args = {}) => page().invoke(command, args),
+        signal: controller.signal,
+      }))();
+    const textOf = (err: unknown) =>
+      err instanceof Error ? err.message : String(err);
     try {
-      await Promise.race([
-        aborted,
-        (async () =>
-          hook({
-            evalJs: async (script) => page().evalJs(script),
-            invoke: async (command, args = {}) => page().invoke(command, args),
-            signal: controller.signal,
-          }))(),
-      ]);
+      await Promise.race([aborted, running]);
     } catch (err) {
       throwIfCancelled(signal);
+      let detail = textOf(err);
+      let cause = err;
+      if (err === controller.signal.reason) {
+        const lastWords = await Promise.race([
+          running.then(
+            () => undefined,
+            (error: unknown) => error,
+          ),
+          sleep(LAST_WORDS_MS),
+        ]);
+        throwIfCancelled(signal);
+        // What only repeats the abort adds nothing.
+        if (
+          lastWords != null &&
+          lastWords !== err &&
+          (lastWords as Error).name !== "AbortError"
+        ) {
+          detail += `: ${textOf(lastWords)}`;
+          cause = lastWords;
+        }
+      }
       throw new EngineError(
         "INVALID_STATE",
-        `tauri engine: afterReady failed: ${err instanceof Error ? err.message : String(err)}`,
-        { retryable: false, cause: err },
+        `tauri engine: afterReady failed: ${detail}`,
+        { retryable: false, cause },
       );
     } finally {
       clearTimeout(timer);

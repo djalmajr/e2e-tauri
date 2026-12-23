@@ -1,4 +1,5 @@
 import { EngineError, parseKey } from "e2e/engine";
+import { FRAME_BOX_SOURCE } from "./frame-box.ts";
 import type {
   LocatorAction,
   NodeRef,
@@ -12,6 +13,8 @@ import type {
  * `keydown -> keypress -> beforeinput -> input -> keyup`, setting the
  * value through the native setter between `beforeinput` and `input` so
  * frameworks reading `currentTarget.value` on `input` (Solid) see it.
+ * A page that prevents the `keydown` or `keypress` of a character keeps
+ * it out, and the action goes on with the next one.
  *
  * `tap`/`doubleTap` (`fireClick`): pointerdown → mousedown → the
  * native mousedown focus default (skipped when mousedown was
@@ -56,7 +59,8 @@ import type {
  * Every synthetic KeyboardEvent carries a US-layout `code`
  * (`codeOfKey`: `KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…)
  * derived from its `key`, so handlers reading `event.code` (the
- * Settings keybinding recorder) see what a real keyboard sends.
+ * Settings keybinding recorder) see what a real keyboard sends, and
+ * the `keyCode`, `charCode` and `which` that go with it (`fireKey`).
  *
  * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
  * never runs the native default, so the defaults below are emulated
@@ -193,7 +197,7 @@ export interface PerformPayload {
  * sentinel to an `EngineError`. `{ok:true, scrolled:true}` is a pointer action
  * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again.
  */
-export const PERFORM_SOURCE = `(function (payload) {
+export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   var REF = Symbol.for('e2e.observation.ref');
   function err(code, message) { return { __e2eError: code, message: message }; }
   function docOf(el) {
@@ -349,6 +353,34 @@ export const PERFORM_SOURCE = `(function (payload) {
     }
     return '';
   }
+  // The keyCode of a key on a US keyboard, by its code; 0 when it has none there.
+  var KEY_CODES = {
+    Backspace: 8, Tab: 9, Enter: 13, Escape: 27, Space: 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46,
+    Semicolon: 186, Equal: 187, Comma: 188, Minus: 189, Period: 190, Slash: 191, Backquote: 192,
+    BracketLeft: 219, Backslash: 220, BracketRight: 221, Quote: 222
+  };
+  function keyCodeOf(code) {
+    if (/^(Key|Digit)/.test(code)) return code.charCodeAt(code.length - 1);
+    if (/^F[0-9]/.test(code)) return 111 + Number(code.slice(1));
+    return KEY_CODES[code] || 0;
+  }
+  // Sends a key event as the keyboard would, with the codes that filters of
+  // older pages read. Whether the page let it be.
+  function fireKey(el, type, key, mods) {
+    var code = codeOfKey(key);
+    var charCode = type !== 'keypress' ? 0 : (code === 'Enter' ? 13 : key.codePointAt(0));
+    var keyCode = charCode || keyCodeOf(code);
+    var event = new (evOf(el, 'KeyboardEvent'))(type, {
+      key: key, code: code, keyCode: keyCode, which: keyCode, bubbles: true, cancelable: true,
+      shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey
+    });
+    // For the page alone. WebKit acts by itself on the charCode of a keypress,
+    // even one sent by a script: Enter would click or submit a second time, and
+    // a space would scroll what is around the field.
+    Object.defineProperty(event, 'charCode', { value: charCode });
+    return el.dispatchEvent(event);
+  }
   function announceClear(el) {
     // Announce a landed clear the way a deletion input event does,
     // so frameworks syncing a signal from input (Solid) drop the
@@ -357,8 +389,12 @@ export const PERFORM_SOURCE = `(function (payload) {
     catch (e) { try { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); } catch (e2) {} }
   }
   function typeChar(el, ch) {
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', { key: ch, code: codeOfKey(ch), bubbles: true, cancelable: true }));
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', { key: ch, code: codeOfKey(ch), bubbles: true, cancelable: true }));
+    function fire(type) { return fireKey(el, type, ch, {}); }
+    // A page that prevents the key keeps the character out: not a refusal.
+    if (!fire('keydown') || !fire('keypress')) {
+      fire('keyup');
+      return true;
+    }
     var proceed = true;
     try {
       var bi = new (evOf(el, 'InputEvent'))('beforeinput', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' });
@@ -374,7 +410,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' })); }
       catch (e) { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); }
     }
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', { key: ch, code: codeOfKey(ch), bubbles: true, cancelable: true }));
+    fire('keyup');
     return inserted;
   }
   function typeText(el, text, replace) {
@@ -392,12 +428,6 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (!typeChar(el, chars[i])) return false;
     }
     return true;
-  }
-  function dispatchKey(el, keyName, mods, withPress) {
-    var init = { key: keyName, code: codeOfKey(keyName), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', init));
-    if (withPress) el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', init));
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', init));
   }
   function pressModsOf(parsed) {
     var mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
@@ -555,25 +585,11 @@ export const PERFORM_SOURCE = `(function (payload) {
     } catch (e) {}
     return null;
   }
+  // What an element is shown in: its slot, its parent or the host of its shadow root.
+  function parentOf(el) { return el.assignedSlot || el.parentElement || el.getRootNode().host || null; }
   function walkSelfAndAncestors(el, visit) {
-    var seen = [];
-    var cur = el;
-    var curDoc = null;
-    try { curDoc = el ? docOf(el) : null; } catch (e) { curDoc = null; }
-    var guard = 0;
-    while (cur && guard++ < 512) {
-      if (seen.indexOf(cur) >= 0) break;
-      seen.push(cur);
+    for (var cur = el; cur; cur = parentOf(cur) || frameHostOf(docOf(cur))) {
       if (visit(cur) === true) return true;
-      var parent = null;
-      try { parent = cur.parentElement; } catch (e) { parent = null; }
-      if (parent) { cur = parent; continue; }
-      var topDoc = null;
-      try { topDoc = cur.ownerDocument ? cur.ownerDocument : curDoc; } catch (e) { topDoc = curDoc; }
-      var host = frameHostOf(topDoc);
-      if (!host || seen.indexOf(host) >= 0) break;
-      cur = host;
-      try { curDoc = docOf(cur); } catch (e) { curDoc = topDoc; }
     }
     return false;
   }
@@ -590,7 +606,13 @@ export const PERFORM_SOURCE = `(function (payload) {
     var excluded = walkSelfAndAncestors(el, function (cur) {
       if (cur.hidden === true) return true;
       try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return true; } catch (e) {}
-      try { var st = winOf(cur).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true; } catch (e) {}
+      // A child can be visible inside a hidden parent, so only the element's own
+      // visibility counts, and that of the frames it is in.
+      try {
+        var st = winOf(cur).getComputedStyle(cur);
+        if (st.display === 'none') return true;
+        if ((cur === el || cur.tagName === 'IFRAME') && st.visibility !== 'visible') return true;
+      } catch (e) {}
       // computed opacity is deliberately NOT an exclusion
       // here -- native sequential focus keeps opacity-0 focusables
       // in tab order (the spec checkVisibility() likewise ignores
@@ -638,9 +660,8 @@ export const PERFORM_SOURCE = `(function (payload) {
     if ((mods.ctrlKey || mods.metaKey) && !selectAll) {
       if (isChar && mods.shiftKey && !/^[a-z]$/.test(rawKey) && rawKey.toLowerCase() === rawKey.toUpperCase()) return unsupportedPress(rawKey, el, 'Shift+character has no derivable shifted form on an unknown keyboard layout (letters shift to uppercase; digits and punctuation are refused)');
       var scKey = rawKey === 'Space' ? ' ' : (isChar && mods.shiftKey ? rawKey.toUpperCase() : rawKey);
-      var scInit = { key: scKey, code: codeOfKey(scKey), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: false, metaKey: !!mods.metaKey };
-      if (el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', scInit)) !== false) return unsupportedPress(rawKey, el, 'Ctrl/Cmd combination was not claimed by any handler (keydown not defaultPrevented); its native default is not emulated');
-      el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', scInit));
+      if (fireKey(el, 'keydown', scKey, mods)) return unsupportedPress(rawKey, el, 'Ctrl/Cmd combination was not claimed by any handler (keydown not defaultPrevented); its native default is not emulated');
+      fireKey(el, 'keyup', scKey, mods);
       return { ok: true };
     }
     var effectiveChar = rawKey;
@@ -670,17 +691,16 @@ export const PERFORM_SOURCE = `(function (payload) {
     if (selectAll && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return unsupportedPress(rawKey, el, 'select-all is only emulated in input/textarea');
     var isTab = rawKey === 'Tab';
     var withPress = isChar || rawKey === 'Enter';
-    var keyInit = { key: evName, code: codeOfKey(evName), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
     var focusBeforeTab = null;
     if (isTab) { try { focusBeforeTab = docOf(el).activeElement; } catch (e) { focusBeforeTab = null; } }
-    var prevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', keyInit)) === false;
+    var prevented = !fireKey(el, 'keydown', evName, mods);
     // A prevented keydown suppresses the native default -- and with
     // it keypress -- exactly as in a browser; every emulated default
     // below is gated on it. Keyup still fires (see the tail). A
     // prevented keypress does the same, except for what a browser does
     // on keydown already: following a link and selecting all.
     if (withPress && !prevented) {
-      var pressPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit)) === false;
+      var pressPrevented = !fireKey(el, 'keypress', evName, mods);
       prevented = pressPrevented && !selectAll && !isLinkEl(el);
     }
     var activateAfterKeyup = false;
@@ -736,7 +756,7 @@ export const PERFORM_SOURCE = `(function (payload) {
         else scrollForArrowKey(el, rawKey);
       }
     }
-    var keyupPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', keyInit)) === false;
+    var keyupPrevented = !fireKey(el, 'keyup', evName, mods);
     // Space activates on the keyup default; preventing keyup
     // suppresses that activation in a browser too.
     if (activateAfterKeyup && !keyupPrevented && typeof el.click === 'function') el.click();
@@ -744,42 +764,47 @@ export const PERFORM_SOURCE = `(function (payload) {
     if (insertFailed) return unsupportedPress(rawKey, el, 'text insertion into this contenteditable was refused by the editor (insertText failed)');
     return { ok: true };
   }
-  function scrollMain(direction, doc) {
-    var homeDoc = doc || document;
-    var delta = direction === 'down' ? 400 : direction === 'up' ? -400 : direction === 'right' ? 400 : -400;
+  // Whether the user can scroll the element that way. The page takes the
+  // overflow of <html>, or that of <body> when <html> has none.
+  function canScroll(el, horizontal) {
+    if (horizontal ? el.scrollWidth <= el.clientWidth + 1 : el.scrollHeight <= el.clientHeight + 1) return false;
+    function overflowOf(node) {
+      var st = winOf(node).getComputedStyle(node);
+      return horizontal ? st.overflowX : st.overflowY;
+    }
+    var doc = docOf(el);
+    var overflow = overflowOf(el);
+    if (el === doc.scrollingElement) {
+      if (overflow === 'visible') overflow = overflowOf(doc.body);
+      return overflow !== 'hidden' && overflow !== 'clip';
+    }
+    if (el === doc.body && overflowOf(doc.documentElement) === 'visible') return false;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+  function scrollStep(el, direction) {
+    var delta = direction === 'down' || direction === 'right' ? 400 : -400;
     var horizontal = direction === 'left' || direction === 'right';
+    el.scrollBy(horizontal ? { left: delta, top: 0 } : { top: delta, left: 0 });
+  }
+  function scrollMain(direction) {
     var best = null;
     var bestArea = 0;
     var all = collectAll();
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      var canY = el.scrollHeight > el.clientHeight + 1;
-      var canX = el.scrollWidth > el.clientWidth + 1;
-      if (horizontal ? !canX : !canY) continue;
+      if (!canScroll(el, direction === 'left' || direction === 'right')) continue;
       var area = el.clientWidth * el.clientHeight;
       if (area > bestArea) { bestArea = area; best = el; }
     }
-    if (best) {
-      if (horizontal) best.scrollBy({ left: delta, top: 0 }); else best.scrollBy({ top: delta, left: 0 });
-      return;
-    }
-    var sc = homeDoc.scrollingElement;
-    if (sc) { if (horizontal) sc.scrollBy({ left: delta, top: 0 }); else sc.scrollBy({ top: delta, left: 0 }); }
+    if (best) scrollStep(best, direction);
   }
   function scrollContainerOf(el, direction) {
-    var horizontal = direction === 'left' || direction === 'right';
-    var delta = direction === 'down' ? 400 : direction === 'up' ? -400 : direction === 'right' ? 400 : -400;
-    var homeBody = (docOf(el) || document).body;
-    var cur = el;
-    while (cur && cur !== homeBody) {
-      var can = horizontal ? cur.scrollWidth > cur.clientWidth + 1 : cur.scrollHeight > cur.clientHeight + 1;
-      if (can) {
-        if (horizontal) cur.scrollBy({ left: delta, top: 0 }); else cur.scrollBy({ top: delta, left: 0 });
-        return;
-      }
-      cur = cur.parentElement;
-    }
-    scrollMain(direction, docOf(el));
+    var found = walkSelfAndAncestors(el, function (cur) {
+      if (!canScroll(cur, direction === 'left' || direction === 'right')) return false;
+      scrollStep(cur, direction);
+      return true;
+    });
+    if (!found) scrollMain(direction);
   }
   function applyArrowScroll(el, keyName) {
     if (keyName === 'ArrowDown') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: 40, left: 0 }); else if (typeof el.scrollTop === 'number') el.scrollTop += 40; }
@@ -790,21 +815,11 @@ export const PERFORM_SOURCE = `(function (payload) {
     else if (keyName === 'End') { var maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0)); if (typeof el.scrollTop === 'number') el.scrollTop = maxTop; else if (typeof el.scrollBy === 'function') el.scrollBy({ top: el.scrollHeight || 0, left: 0 }); }
   }
   function scrollForArrowKey(el, keyName) {
-    var vertical = keyName === 'ArrowUp' || keyName === 'ArrowDown' || keyName === 'Home' || keyName === 'End';
-    var homeDoc = docOf(el);
-    var cur = el;
-    while (cur && cur !== homeDoc.documentElement) {
-      var can = vertical ? (cur.scrollHeight > cur.clientHeight + 1) : (cur.scrollWidth > cur.clientWidth + 1);
-      if (can) { applyArrowScroll(cur, keyName); return; }
-      cur = cur.parentElement;
-    }
-    var sc = null;
-    try { sc = homeDoc.scrollingElement; } catch (e) { sc = null; }
-    if (!sc) sc = homeDoc.documentElement;
-    if (sc) {
-      var canSc = vertical ? (sc.scrollHeight > sc.clientHeight + 1) : (sc.scrollWidth > sc.clientWidth + 1);
-      if (canSc) applyArrowScroll(sc, keyName);
-    }
+    walkSelfAndAncestors(el, function (cur) {
+      if (!canScroll(cur, keyName === 'ArrowLeft' || keyName === 'ArrowRight')) return false;
+      applyArrowScroll(cur, keyName);
+      return true;
+    });
   }
   function isFocusableEl(el) {
     if (!el || el.disabled === true) return false;
@@ -863,78 +878,75 @@ export const PERFORM_SOURCE = `(function (payload) {
     var cur = el;
     while (cur && cur !== document.body && cur !== document.documentElement) {
       if (isFocusableForTap(cur)) return cur;
-      cur = cur.parentElement;
+      cur = parentOf(cur);
     }
     return null;
   }
   function moveFocusForTap(el) {
     var target = hasInertSelfOrAncestor(el) ? null : tapFocusTarget(el);
     var prev = focusedEl();
-    if (target) {
-      if (prev === target) return;
-      var fired = false;
-      var onBlur = function () { fired = true; };
-      if (prev && typeof prev.addEventListener === 'function') { try { prev.addEventListener('blur', onBlur); } catch (e) {} }
+    // With nothing focused the active element is <body>, which gets no blur
+    // unless it is an editor.
+    var hadFocus = !!prev && (prev !== docOf(prev).body || prev.isContentEditable);
+    if (target ? prev === target : !hadFocus || prev === el) return;
+    var fired = false;
+    var onBlur = function () { fired = true; };
+    if (hadFocus) prev.addEventListener('blur', onBlur);
+    try {
       // A mouse gives the focus without scrolling.
-      try { target.focus({ preventScroll: true }); } catch (e) {}
-      if (prev && typeof prev.removeEventListener === 'function') { try { prev.removeEventListener('blur', onBlur); } catch (e) {} }
-      if (prev && prev !== target && !fired) {
-        try { prev.dispatchEvent(new (evOf(prev, 'FocusEvent'))('blur', { bubbles: false, cancelable: false })); } catch (e) {}
-      }
-      return;
-    }
-    if (prev && prev !== document.body && prev !== (docOf(prev).body || null) && prev !== el) {
-      var firedToBody = false;
-      var onBlurToBody = function () { firedToBody = true; };
-      if (typeof prev.addEventListener === 'function') { try { prev.addEventListener('blur', onBlurToBody); } catch (e) {} }
-      try { if (typeof prev.blur === 'function') prev.blur(); } catch (e) {}
-      if (typeof prev.removeEventListener === 'function') { try { prev.removeEventListener('blur', onBlurToBody); } catch (e) {} }
-      if (!firedToBody) {
-        try { prev.dispatchEvent(new (evOf(prev, 'FocusEvent'))('blur', { bubbles: false, cancelable: false })); } catch (e) {}
-      }
-    }
+      if (target) target.focus({ preventScroll: true });
+      else prev.blur();
+    } catch (e) {}
+    if (!hadFocus) return;
+    prev.removeEventListener('blur', onBlur);
+    if (fired) return;
+    var next = target && docOf(target) === docOf(prev) ? target : null;
+    prev.dispatchEvent(new (evOf(prev, 'FocusEvent'))('blur', { bubbles: false, cancelable: false, relatedTarget: next }));
   }
   function ancestorChainOf(el) {
     var chain = [];
     walkSelfAndAncestors(el, function (cur) { chain.push(cur); return false; });
     return chain;
   }
-  // Where the document of an element starts, in the coordinates of the top page.
-  function originOf(el) {
-    var x = 0;
-    var y = 0;
-    for (var frame = frameHostOf(docOf(el)); frame; frame = frameHostOf(docOf(frame))) {
-      var r = frame.getBoundingClientRect();
-      x += r.x + (frame.clientLeft || 0);
-      y += r.y + (frame.clientTop || 0);
-    }
-    return { x: x, y: y };
+  // Between the document of an element and the top page.
+  function boxOf(el) {
+    var box = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+    for (var frame = frameHostOf(docOf(el)); frame; frame = frameHostOf(docOf(frame))) box = boxInside(frameBoxOf(frame), box);
+    return box;
+  }
+  function toTop(el, x, y) {
+    var box = boxOf(el);
+    return { x: box.x + x * box.scaleX, y: box.y + y * box.scaleY };
+  }
+  function fromTop(el, at) {
+    var box = boxOf(el);
+    // A frame scaled to nothing has no point to go back to: any finite one does.
+    return { x: (at.x - box.x) / (box.scaleX || 1), y: (at.y - box.y) / (box.scaleY || 1) };
   }
   // Where the pointer is while it acts on an element, in the coordinates of the
   // top page: the middle of the first part that is on the screen. A link broken
   // over two lines has two parts, and the middle of both can be outside it.
   function pointOf(el) {
     var win = winOf(el);
-    var origin = originOf(el);
     var parts = el.getClientRects();
     for (var i = 0; i < parts.length; i++) {
       var left = Math.max(0, parts[i].x);
       var top = Math.max(0, parts[i].y);
       var right = Math.min(win.innerWidth, parts[i].x + parts[i].width);
       var bottom = Math.min(win.innerHeight, parts[i].y + parts[i].height);
-      if (right > left && bottom > top) return { x: origin.x + (left + right) / 2, y: origin.y + (top + bottom) / 2 };
+      if (right > left && bottom > top) return toTop(el, (left + right) / 2, (top + bottom) / 2);
     }
     var r = el.getBoundingClientRect();
-    return { x: origin.x + r.x + r.width / 2, y: origin.y + r.y + r.height / 2 };
+    return toTop(el, r.x + r.width / 2, r.y + r.height / 2);
   }
   // The position is in the target's own document, which differs between the two
   // sides of a frame. Without a view, WebKit computes pageX and offsetX as if
   // the page were not scrolled.
   function firePointer(el, name, type, at, init) {
-    var origin = originOf(el);
-    // The fraction absorbs the rounding error of adding and subtracting the origin.
+    var here = fromTop(el, at);
+    // The fraction absorbs the rounding error of going to the top page and back.
     function whole(value) { return Math.floor(value + 0.001); }
-    var all = { bubbles: true, cancelable: true, view: winOf(el), clientX: whole(at.x - origin.x), clientY: whole(at.y - origin.y) };
+    var all = { bubbles: true, cancelable: true, view: winOf(el), clientX: whole(here.x), clientY: whole(here.y) };
     for (var key in init) all[key] = init[key];
     return el.dispatchEvent(new (evOf(el, name))(type, all));
   }
@@ -943,10 +955,10 @@ export const PERFORM_SOURCE = `(function (payload) {
   function isTouchable(el) {
     var at = pointOf(el);
     for (var cur = el; cur; cur = frameHostOf(docOf(cur))) {
-      var origin = originOf(cur);
-      var hit = cur.getRootNode().elementFromPoint(at.x - origin.x, at.y - origin.y);
+      var here = fromTop(cur, at);
+      var hit = cur.getRootNode().elementFromPoint(here.x, here.y);
       // What a component shows in a slot is not among its button's children.
-      while (hit && hit !== cur) hit = hit.assignedSlot || hit.parentElement || hit.getRootNode().host;
+      while (hit && hit !== cur) hit = parentOf(hit);
       if (!hit) return false;
     }
     return true;
@@ -957,9 +969,9 @@ export const PERFORM_SOURCE = `(function (payload) {
   // frames and shadow roots included.
   function bringIntoView(el) {
     function place() {
-      var origin = originOf(el);
       var r = el.getBoundingClientRect();
-      return (origin.x + r.x) + ' ' + (origin.y + r.y);
+      var at = toTop(el, r.x, r.y);
+      return at.x + ' ' + at.y;
     }
     var before = place();
     try { el.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } catch (e) {}
