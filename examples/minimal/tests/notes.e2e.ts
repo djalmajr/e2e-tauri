@@ -532,3 +532,117 @@ for (const kind of ["restart", "clearState"] as const) {
     await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
   });
 }
+
+test("a tap at a point outside a dialog closes it, and Tab stays inside", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("aria-label", "Settings");
+    dialog.tabIndex = -1;
+    dialog.innerHTML = "<p>Pick one</p><button>First</button><button>Second</button><output>Saved</output>";
+    dialog.addEventListener("click", (event) => {
+      const box = dialog.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientY < box.top) dialog.close();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    dialog.focus();
+    return "ready";
+  })()`);
+  const dialog = screen.getByRole("dialog", "Settings");
+  await expect(dialog.getByRole("status")).toHaveText("Saved");
+  await tauri.press("Shift+Tab");
+  await expect(dialog.getByRole("button", "Second")).toBeFocused();
+  await tauri.evalJs(`document.querySelector("dialog").focus(), "ready"`);
+  await tauri.press("Tab");
+  await expect(dialog.getByRole("button", "First")).toBeFocused();
+  await tauri.press("Tab");
+  await expect(dialog.getByRole("button", "Second")).toBeFocused();
+  await dialog.getByText("Pick one").tap({ position: { x: 2, y: 2 } });
+  await expect(dialog).toBeVisible();
+  await screen.tapAt({ x: 3, y: 3 });
+  await expect(dialog).toBeHidden();
+});
+
+test("Tab goes to the dialog on top when nothing has the focus", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const [top, below] = ["Top", "Below"].map((name) => {
+      const dialog = document.createElement("dialog");
+      dialog.innerHTML = "<button>" + name + "</button>";
+      document.body.append(dialog);
+      return dialog;
+    });
+    below.showModal();
+    top.showModal();
+    document.activeElement.blur();
+    return "ready";
+  })()`);
+  await tauri.press("Tab");
+  await expect(screen.getByRole("button", "Top")).toBeFocused();
+});
+
+for (const place of ["shadow root", "frame"]) {
+  test(`a tap at a point reaches a button in a ${place}`, async ({ screen, tauri }) => {
+    await tauri.evalJs(`(() => {
+      const host = document.createElement(${JSON.stringify(place === "frame" ? "iframe" : "div")});
+      host.style.cssText = "display: block; border: 5px solid; padding: 10px";
+      document.querySelector("header").after(host);
+      const root = host.contentDocument?.body ?? host.attachShadow({ mode: "open" });
+      root.innerHTML = "<button>Inside</button>";
+      root.querySelector("button").addEventListener("click", ({ target }) => { target.textContent = "Tapped"; });
+      return "ready";
+    })()`);
+    const box = (await screen.getByRole("button", "Inside").boundingBox())!;
+    await screen.tapAt({ x: box.x + 4, y: box.y + 4 });
+    await expect(screen.getByRole("button", "Tapped")).toBeVisible();
+  });
+}
+
+test("keys reach a field in a shadow root", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const host = document.createElement("div");
+    host.attachShadow({ mode: "open" }).innerHTML = '<input aria-label="Inner"><button>Next</button>';
+    document.querySelector("header").after(host);
+    return "ready";
+  })()`);
+  const field = screen.getByRole("textbox", "Inner");
+  await field.tap();
+  await tauri.press("x");
+  await expect(field).toHaveValue("x");
+  await tauri.press("Tab");
+  await expect(screen.getByRole("button", "Next")).toBeFocused();
+});
+
+test("a position is tapped below the fold of a page with smooth scrolling", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    document.documentElement.style.scrollBehavior = "smooth";
+    const button = document.createElement("button");
+    button.style.cssText = "display: block; margin: 3000px 0";
+    button.textContent = "Far";
+    button.addEventListener("click", () => { button.textContent = "Tapped"; });
+    document.body.append(button);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Far").tap({ position: { x: 5, y: 5 } });
+  await expect(screen.getByRole("button", "Tapped")).toBeVisible();
+});
+
+test("an assertion outlasts a page that is busy for longer than one read", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    setTimeout(() => {
+      const end = Date.now() + 6000;
+      while (Date.now() < end);
+      document.body.append("Done at last");
+    }, 200);
+    return "ready";
+  })()`);
+  await expect(screen.getByText("Done at last")).toBeVisible({ timeout: 20_000 });
+});

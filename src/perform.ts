@@ -4,6 +4,7 @@ import type {
   LocatorAction,
   NodeRef,
   ParsedKey,
+  ViewportPoint,
 } from "e2e/engine";
 
 /**
@@ -124,6 +125,9 @@ import type {
  * receive global shortcuts or scrolling keys, e.g. the tree's
  * `navigation` landmark, are addressed this way by suites).
  *
+ * An action at a point (`performAt`) goes to what `elementFromPoint` finds
+ * there, inside shadow roots and same-origin frames, and never scrolls.
+ *
  * Tab/Shift+Tab dispatch the `keydown` first and only move focus
  * themselves when the page did not handle the key (neither
  * `preventDefault()` nor moving focus — a modal focus trap wrapping
@@ -187,6 +191,8 @@ export interface PerformPayload {
   readonly refId: string;
   readonly action: LocatorAction;
   readonly parsedKey?: ParsedKey;
+  /** Where a pointer action goes when no element was named. */
+  readonly point?: ViewportPoint;
   /** The page has scrolled enough to the target: act where it is. */
   readonly scrolled?: boolean;
 }
@@ -227,8 +233,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   function focusedEl() {
     var a = document.activeElement;
     var guard = 0;
-    while (a && a.tagName === 'IFRAME' && guard++ < 8) {
-      var d = frameDocOf(a);
+    while (a && guard++ < 16) {
+      var d = a.tagName === 'IFRAME' ? frameDocOf(a) : a.shadowRoot;
       if (!d) break;
       var inner = d.activeElement;
       if (!inner || inner === a) break;
@@ -637,17 +643,61 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (hasInertSelfOrAncestor(el)) return false;
     return true;
   }
-  function tabbableList() {
+  function isModal(el) {
+    try { return el.tagName === 'DIALOG' && el.matches(':modal'); } catch (e) { return false; }
+  }
+  // The modal dialog that is open: the one with the focus, or the one on top,
+  // which is the only one that the pointer reaches.
+  function openModal(el, all) {
+    function modalOf(inner) {
+      var found = null;
+      walkSelfAndAncestors(inner, function (cur) {
+        if (isModal(cur)) found = cur;
+        return !!found;
+      });
+      return found;
+    }
+    var modal = modalOf(el);
+    for (var i = 0; i < all.length && !modal; i++) {
+      if (isModal(all[i]) && modalOf(elementAt(pointOf(all[i]))) === all[i]) modal = all[i];
+    }
+    return modal;
+  }
+  // A modal dialog keeps the focus from the rest of its document.
+  function isBehind(el, modal) {
+    var behind = false;
+    walkSelfAndAncestors(el, function (cur) {
+      if (cur === modal) behind = false;
+      else if (docOf(cur) === docOf(modal)) behind = true;
+      return cur === modal;
+    });
+    return behind;
+  }
+  function tabbableList(from) {
     var all = collectAll();
+    var modal = openModal(from, all);
     var positives = [];
     var zeros = [];
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (!isTabbableEl(el)) continue;
+      if (!isTabbableEl(el) || (modal && isBehind(el, modal))) continue;
       if (el.tabIndex > 0) positives.push(el); else zeros.push(el);
     }
     positives.sort(function (a, b) { return a.tabIndex - b.tabIndex; });
     return positives.concat(zeros);
+  }
+  // Where Tab goes from an element, or Shift+Tab with a step of -1.
+  function tabbableAfter(el, step) {
+    var list = tabbableList(el);
+    var index = list.indexOf(el);
+    if (index >= 0) return list[index + step] || null;
+    // Tab skips the element, as a dialog that took the focus when it opened:
+    // the next one is the closest in the page, or the first from the other end.
+    var all = el === document.body || el === document.documentElement ? [] : collectAll();
+    for (var i = all.indexOf(el) + step; i >= 0 && i < all.length; i += step) {
+      if (list.indexOf(all[i]) >= 0) return all[i];
+    }
+    return list[step > 0 ? 0 : list.length - 1] || null;
   }
   function execPress(el, parsed) {
     var mods = pressModsOf(parsed);
@@ -692,7 +742,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var isTab = rawKey === 'Tab';
     var withPress = isChar || rawKey === 'Enter';
     var focusBeforeTab = null;
-    if (isTab) { try { focusBeforeTab = docOf(el).activeElement; } catch (e) { focusBeforeTab = null; } }
+    if (isTab) { focusBeforeTab = focusedEl(); }
     var prevented = !fireKey(el, 'keydown', evName, mods);
     // A prevented keydown suppresses the native default -- and with
     // it keypress -- exactly as in a browser; every emulated default
@@ -707,22 +757,16 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var insertFailed = false;
     var lateError = null;
     if (isTab) {
-      var focusAfterTab = null;
-      try { focusAfterTab = docOf(el).activeElement; } catch (e) { focusAfterTab = null; }
+      var focusAfterTab = focusedEl();
       var pageHandledTab = prevented === true || (focusBeforeTab !== null && focusAfterTab !== null && focusAfterTab !== focusBeforeTab);
       if (!pageHandledTab) {
-        var tabList = tabbableList();
-        var tabIdx = -1;
-        for (var ti2 = 0; ti2 < tabList.length; ti2++) { if (tabList[ti2] === el) { tabIdx = ti2; break; } }
-        var tabTarget = null;
-        if (mods.shiftKey) tabTarget = tabIdx > 0 ? tabList[tabIdx - 1] : (tabIdx === -1 && tabList.length > 0 ? tabList[tabList.length - 1] : null);
-        else tabTarget = tabIdx >= 0 ? (tabIdx + 1 < tabList.length ? tabList[tabIdx + 1] : null) : (tabList.length > 0 ? tabList[0] : null);
+        var tabTarget = tabbableAfter(el, mods.shiftKey ? -1 : 1);
         if (!tabTarget) lateError = unsupportedPress(rawKey, el, 'no ' + (mods.shiftKey ? 'previous' : 'next') + ' focusable element in tab order');
         else if (hasInertSelfOrAncestor(tabTarget)) lateError = err('NOT_ACTIONABLE', 'press: Tab target is inside an inert subtree; refusing to focus it');
         else {
           try { tabTarget.focus(); } catch (e) {}
           var landedTab = null;
-          try { landedTab = docOf(tabTarget).activeElement; } catch (e) { landedTab = null; }
+          try { landedTab = tabTarget.getRootNode().activeElement; } catch (e) { landedTab = null; }
           if (landedTab !== tabTarget) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
         }
       }
@@ -1016,23 +1060,53 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     firePointer(el, 'MouseEvent', 'mousemove', at, { relatedTarget: null });
     try { globalThis.__e2eTauriHoveredEl = el; } catch (e) {}
   }
-  function isDisabledControl(el) {
-    try { return el.matches(':disabled'); } catch (e) { return false; }
+  // The element or the control it is drawn in, as the text of a button.
+  function isInDisabledControl(el) {
+    return walkSelfAndAncestors(el, function (cur) {
+      return /^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(cur.tagName) && cur.matches(':disabled');
+    });
   }
-  function fireClick(el, count) {
-    // One point for the whole sequence: the pointer stays where it went down,
-    // even when the page moves the element.
-    var at = pointOf(el);
+  // What the pointer touches at a point of the top page.
+  function elementAt(at) {
+    var hit = null;
+    var scope = document;
+    var origin = document.documentElement;
+    while (scope) {
+      var here = fromTop(origin, at);
+      var inner = scope.elementFromPoint(here.x, here.y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+      var doc = frameDocOf(hit);
+      origin = doc ? doc.documentElement : hit;
+      scope = doc || hit.shadowRoot;
+    }
+    return hit;
+  }
+  // The point stays for the whole sequence: the pointer is where it went down,
+  // even when the page moves the element.
+  function fireClick(el, count, at) {
     movePointerTo(el, at);
     firePointer(el, 'PointerEvent', 'pointerdown', at);
     var proceeded = firePointer(el, 'MouseEvent', 'mousedown', at, { detail: count });
     if (proceeded !== false) moveFocusForTap(el);
     firePointer(el, 'PointerEvent', 'pointerup', at);
     firePointer(el, 'MouseEvent', 'mouseup', at, { detail: count });
-    // el.click() has no position. It is kept for a control disabled by its
-    // fieldset, which it leaves alone and a dispatched click would activate.
-    if (isDisabledControl(el)) el.click();
-    else firePointer(el, 'PointerEvent', 'click', at, { composed: true, detail: count });
+    // A dispatched click would activate it.
+    if (!isInDisabledControl(el)) firePointer(el, 'PointerEvent', 'click', at, { composed: true, detail: count });
+  }
+  // At the point that was asked for, or in the middle of the element.
+  function actWithPointer(el) {
+    var point = payload.point;
+    if (kind === 'hover') movePointerTo(el, point || pointOf(el));
+    else if (kind === 'secondaryTap') firePointer(el, 'MouseEvent', 'contextmenu', point || pointOf(el));
+    else fireClick(el, 1, point || pointOf(el));
+    if (kind === 'doubleTap') {
+      // The first tap can put something else under the pointer.
+      var second = point ? elementAt(point) || el : el;
+      fireClick(second, 2, point || pointOf(second));
+      firePointer(second, 'MouseEvent', 'dblclick', point || pointOf(second), { detail: 2 });
+    }
+    return { ok: true };
   }
   var action = payload.action;
   var kind = action.kind;
@@ -1050,6 +1124,14 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var kt = focusedEl() || document.body;
     return execPress(kt, payload.parsedKey);
   }
+  var point = payload.point;
+  if (point) {
+    var where = kind + ' at (' + point.x + ', ' + point.y + '): ';
+    var touched = elementAt(point);
+    if (!touched) return err('NOT_ACTIONABLE', where + 'the point is outside the page');
+    if (touched.tagName === 'IFRAME' && !frameDocOf(touched)) return err('UNSUPPORTED_CAPABILITY', where + 'the content of an iframe from another origin is out of reach');
+    return actWithPointer(touched);
+  }
   var el = findById(payload.refId);
   if (!el) return err('NODE_STALE', 'node ' + payload.refId + ' is gone');
   if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') {
@@ -1060,26 +1142,18 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   if ((kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'hover') && !payload.scrolled && !isTouchable(el) && bringIntoView(el)) return { ok: true, scrolled: true };
   switch (kind) {
     case 'tap':
-      fireClick(el, 1);
-      return { ok: true };
     case 'doubleTap':
-      fireClick(el, 1);
-      fireClick(el, 2);
-      firePointer(el, 'MouseEvent', 'dblclick', pointOf(el), { detail: 2 });
-      return { ok: true };
     case 'secondaryTap':
-      firePointer(el, 'MouseEvent', 'contextmenu', pointOf(el));
-      return { ok: true };
+    case 'hover':
+      return actWithPointer(el);
     case 'focus':
       if (hasInertSelfOrAncestor(el)) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' is inside an inert subtree and cannot receive focus');
       try { el.focus(); } catch (e) {}
-      if (docOf(el).activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
-      return { ok: true };
-    case 'hover':
-      movePointerTo(el, pointOf(el));
+      if (el.getRootNode().activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
     case 'scrollIntoView':
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      // At once: the CLI reads where it is right after, to tap a position in it.
+      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       return { ok: true };
     case 'fill':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');

@@ -86,6 +86,8 @@ export interface TauriFixture {
     args?: Record<string, unknown>,
   ): Promise<unknown>;
   emit(event: string, payload?: unknown): Promise<unknown>;
+  /** Sends one key, such as `Tab` or `Escape`, to whatever has the focus. */
+  press(key: string): Promise<void>;
   /** Changes the inner size of the window, in CSS pixels. */
   resize(width: number, height: number): Promise<void>;
 }
@@ -257,6 +259,42 @@ export function tauri(
       return requireClient().evalJs(script, Math.min(limitMs, left));
     });
 
+  /** `evalWithin`, asked again while a busy page gives no answer. */
+  const askPage = async (script: string, operation: Bounds): Promise<unknown> => {
+    const bounds = within(operation, resolved.readyTimeoutMs);
+    for (;;) {
+      try {
+        return await evalWithin(script, bounds, 4_500);
+      } catch (err) {
+        if (!(err instanceof BridgeTimeoutError) || Date.now() >= bounds.deadline) throw err;
+      }
+    }
+  };
+
+  /**
+   * The answer to a read. One request is cut at 4.5 s, the plugin's limit,
+   * which a busy page can exceed. A read changes nothing, so it is sent again
+   * while the operation has time.
+   */
+  const readPage = async (script: string, bounds: Bounds): Promise<unknown> => {
+    const started = Date.now();
+    for (;;) {
+      try {
+        return await cancellable(bounds.signal, () =>
+          evalBounded(script, leftOf(bounds), "OPERATION_TIMEOUT"),
+        );
+      } catch (err) {
+        if (!(err instanceof EngineError) || err.code !== "OPERATION_TIMEOUT") throw err;
+        if (Date.now() < bounds.deadline) continue;
+        throw new EngineError(
+          "OPERATION_TIMEOUT",
+          `tauri engine: the page did not answer a read within ${Date.now() - started}ms`,
+          { retryable: false, cause: err },
+        );
+      }
+    }
+  };
+
   /**
    * After a reload, the old page can still answer until navigation commits.
    * Mark it first; a fresh page has no mark and must also satisfy `ready`.
@@ -300,7 +338,7 @@ export function tauri(
     // The plugin's execute_js does not reliably return the script's
     // completion value, so confirm the mark by reading it back.
     try {
-      await evalWithin(
+      await askPage(
         `${prepareScript} window.__e2eTauriPageMark = ${JSON.stringify(token)}; 'marked'`,
         bounds,
       );
@@ -314,7 +352,7 @@ export function tauri(
     }
     let readBack: unknown;
     try {
-      readBack = await evalWithin("window.__e2eTauriPageMark || null", bounds);
+      readBack = await askPage("window.__e2eTauriPageMark || null", bounds);
     } catch (err) {
       throwIfCancelled(bounds.signal);
       throw new EngineError(
@@ -342,7 +380,7 @@ export function tauri(
 
   const whereabouts = async (script: string, bounds: Bounds): Promise<unknown> => {
     try {
-      return await evalWithin(script, bounds);
+      return await askPage(script, bounds);
     } catch (err) {
       throwIfCancelled(bounds.signal);
       throw new EngineError(
@@ -471,18 +509,20 @@ export function tauri(
   }
 
   /** Settle entry transitions before an observation reads the page. */
-  const settleEntryTransitions = async (
-    context?: Budget,
-  ): Promise<void> => {
+  const settleEntryTransitions = async (bounds: Bounds): Promise<void> => {
+    const ask = (script: string) =>
+      cancellable(bounds.signal, () =>
+        evalBounded(script, leftOf(bounds), "OPERATION_TIMEOUT"),
+      );
     let pending: unknown;
     try {
-      pending = await evalBounded(ENTRY_PENDING_SOURCE, context, "OPERATION_TIMEOUT");
+      pending = await ask(ENTRY_PENDING_SOURCE);
     } catch {
       return;
     }
     if (typeof pending !== "number" || pending <= 0) return;
     try {
-      await evalBounded(ENTRY_SETTLE_SOURCE, context, "OPERATION_TIMEOUT");
+      await ask(ENTRY_SETTLE_SOURCE);
     } catch {
       return;
     }
@@ -491,11 +531,7 @@ export function tauri(
       await sleep(20);
       let slot: unknown;
       try {
-        slot = await evalBounded(
-          "globalThis.__e2eTauriEntrySettle || null",
-          context,
-          "OPERATION_TIMEOUT",
-        );
+        slot = await ask("globalThis.__e2eTauriEntrySettle || null");
       } catch {
         return;
       }
@@ -509,15 +545,9 @@ export function tauri(
     }
   };
 
-  const readSnapshot = async (
-    context?: Budget,
-  ): Promise<SnapshotInternal> => {
-    await settleEntryTransitions(context);
-    const data = await evalBounded(
-      readerScript(resolved.nodeCap),
-      context,
-      "OPERATION_TIMEOUT",
-    );
+  const readSnapshot = async (bounds: Bounds): Promise<SnapshotInternal> => {
+    await settleEntryTransitions(bounds);
+    const data = await readPage(readerScript(resolved.nodeCap), bounds);
     const payload = parseReaderPayload(data);
     const root: SemanticNode = {
       ref: { id: "root", revision: "" },
@@ -542,13 +572,12 @@ export function tauri(
    */
   const withRenderedText = async (
     matches: readonly SemanticNode[],
-    budget: Budget,
+    bounds: Bounds,
   ): Promise<readonly SemanticNode[] | undefined> => {
     if (matches.length === 0) return matches;
-    const texts = await evalBounded(
+    const texts = await readPage(
       renderedTextScript(matches.map(({ ref }) => ref.id)),
-      budget,
-      "OPERATION_TIMEOUT",
+      bounds,
     );
     if (!Array.isArray(texts) || texts.includes(false)) return undefined;
     return matches.map((node, index) => {
@@ -590,6 +619,16 @@ export function tauri(
       await waitForScroll(bounds);
       budget = leftOf(bounds);
     }
+  };
+
+  const pressFocused = async (key: string, context?: Budget): Promise<void> => {
+    const payload: PerformPayload = {
+      refId: "root",
+      action: { kind: "keyboard-press" } as never,
+      parsedKey: parsePressKey(key),
+    };
+    const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
+    throwIfActionError(result, ROOT_REF);
   };
 
   const toSnapshot = (internal: SnapshotInternal): EngineSnapshot => ({
@@ -763,16 +802,16 @@ export function tauri(
       await lifecycle.finish({ timeoutMs: info.timeoutMs });
     },
     async observe(context) {
-      const internal = await readSnapshot(context);
+      const internal = await readSnapshot(boundsOf(context));
       return toSnapshot(internal);
     },
     async locate(expression, context) {
       // A read that times out throws; an empty array means a completed read.
       const bounds = boundsOf(context);
       for (;;) {
-        const internal = await readSnapshot(leftOf(bounds));
+        const internal = await readSnapshot(bounds);
         const matches = resolveExpression(expression, [internal.root]);
-        const answer = await withRenderedText(matches, leftOf(bounds));
+        const answer = await withRenderedText(matches, bounds);
         if (answer !== undefined) return answer;
         throwIfCancelled(bounds.signal);
       }
@@ -803,6 +842,12 @@ export function tauri(
           : { refId: ref.id, action };
       await runPerform(payload, ref, context);
     },
+    pointerActions: ["tap", "doubleTap", "secondaryTap", "hover"],
+    async performAt(point, { kind }, context) {
+      const payload: PerformPayload = { refId: "root", action: { kind } as never, point };
+      const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
+      throwIfActionError(result, ROOT_REF);
+    },
     keyboard: {
       async type(text, keyboardOptions, context) {
         const payload: PerformPayload = {
@@ -816,16 +861,7 @@ export function tauri(
         const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
         throwIfActionError(result, ROOT_REF);
       },
-      async press(key, context) {
-        const parsed = parsePressKey(key);
-        const payload: PerformPayload = {
-          refId: "root",
-          action: { kind: "keyboard-press" } as never,
-          parsedKey: parsed,
-        };
-        const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
-        throwIfActionError(result, ROOT_REF);
-      },
+      press: pressFocused,
     },
     session: {
       async restart(context) {
@@ -853,6 +889,7 @@ export function tauri(
             ) => requireClient().invoke(command, args),
             emit: async (event: string, payload: unknown = null) =>
               requireClient().emit(event, payload),
+            press: async (key: string) => pressFocused(key),
             resize: async (width: number, height: number) => {
               await requireClient().send("resize_window", { width, height, logical: true });
             },
@@ -861,6 +898,7 @@ export function tauri(
             evalJs: { kind: "resource" },
             invoke: { kind: "resource" },
             emit: { kind: "resource" },
+            press: { kind: "resource" },
             resize: { kind: "resource" },
           },
         ),

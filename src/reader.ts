@@ -175,6 +175,7 @@ export const READER_SOURCE = `(function (opts) {
     if (first === 'img') return 'image';
     return first ? first : null;
   }
+  function isNamed(el) { return !!norm(el.getAttribute('aria-label')) || !!norm(el.getAttribute('aria-labelledby')); }
   function roleOf(el) {
     var ex = explicitRole(el);
     if (ex) return ex;
@@ -215,9 +216,20 @@ export const READER_SOURCE = `(function (opts) {
       case 'HR': return 'separator';
       case 'IFRAME': return 'iframe';
       case 'P': return 'paragraph';
-      default:
-        if (el.hasAttribute('contenteditable') && el.getAttribute('contenteditable') !== 'false') return 'textbox';
-        return 'generic';
+    }
+    if (el.hasAttribute('contenteditable') && el.getAttribute('contenteditable') !== 'false') return 'textbox';
+    switch (tag) {
+      case 'OUTPUT': return 'status';
+      case 'DIALOG': return 'dialog';
+      case 'METER': return 'meter';
+      case 'FIGURE': return 'figure';
+      case 'MENU': return 'list';
+      case 'FIELDSET': case 'DETAILS': case 'OPTGROUP': return 'group';
+      case 'THEAD': case 'TBODY': case 'TFOOT': return 'rowgroup';
+      // These two are landmarks only when they have a name.
+      case 'SECTION': return isNamed(el) ? 'region' : 'generic';
+      case 'FORM': return isNamed(el) ? 'form' : 'generic';
+      default: return 'generic';
     }
   }
   function labelText(el, doc) {
@@ -264,6 +276,11 @@ export const READER_SOURCE = `(function (opts) {
     if (tag === 'IMG') {
       var alt = el.getAttribute('alt');
       if (alt !== null && norm(alt)) return norm(alt);
+    }
+    if (tag === 'FIELDSET') {
+      for (var k = 0; k < el.children.length; k++) {
+        if (el.children[k].tagName === 'LEGEND') return norm(exposedText(el.children[k]));
+      }
     }
     if (tag === 'IFRAME') {
       var ft = norm(el.getAttribute('title'));
@@ -371,7 +388,7 @@ export const READER_SOURCE = `(function (opts) {
     var ap = child.getAttribute('aria-pressed');
     if (ap !== null) states.pressed = ap === 'true';
     // With nothing focused the active element is <body>.
-    if (doc && child === doc.activeElement && (child !== doc.body || child.isContentEditable)) states.focused = true;
+    if (doc && child === child.getRootNode().activeElement && (child !== doc.body || child.isContentEditable)) states.focused = true;
     if (child.getAttribute('aria-readonly') === 'true') states.readonly = true;
     node.states = states;
     var attrs = {};

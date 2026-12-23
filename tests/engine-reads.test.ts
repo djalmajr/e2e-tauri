@@ -29,7 +29,10 @@ type Mode =
   | "text-none"
   | "text-moved"
   | "text-always-moved"
-  | "text-slow";
+  | "text-null"
+  | "text-slow"
+  | "busy"
+  | "frozen";
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 
@@ -41,6 +44,10 @@ function startFakeBridge(mode: Mode): {
 } {
   let pageMark: string | null = null;
   const state = { windowCalls: 0, textCalls: 0, events: [] as string[] };
+  // A busy page leaves the first request of each kind without an answer.
+  const ignored = new Set<string>();
+  const ignores = (kind: string) =>
+    mode === "busy" && !ignored.has(kind) && ignored.add(kind).has(kind);
   server = Bun.serve({
     // On every interface, another process could take 127.0.0.1 on this port.
     hostname: "127.0.0.1",
@@ -88,9 +95,14 @@ function startFakeBridge(mode: Mode): {
             reply("app://localhost/");
             return;
           }
+          if (mode === "frozen" && script.includes("entryPendingCount")) return;
           if (script.includes("__e2eTauriFound || {}")) {
             state.textCalls += 1;
-            if (mode === "text-slow") return;
+            if (mode === "text-slow" || ignores("text")) return;
+            if (mode === "text-null" && state.textCalls === 1) {
+              reply(null);
+              return;
+            }
             // The page loads again between the first tree and its text.
             const moved =
               mode === "text-always-moved" || (mode === "text-moved" && state.textCalls === 1);
@@ -114,6 +126,7 @@ function startFakeBridge(mode: Mode): {
             if (mode !== "mark-ok-never-fresh") pageMark = null;
           }
           if (script.includes(READER_MARKER)) {
+            if (ignores("reader")) return;
             if (mode === "timeout-word-error") {
               fail("execution timeout inside page");
               return;
@@ -138,6 +151,7 @@ function startFakeBridge(mode: Mode): {
             return;
           }
           if (script.includes("window.__e2eTauriPageMark =")) {
+            if (ignores("mark")) return;
             if (mode === "mark-fails") {
               fail("mark write failed");
               return;
@@ -265,6 +279,47 @@ describe("locate/observe timeout classification", () => {
     }
   });
 
+  // Mutations captured: a single request for the tree, the text or the mark.
+  test("a page that is busy for one request is asked again", async () => {
+    const engine = tauri({
+      bridgePort: startFakeBridge("busy").port,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+    });
+    await engine.init!(info);
+    try {
+      const [[heading]] = await Promise.all([
+        engine.locate!(headingExpr, ctx(20_000)),
+        engine.session!.restart!(ctx(20_000)),
+      ]);
+      expect(heading?.text).toBe("Slow heading and its subtitle");
+    } finally {
+      await engine.dispose!({} as never).catch(() => {});
+    }
+  }, 20_000);
+
+  // Mutations captured: waiting for the answer after the cancellation.
+  for (const mode of ["text-slow", "frozen"] as const) test(`cancelling while the page is busy is CANCELLED at once (${mode})`, async () => {
+    const engine = tauri({
+      bridgePort: startFakeBridge(mode).port,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+    });
+    await engine.init!(info);
+    try {
+      const run = new AbortController();
+      setTimeout(() => run.abort(), 100);
+      const started = performance.now();
+      const context = { timeoutMs: 4_000, signal: run.signal } as never;
+      expect(await codeOf(engine.locate!(headingExpr, context))).toBe("CANCELLED");
+      expect(performance.now() - started).toBeLessThan(1_500);
+    } finally {
+      await engine.dispose!({} as never).catch(() => {});
+    }
+  });
+
   // Mutation captured: reading again after the cancellation.
   test("cancelling while the page keeps changing is CANCELLED", async () => {
     const engine = tauri({
@@ -292,6 +347,7 @@ describe("locate/observe timeout classification", () => {
   for (const [mode, text] of [
     ["with-text", "Slow heading and its subtitle"],
     ["text-moved", "Slow heading and its subtitle"],
+    ["text-null", "Slow heading and its subtitle"],
     ["text-none", "Slow heading"],
   ] as const) {
     test(`locate answers with the rendered text, or that of the tree (${mode})`, async () => {
