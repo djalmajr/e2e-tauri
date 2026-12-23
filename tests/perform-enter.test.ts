@@ -14,14 +14,15 @@ afterEach(() => {
   env.restore();
 });
 
-const pressEnter = () =>
+const press = (key: string) =>
   evalInFakeDom<Record<string, unknown>>(
     performScript({
       refId: "n1",
-      action: { kind: "press", key: "Enter" } as never,
-      parsedKey: parsePressKey("Enter"),
+      action: { kind: "press", key } as never,
+      parsedKey: parsePressKey(key),
     }),
   );
+const pressEnter = () => press("Enter");
 
 const input = (type: string) => new FakeEl("input", env.log, { attrs: { type } });
 const button = (attrs: Record<string, string> = {}, disabled = false) =>
@@ -54,6 +55,13 @@ describe("Enter in a form with a submit button", () => {
       ]);
     });
   }
+
+  test("a button of an unknown type is a submit button", () => {
+    const submit = button({ type: "save" });
+    formWith(input("text"), submit);
+    pressEnter();
+    expect(submit.clickCount).toBe(1);
+  });
 
   test("the first submit button counts, not a reset or a plain one", () => {
     const others = [button({ type: "reset" }), button({ type: "button" })];
@@ -110,6 +118,7 @@ describe("Enter in a form without a submit button", () => {
     ["its single text field submits", ["text"], 1],
     ["a number is a text field", ["number"], 1],
     ["checkboxes and dates do not count", ["text", "checkbox", "date"], 1],
+    ["an input of an unknown type is a text field", ["postcode"], 1],
     ["two text fields do not submit", ["text", "text"], 0],
     ["a range does not submit for a text field", ["range", "text"], 0],
     ["a checkbox alone does not submit", ["checkbox"], 0],
@@ -160,6 +169,30 @@ describe("a prevented keypress", () => {
     expect(pressEnter()).toEqual({ ok: true });
     expect(submit.clickCount).toBe(0);
     expect(field.dispatched.map((e) => e.type)).toEqual(["keydown", "keypress", "keyup"]);
+  });
+
+  test("does not insert the character", () => {
+    const field = input("text").stamp("n1");
+    field.handlers = prevent;
+    env.document.body.append(field);
+    expect(press("x")).toEqual({ ok: true });
+    expect(field.value).toBe("");
+  });
+
+  // A browser follows the link on keydown, and select-all is not a character.
+  test("does not stop a link or select-all", () => {
+    const link = new FakeEl("a", env.log, { attrs: { href: "#x" } }).stamp("n1");
+    link.handlers = prevent;
+    env.document.body.append(link);
+    pressEnter();
+    expect(link.clickCount).toBe(1);
+    link.stamp("done");
+
+    const field = new FakeEl("input", env.log, { value: "12345" }).stamp("n1");
+    field.handlers = prevent;
+    env.document.body.append(field);
+    press("ControlOrMeta+a");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 5]);
   });
 
   test("does not click a button", () => {

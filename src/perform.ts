@@ -59,11 +59,12 @@ import type {
  * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
  * never runs the native default, so the defaults below are emulated
  * explicitly or the key is refused with UNSUPPORTED_CAPABILITY —
- * never a silent no-op success. When the dispatched `keydown` or
- * `keypress` is defaultPrevented the emulated default is skipped
- * entirely (activation, insertion, newline, submit, caret moves,
- * deletion, scrolling; after a prevented `keydown`, `keypress` is
- * not dispatched either) and `keyup` still fires — a real browser does the same, so a handler that
+ * never a silent no-op success. When the dispatched `keydown` is
+ * defaultPrevented the emulated default is skipped entirely
+ * (activation, insertion, newline, submit, caret moves, deletion,
+ * scrolling; `keypress` is not dispatched either) and `keyup`
+ * still fires. A defaultPrevented `keypress` skips it too, except
+ * for a link and for select-all — a real browser does the same, so a handler that
  * consumes Enter (mention popup) or Space (keybinding recorder)
  * is not overridden by the engine. Emulated: characters and Space as
  * text insertion in input/textarea/contenteditable; Enter on a
@@ -441,23 +442,18 @@ export const PERFORM_SOURCE = `(function (payload) {
     try { return el.closest ? el.closest('form') : null; } catch (e) { return null; }
   }
   function opensPickerEl(el) { var t = inputTypeOf(el); return t === 'file' || t === 'color'; }
-  function isSubmitButtonEl(el) {
-    if (el.tagName === 'INPUT') { var t = inputTypeOf(el); return t === 'submit' || t === 'image'; }
-    if (el.tagName !== 'BUTTON') return false;
-    var type = String(el.getAttribute('type') || '').toLowerCase();
-    return type !== 'button' && type !== 'reset';
-  }
   // Enter in a field of a form, as WebKit does it. The first submit button is
   // clicked, which does nothing when it is disabled. Without one, the form is
   // submitted only from its single text field; a date is not a text field.
   function submitImplicitly(el, form) {
-    function isTextField(field) { return field.tagName === 'INPUT' && (isTextLikeEl(field) || inputTypeOf(field) === 'number'); }
+    // The type in effect: a button without one submits, and an unknown input is text.
+    function isTextField(field) { return /^(text|search|tel|url|email|password|number)$/.test(field.type); }
     var textFields = 0;
     var all = collectAll();
     for (var i = 0; i < all.length; i++) {
       var control = all[i];
       if ((control.tagName !== 'INPUT' && control.tagName !== 'BUTTON') || formOfEl(control) !== form) continue;
-      if (isSubmitButtonEl(control)) {
+      if (control.type === 'submit' || control.type === 'image') {
         control.click();
         return;
       }
@@ -674,10 +670,14 @@ export const PERFORM_SOURCE = `(function (payload) {
     if (isTab) { try { focusBeforeTab = docOf(el).activeElement; } catch (e) { focusBeforeTab = null; } }
     var prevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', keyInit)) === false;
     // A prevented keydown suppresses the native default -- and with
-    // it keypress -- exactly as in a browser, and so does a prevented
-    // keypress; every emulated default below is gated on it. Keyup
-    // still fires (see the tail).
-    if (withPress && !prevented) prevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit)) === false;
+    // it keypress -- exactly as in a browser; every emulated default
+    // below is gated on it. Keyup still fires (see the tail). A
+    // prevented keypress does the same, except for what a browser does
+    // on keydown already: following a link and selecting all.
+    if (withPress && !prevented) {
+      var pressPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit)) === false;
+      prevented = pressPrevented && !selectAll && !isLinkEl(el);
+    }
     var activateAfterKeyup = false;
     var insertFailed = false;
     var lateError = null;

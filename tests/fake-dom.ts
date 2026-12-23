@@ -195,6 +195,11 @@ interface FakeElOptions {
   readonly animations?: FakeAnimationLike[];
 }
 
+const INPUT_TYPES = new Set(
+  ("button checkbox color date datetime-local email file hidden image month number" +
+    " password radio range reset search submit tel text time url week").split(" "),
+);
+
 export class FakeEl {
   readonly nodeType = 1;
   readonly tagName: string;
@@ -308,6 +313,14 @@ export class FakeEl {
   /** WAAPI surface: the animations currently affecting this element. */
   getAnimations(): FakeAnimationLike[] {
     return this.animations.slice();
+  }
+
+  /** The type in effect, whatever the attribute says. */
+  get type(): string | undefined {
+    const type = (this.getAttribute("type") ?? "").toLowerCase();
+    if (this.tagName === "BUTTON") return /^(reset|button)$/.test(type) ? type : "submit";
+    if (this.tagName !== "INPUT") return undefined;
+    return INPUT_TYPES.has(type) ? type : "text";
   }
 
   get id(): string {
