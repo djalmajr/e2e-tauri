@@ -19,7 +19,7 @@ The package is not on npm yet. Install it from the [GitHub release](https://gith
 
 ```sh
 npm install --save-dev --save-exact e2e@0.26.1
-npm install --save-dev @types/node https://github.com/djalmajr/e2e-tauri/releases/download/v0.2.0/e2e-tauri-0.2.0.tgz
+npm install --save-dev @types/node https://github.com/djalmajr/e2e-tauri/releases/download/v0.3.0/e2e-tauri-0.3.0.tgz
 ```
 
 ## Prepare the app
@@ -201,7 +201,7 @@ The engine refuses ports that are already in use, runs the `build` commands in o
 - `env` can be an object, or a function that receives `dataDir`, an empty folder created for this run, and `bridgePort`.
 - `TAURI_MCP_BRIDGE_PORT` is set for you. Change the port with `bridgePort`.
 - `ports` lists other local ports the app uses, such as a dev server. They must be free before and after the run.
-- The output of the builds and of the app goes to `.tmp/e2e-tauri/<time>/run.log`. Add `.tmp` to your `.gitignore`.
+- The output of the builds and of the app goes to `.tmp/e2e-tauri/<time>/run.log`. The `e2e` CLI writes to `.e2e/`. Add both folders to your `.gitignore`, and to what your linter ignores.
 
 ### `launch`
 
@@ -250,7 +250,7 @@ afterReady: async ({ invoke }) => {
 
 ## In a test
 
-- `app.restart()` reloads the page and keeps its storage. `app.clearState()` clears `localStorage` and `sessionStorage`, then reloads. Neither restarts the Rust side or removes files your app wrote.
+- `app.restart()` opens the page again at its first address and keeps its storage. `app.clearState()` also clears `localStorage` and `sessionStorage`. Neither restarts the Rust side or removes files your app wrote.
 - The `tauri` fixture has `invoke(command, args)`, `evalJs(script)`, `emit(event, payload)` and `resize(width, height)`.
 - `evalJs` returns the value of a script that is one expression. Wrap one that has a `;` inside, or it may return `null` without an error: `evalJs("(() => { const n = 1; return n; })()")`.
 

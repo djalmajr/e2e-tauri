@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { READER_SOURCE } from "../src/reader.ts";
+import { READER_SOURCE, renderedTextScript } from "../src/reader.ts";
 import {
   FakeEl,
   attachFrameDocument,
@@ -134,4 +134,37 @@ describe("the body itself", () => {
     const editor = read()[0]?.children?.[0];
     expect([editor?.role, editor?.text, editor?.states?.focused]).toEqual(["textbox", "Draft", true]);
   });
+});
+
+test("the rendered text of what a read found, in the page and in a frame", () => {
+  const guest = makeFakeFrameDocument(env.log);
+  const frame = attachFrameDocument(
+    new FakeEl("iframe", env.log, { attrs: { title: "Guest" } }),
+    guest,
+  );
+  const buttonWith = (body: FakeEl, innerText?: string) => {
+    const el = new FakeEl("button", env.log, { ownerDocument: body.ownerDocument });
+    el.appendText("Direct");
+    body.append(Object.assign(el, { innerText }));
+  };
+  buttonWith(env.document.body, "All of it");
+  buttonWith(env.document.body);
+  buttonWith(guest.body, "In the frame");
+  env.document.body.append(Object.assign(frame, { innerText: "" }));
+
+  interface Node {
+    ref: { id: string };
+    children?: Node[];
+  }
+  const { nodes } = evalInFakeDom<{ nodes: Node[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+  const ids = [...nodes, ...nodes.flatMap(({ children = [] }) => children)].map(({ ref }) => ref.id);
+  Object.assign(env.document.documentElement, { innerText: "The page" });
+  expect(evalInFakeDom<unknown>(renderedTextScript([...ids, "root", "gone"]))).toEqual([
+    "All of it",
+    null,
+    null,
+    "In the frame",
+    "The page",
+    false,
+  ]);
 });

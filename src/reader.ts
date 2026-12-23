@@ -121,12 +121,16 @@ export const READER_SOURCE = `(function (opts) {
   function norm(s) { return String(s == null ? '' : s).replace(/[ \\t\\r\\n\\u00a0]+/g, ' ').trim(); }
   function cut(s, n) { return s.length > n ? s.slice(0, n) : s; }
   ${ENTRY_ANIM_HELPER}${FRAME_BOX_SOURCE}
+  // What this read found, for the text of the nodes a locator matches. The
+  // root of the tree is the window, which shows the page.
+  var found = g.__e2eTauriFound = { root: document.documentElement };
   function stamp(el) {
     var id = el[REF];
     if (id === undefined) {
       id = 'n' + (g.__e2eTauriNextId++);
       try { el[REF] = id; } catch (e) { Object.defineProperty(el, REF, { value: id, configurable: true }); }
     }
+    found[id] = el;
     return id;
   }
   function styleOf(el, doc) {
@@ -462,6 +466,18 @@ export interface ReaderPayload {
   readonly title: string;
   readonly url: string;
   readonly viewport: { readonly width: number; readonly height: number };
+}
+
+/**
+ * The rendered text of each node of the last read, by id. `null` where there is
+ * none to add: a frame or a field shows none, and an SVG element or the host of
+ * a shadow root does not say. `false` for a node of a page that is gone.
+ */
+export function renderedTextScript(ids: readonly string[]): string {
+  return `(function (ids) {
+  var found = globalThis.__e2eTauriFound || {};
+  return ids.map(function (id) { return id in found && ((found[id] || {}).innerText || null); });
+})(${JSON.stringify(ids)})`;
 }
 
 export function readerScript(nodeCap: number): string {

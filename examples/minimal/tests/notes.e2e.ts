@@ -501,3 +501,34 @@ test("text directly in the body is found", async ({ screen, tauri }) => {
   await expect(screen.getByText("Bare words")).toBeVisible();
   await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
 });
+
+test("the text of an element is all it shows, and queries find where it is", async ({
+  screen,
+  tauri,
+}) => {
+  await tauri.evalJs(`(() => {
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.innerHTML = "<p>1 item · <b>300.0 KB</b></p><p>Accept?</p>"
+      + '<p style="display: none">Later</p><button><span>Save</span></button>';
+    document.body.append(dialog);
+    return "ready";
+  })()`);
+  const dialog = screen.getByRole("dialog");
+  await expect(dialog).toHaveText("1 item · 300.0 KB Accept? Save");
+  await expect(dialog).toContainText("1 item · 300.0 KB");
+  await expect(dialog.getByRole("button", "Save")).toHaveText("Save");
+  await expect(dialog.getByText("300.0 KB")).toHaveCount(1);
+});
+
+for (const kind of ["restart", "clearState"] as const) {
+  test(`${kind} opens the page at its first address`, async ({ app, screen, tauri }) => {
+    const first = await tauri.evalJs("location.href");
+    await tauri.evalJs(`(() => { history.pushState({ open: 1 }, "", "?panel=settings#top"); return "ready"; })()`);
+    expect(await tauri.evalJs("location.href")).not.toBe(first);
+    await app[kind]();
+    expect(await tauri.evalJs("location.href")).toBe(first);
+    expect(await tauri.evalJs("history.state")).toBe(null);
+    await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
+  });
+}

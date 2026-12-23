@@ -7,16 +7,21 @@ import { tauri, type TauriAfterReadyContext } from "../src/index.ts";
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 
-function startFakeBridge(): {
+const FIRST_ADDRESS = "app://localhost/first?a='1'#/notes";
+
+function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   port: number;
   events: string[];
   scripts: string[];
   /** Reads sent while true get no answer. */
   silence: { on: boolean };
+  /** Where the page is; loading the first address brings it back. */
+  site: { current: string };
 } {
   const events: string[] = [];
   const scripts: string[] = [];
   const silence = { on: false };
+  const site = { current: "app://localhost" };
   let pageMark: string | null = null;
   server = Bun.serve({
     // On every interface, another process could take 127.0.0.1 on this port.
@@ -58,9 +63,18 @@ function startFakeBridge(): {
           reply("marked");
           return;
         }
+        if (script.includes("getEntriesByType")) {
+          reply(events.includes("reload") ? "app://localhost/later" : firstAddress);
+          return;
+        }
+        if (script === "location.protocol + '//' + location.host") {
+          reply(site.current);
+          return;
+        }
         if (script.includes("location.reload")) {
           events.push("reload");
           pageMark = null;
+          site.current = "app://localhost";
           reply("reloading");
           return;
         }
@@ -76,7 +90,7 @@ function startFakeBridge(): {
       },
     },
   });
-  return { port: server.port as number, events, scripts, silence };
+  return { port: server.port as number, events, scripts, silence, site };
 }
 
 afterEach(() => {
@@ -244,6 +258,83 @@ async function readyEngine(
   armed = true;
   return engine;
 }
+
+describe("the address of restart and reset", () => {
+  /** What the page is told to do, from `href`. */
+  const reopened = (scripts: string[], href: string, refused = false) => {
+    const script = scripts.findLast((text) => text.includes("location.reload"))!;
+    const calls: unknown[] = [];
+    new Function("history", "location", script)(
+      {
+        replaceState: (...args: unknown[]) => {
+          if (refused) throw new Error("SecurityError");
+          calls.push(["replaceState", ...args]);
+        },
+      },
+      {
+        href,
+        reload: () => calls.push(["reload"]),
+        replace: (address: string) => calls.push(["replace", address]),
+      },
+    );
+    return calls;
+  };
+
+  // Mutation captured: a reload where the app is.
+  for (const kind of ["restart", "reset"] as const) {
+    test(`${kind} opens the page where it was opened first`, async () => {
+      const { port, scripts } = startFakeBridge();
+      const engine = engineWith(port, undefined);
+      await engine.init!(info());
+      await engine.session![kind]!({} as never);
+      expect(reopened(scripts, "app://localhost/other")).toEqual([
+        ["replaceState", null, "", FIRST_ADDRESS],
+        ["reload"],
+      ]);
+      expect(reopened(scripts, "https://example.com/", true)).toEqual([["replace", FIRST_ADDRESS]]);
+      // Only the part after the # differs: replace alone would load nothing.
+      expect(reopened(scripts, "app://localhost/first?a='1'#/other", true)).toEqual([
+        ["replace", FIRST_ADDRESS],
+        ["reload"],
+      ]);
+    });
+  }
+
+  // Mutation captured: a reload that cancels the load of the first address.
+  test("a first address without a # is loaded by going to it", async () => {
+    const { port, scripts } = startFakeBridge("app://localhost/");
+    const engine = engineWith(port, undefined);
+    await engine.init!(info());
+    await engine.session!.restart!({} as never);
+    expect(reopened(scripts, "app://localhost/#/other", true)).toEqual([
+      ["replace", "app://localhost/"],
+    ]);
+  });
+
+  // Mutation captured: asking for the address after the first reload.
+  test("resetOnStart does not change the first address", async () => {
+    const { port, scripts } = startFakeBridge();
+    const engine = engineWith(port, undefined, { resetOnStart: true });
+    await engine.init!(info());
+    await engine.session!.restart!({} as never);
+    expect(reopened(scripts, "app://localhost/other")[0]).toEqual([
+      "replaceState",
+      null,
+      "",
+      FIRST_ADDRESS,
+    ]);
+  });
+
+  // Mutation captured: clearing the storage of the site the page is at.
+  test("reset from another site goes back before it clears the storage", async () => {
+    const { port, events, site } = startFakeBridge();
+    const engine = engineWith(port, open);
+    await engine.init!(info());
+    site.current = "https://example.com";
+    await engine.session!.reset!({} as never);
+    expect(events).toEqual(["open", "reload", "clear", "reload", "open"]);
+  });
+});
 
 // Mutation captured: not looking at the run's signal after the last words.
 test("cancelling the run while a late hook has its last words reports CANCELLED", async () => {
