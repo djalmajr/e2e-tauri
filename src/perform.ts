@@ -921,7 +921,9 @@ export const PERFORM_SOURCE = `(function (payload) {
     for (var cur = el; cur; cur = frameHostOf(docOf(cur))) {
       var origin = originOf(cur);
       var hit = cur.getRootNode().elementFromPoint(at.x - origin.x, at.y - origin.y);
-      if (!cur.contains(hit)) return false;
+      // What a component shows in a slot is not among its button's children.
+      while (hit && hit !== cur) hit = hit.assignedSlot || hit.parentElement || hit.getRootNode().host;
+      if (!hit) return false;
     }
     return true;
   }

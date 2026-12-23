@@ -235,22 +235,43 @@ for (const [where, script] of Object.entries(places)) {
 }
 
 // A person touches what shows of the item. A scroll would close its menu.
-test("an item partly outside the window is touched without scrolling", async ({
-  screen,
-  tauri,
-}) => {
-  await tauri.evalJs(`(() => {
-    const item = document.createElement("button");
+for (const [what, script] of [
+  ["an item", 'item.textContent = "Last item"; document.body.append(item);'],
+  [
+    "an item in a shadow root",
+    `
+    const host = document.createElement("div");
     item.textContent = "Last item";
-    item.style.cssText = "position: absolute; height: 60px; top: " + (innerHeight - 20) + "px";
-    item.onclick = () => { document.querySelector("header").after("Chosen"); };
-    addEventListener("scroll", () => item.remove());
-    document.body.append(item);
-    return "ready";
-  })()`);
-  await screen.getByRole("button", "Last item").tap();
-  expect(await tauri.evalJs('document.body.textContent.includes("Chosen")')).toBe(true);
-});
+    host.attachShadow({ mode: "open" }).append(item);
+    document.body.append(host);`,
+  ],
+  [
+    "an item that shows a slot",
+    `
+    const component = document.createElement("div");
+    component.innerHTML = "<span style='display: block; height: 100%'>Last item</span>";
+    item.ariaLabel = "Last item";
+    item.append(document.createElement("slot"));
+    component.attachShadow({ mode: "open" }).append(item);
+    document.body.append(component);`,
+  ],
+] as const) {
+  test(`${what} partly outside the window is touched without scrolling`, async ({
+    screen,
+    tauri,
+  }) => {
+    await tauri.evalJs(`(() => {
+      const item = document.createElement("button");
+      item.style.cssText = "position: absolute; padding: 0; height: 60px; top: " + (innerHeight - 20) + "px";
+      item.onclick = () => { document.querySelector("header").after("Chosen"); };
+      addEventListener("scroll", () => item.remove());
+      ${script}
+      return "ready";
+    })()`);
+    await screen.getByRole("button", "Last item").tap();
+    expect(await tauri.evalJs('document.body.textContent.includes("Chosen")')).toBe(true);
+  });
+}
 
 test("a page that grows on scroll still gets the tap inside the window", async ({
   screen,

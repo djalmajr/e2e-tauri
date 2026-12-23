@@ -482,13 +482,6 @@ export class FakeEl {
     return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
   }
 
-  contains(other: unknown): boolean {
-    for (let cur = other as FakeEl | null; cur; cur = cur.parentElement) {
-      if (cur === this) return true;
-    }
-    return false;
-  }
-
   getRootNode(): { elementFromPoint(x: number, y: number): FakeEl | null } {
     const doc =
       this.ownerDocument ?? (globalThis as unknown as { document: FakeDocumentLike }).document;
