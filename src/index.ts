@@ -28,6 +28,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   parsePressKey,
   performScript,
+  SCROLL_HEARD_SOURCE,
   throwIfActionError,
   type PerformPayload,
 } from "./perform.ts";
@@ -96,6 +97,20 @@ const within = (bounds: Bounds, limitMs: number): Bounds => ({
   deadline: Math.min(bounds.deadline, Date.now() + limitMs),
 });
 
+/** What bounds a single step. */
+type Budget = Pick<OperationContext, "timeoutMs"> | undefined;
+
+/** The rest of an operation, for its next step. */
+const leftOf = ({ deadline }: Bounds): Budget => {
+  const timeoutMs = deadline - Date.now();
+  if (timeoutMs > 0) return { timeoutMs };
+  throw new EngineError(
+    "OPERATION_TIMEOUT",
+    "tauri engine: no time left in the operation budget",
+    { retryable: false },
+  );
+};
+
 const throwIfCancelled = (signal: AbortSignal | undefined): void => {
   if (signal?.aborted) {
     throw new EngineError("CANCELLED", "tauri engine: operation cancelled", {
@@ -133,6 +148,11 @@ function newRunDir(projectRoot: string): string {
   return dir;
 }
 
+/** How long a pointer action waits for a page that draws no frame. */
+const SCROLL_HEARD_MS = 500;
+/** A page can move the target again as it hears of a scroll. */
+const MAX_SCROLLS = 3;
+
 const ROOT_REF: NodeRef = { id: "root", revision: "" };
 
 export function tauri(
@@ -156,7 +176,7 @@ export function tauri(
 
   const evalBounded = async (
     script: string,
-    context?: OperationContext,
+    context?: Budget,
     timeoutCode:
       | "ENGINE_FAILURE"
       | "ACTION_MAY_HAVE_COMMITTED"
@@ -448,17 +468,39 @@ export function tauri(
     };
   };
 
+  /**
+   * Wait until the page has heard of the scroll that `perform` started. A page
+   * that draws no frame, as behind a locked screen, does not stop the action.
+   */
+  const waitForScroll = async (operation: Bounds): Promise<void> => {
+    const { signal, deadline } = within(operation, SCROLL_HEARD_MS);
+    while (Date.now() < deadline) {
+      await sleep(10);
+      const heard = await cancellable(signal, () =>
+        evalBounded(SCROLL_HEARD_SOURCE, leftOf(operation), "OPERATION_TIMEOUT"),
+      );
+      if (heard === true) return;
+    }
+  };
+
   const runPerform = async (
     payload: PerformPayload,
     ref: NodeRef,
     context?: OperationContext,
   ): Promise<void> => {
-    const result = await evalBounded(
-      performScript(payload),
-      context,
-      "ACTION_MAY_HAVE_COMMITTED",
-    );
-    throwIfActionError(result, ref);
+    const bounds = boundsOf(context ?? {});
+    let budget: Budget = context;
+    for (let scrolls = 0; ; scrolls++) {
+      const result = await evalBounded(
+        performScript({ ...payload, scrolled: scrolls === MAX_SCROLLS }),
+        budget,
+        "ACTION_MAY_HAVE_COMMITTED",
+      );
+      throwIfActionError(result, ref);
+      if (!(result as { scrolled?: boolean }).scrolled) return;
+      await waitForScroll(bounds);
+      budget = leftOf(bounds);
+    }
   };
 
   const toSnapshot = (internal: SnapshotInternal): EngineSnapshot => ({

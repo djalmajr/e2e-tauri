@@ -1,0 +1,144 @@
+import { afterEach, expect, test } from "bun:test";
+import { EngineError } from "e2e/engine";
+import { tauri } from "../src/index.ts";
+import { SCROLL_HEARD_SOURCE } from "../src/perform.ts";
+
+/** A pointer action that scrolls, against a fake bridge: its wait and its end. */
+
+let server: ReturnType<typeof Bun.serve> | null = null;
+
+afterEach(() => {
+  server?.stop(true);
+  server = null;
+});
+
+/**
+ * An engine on a page that scrolls `scrolls` times before the target can be
+ * touched. `onAsk` answers "did you hear of it?".
+ */
+async function pageThatScrolls(
+  onAsk: (times: number) => boolean | "silence",
+  { scrolls = 1, answersActions = true } = {},
+) {
+  const steps: string[] = [];
+  let asked = 0;
+  server = Bun.serve({
+    // On every interface, another process could take 127.0.0.1 on this port.
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req, srv) =>
+      srv.upgrade(req, { data: {} }) ? undefined : new Response("nope", { status: 404 }),
+    websocket: {
+      message(ws, raw) {
+        const { id, command, args } = JSON.parse(String(raw));
+        const reply = (data: unknown) => ws.send(JSON.stringify({ id, success: true, data }));
+        const script: string = args?.script ?? "";
+        if (command === "list_windows") {
+          reply([{ label: "main", title: "Sample App (e2e)" }]);
+        } else if (script === SCROLL_HEARD_SOURCE) {
+          const heard = onAsk(++asked);
+          if (heard === true) steps.push("heard");
+          if (heard !== "silence") reply(heard);
+        } else if (script.includes('"refId":"n1"')) {
+          const acts = scrolls-- <= 0 || script.includes('"scrolled":true');
+          steps.push(acts ? "acted" : "scrolled");
+          if (!acts) reply({ ok: true, scrolled: true });
+          else if (answersActions) reply({ ok: true });
+        } else {
+          reply(true);
+        }
+      },
+    },
+  });
+  const engine = tauri({
+    mode: "attach",
+    bridgePort: server.port!,
+    expectedTitle: "Sample App (e2e)",
+    ready: "true",
+  });
+  await engine.init!({ signal: new AbortController().signal, log: () => {} } as never);
+  const hover = (timeoutMs: number, signal = new AbortController().signal) =>
+    engine.perform!({ id: "n1", revision: "" }, { kind: "hover" }, { timeoutMs, signal } as never);
+  return { steps, hover };
+}
+
+const failure = (work: Promise<unknown>) =>
+  work.then(
+    () => "no failure",
+    (err: EngineError) => err.code,
+  );
+
+test("it acts once, after the page heard of the scroll", async () => {
+  const { steps, hover } = await pageThatScrolls((times) => times === 3);
+  await hover(5_000);
+  expect(steps).toEqual(["scrolled", "heard", "acted"]);
+});
+
+test("without a scroll, it acts at once and only once", async () => {
+  const { steps, hover } = await pageThatScrolls(() => false, { scrolls: 0 });
+  await hover(5_000);
+  expect(steps).toEqual(["acted"]);
+});
+
+test("it scrolls again when the page moved the target, but not forever", async () => {
+  const twice = await pageThatScrolls(() => true, { scrolls: 2 });
+  await twice.hover(5_000);
+  expect(twice.steps).toEqual(["scrolled", "heard", "scrolled", "heard", "acted"]);
+  server?.stop(true);
+
+  const always = await pageThatScrolls(() => true, { scrolls: Infinity });
+  await always.hover(5_000);
+  expect(always.steps.filter((step) => step === "scrolled").length).toBe(3);
+  expect(always.steps.at(-1)).toBe("acted");
+});
+
+test("the wait is taken from the time of the action", async () => {
+  const { steps, hover } = await pageThatScrolls(() => false, { answersActions: false });
+  const started = performance.now();
+  // Half a second to wait for a frame, and the rest for an action without answer.
+  expect(await failure(hover(1_500))).toBe("ACTION_MAY_HAVE_COMMITTED");
+  expect(performance.now() - started).toBeLessThan(1_900);
+  expect(steps).toEqual(["scrolled", "acted"]);
+});
+
+test("a page that draws no frame does not stop it", async () => {
+  const { steps, hover } = await pageThatScrolls(() => false);
+  const started = performance.now();
+  await hover(10_000);
+  expect(steps).toEqual(["scrolled", "acted"]);
+  expect(performance.now() - started).toBeLessThan(3_000);
+});
+
+test("it does not act once its time is up", async () => {
+  const { steps, hover } = await pageThatScrolls(() => false);
+  expect(await failure(hover(200))).toBe("OPERATION_TIMEOUT");
+  expect(steps).toEqual(["scrolled"]);
+});
+
+test("a page that stops answering ends it on time", async () => {
+  const { steps, hover } = await pageThatScrolls(() => "silence");
+  const started = performance.now();
+  expect(await failure(hover(300))).toBe("OPERATION_TIMEOUT");
+  expect(performance.now() - started).toBeLessThan(1_500);
+  expect(steps).toEqual(["scrolled"]);
+});
+
+test("cancelling the wait ends it without acting", async () => {
+  const run = new AbortController();
+  const { steps, hover } = await pageThatScrolls((times) => {
+    if (times === 2) run.abort();
+    return times >= 2 ? "silence" : false;
+  });
+  expect(await failure(hover(10_000, run.signal))).toBe("CANCELLED");
+  expect(steps).toEqual(["scrolled"]);
+});
+
+test("cancelled as the page answers, it does not act", async () => {
+  const run = new AbortController();
+  const { steps, hover } = await pageThatScrolls(() => {
+    run.abort();
+    return true;
+  });
+  expect(await failure(hover(10_000, run.signal))).toBe("CANCELLED");
+  expect(steps).toEqual(["scrolled", "heard"]);
+});

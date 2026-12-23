@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   parsePressKey,
   performScript,
+  SCROLL_HEARD_SOURCE,
 } from "../src/perform.ts";
 import { READER_SOURCE } from "../src/reader.ts";
 import {
@@ -776,22 +777,79 @@ describe("pointer position (executed in-page source)", () => {
     expect(act("tap", link).at(-1)).toEqual(["click", 250, 20]);
   });
 
-  // Mutations captured: scrolling the way the page asks for, which can be slow;
-  // scrolling for a secondary tap, which closes a menu that closes on scroll.
-  test("only taps bring the element into view, and at once", () => {
-    for (const [kind, scrolls] of [
-      ["tap", 1],
-      ["doubleTap", 1],
-      ["secondaryTap", 0],
-      ["hover", 0],
-    ] as const) {
-      const btn = button({ x: 100, y: 40, width: 60, height: 20 });
-      act(kind, btn);
-      expect(btn.scrollIntoViewCalls).toEqual(
-        Array(scrolls).fill({ block: "nearest", behavior: "instant" }),
+  // Mutations captured: an action that acts before the page heard of the scroll,
+  // or never scrolls; a slow scroll; one that reports a scroll without any.
+  for (const kind of ["tap", "doubleTap", "secondaryTap", "hover"]) {
+    test(`${kind}: scrolls to an element outside the window, then acts where it is`, () => {
+      const rect = { x: 100, y: 3_000, width: 60, height: 20 };
+      const btn = button(rect);
+      btn.onScrollIntoView = () => {
+        rect.y = 580;
+      };
+      env.document.body.append(btn.stamp("n1"));
+      const run = () =>
+        evalInFakeDom<unknown>(performScript({ refId: "n1", action: { kind } as never }));
+      const heard = () => evalInFakeDom<unknown>(SCROLL_HEARD_SOURCE);
+
+      expect(run()).toEqual({ ok: true, scrolled: true });
+      expect(btn.scrollIntoViewCalls).toEqual([{ block: "nearest", behavior: "instant" }]);
+      expect(env.log).toEqual([]);
+      expect(heard()).toBe(false);
+      for (const frame of env.frames) frame();
+      expect(heard()).toBe(true);
+
+      expect(run()).toEqual({ ok: true });
+      expect(btn.scrollIntoViewCalls.length).toBe(1);
+      expect(btn.dispatched.length).toBeGreaterThan(0);
+      for (const { clientX, clientY } of btn.dispatched) {
+        expect([clientX, clientY]).toEqual([130, 590]);
+      }
+    });
+
+    test(`${kind}: acts at once on an element that needs no scroll`, () => {
+      expect(act(kind, button({ x: 100, y: 40, width: 60, height: 20 }))).not.toEqual([]);
+      expect(env.frames).toEqual([]);
+      expect(evalInFakeDom<unknown>(SCROLL_HEARD_SOURCE)).toBe(true);
+    });
+  }
+
+  // A menu that closes on scroll would close under the pointer.
+  test("an element partly outside the window is touched on what shows of it", () => {
+    const btn = button({ x: 100, y: 590, width: 60, height: 40 });
+    expect(act("tap", btn).at(-1)).toEqual(["click", 130, 595]);
+    expect(btn.scrollIntoViewCalls).toEqual([]);
+  });
+
+  test("an element with something over it is scrolled to, and touched if that moves nothing", () => {
+    const btn = button({ x: 100, y: 40, width: 60, height: 20 });
+    env.document.body.append(btn.stamp("n1"));
+    env.document.body.append(button({ x: 0, y: 0, width: 800, height: 100 }));
+    const run = (scrolled?: boolean) =>
+      evalInFakeDom<unknown>(
+        performScript({ refId: "n1", action: { kind: "tap" }, scrolled }),
       );
-      env.document.body.children.length = 0;
-    }
+    expect(run()).toEqual({ ok: true });
+    expect(btn.scrollIntoViewCalls.length).toBe(1);
+    expect(run(true)).toEqual({ ok: true });
+    expect(btn.scrollIntoViewCalls.length).toBe(1);
+    expect(btn.clickCount).toBe(2);
+  });
+
+  test("a child of the element counts as the element", () => {
+    const btn = button({ x: 100, y: 40, width: 60, height: 20 });
+    btn.append(new FakeEl("span", env.log, { rect: { x: 100, y: 40, width: 60, height: 20 } }));
+    act("tap", btn);
+    expect(btn.scrollIntoViewCalls).toEqual([]);
+  });
+
+  test("a disabled element is refused before any scroll", () => {
+    const btn = new FakeEl("button", env.log, { disabled: true }).stamp("n1");
+    env.document.body.append(btn);
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({ refId: "n1", action: { kind: "tap" } }),
+    );
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(btn.scrollIntoViewCalls).toEqual([]);
   });
 
   // Mutations captured: a click that stops at a shadow root, or that looks
@@ -847,6 +905,14 @@ describe("tap focus default (defocus blur)", () => {
     input.focus();
     return { input, btn };
   }
+
+  // Mutation captured: a focus that scrolls the page between mousedown and click.
+  test("focus moves without scrolling, as with a mouse", () => {
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(btn);
+    evalInFakeDom(performScript({ refId: "n1", action: { kind: "tap" } }));
+    expect(btn.focusCalls).toEqual([{ preventScroll: true }]);
+  });
 
   test("focus moves after mousedown, not before it", () => {
     const { input, btn } = focusedInputWithButton();

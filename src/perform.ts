@@ -49,7 +49,9 @@ import type {
  * `pointerenter`/`focusin` therefore open on `hover` and on `tap`.
  * Every pointer and mouse event carries the position of the target
  * (`pointOf`), so a menu opens where it was asked for and a page that
- * compares two taps can tell them apart.
+ * compares two taps can tell them apart. A pointer action on an element
+ * that nobody could touch where it is scrolls to it first
+ * (`bringIntoView`).
  *
  * Every synthetic KeyboardEvent carries a US-layout `code`
  * (`codeOfKey`: `KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…)
@@ -181,12 +183,15 @@ export interface PerformPayload {
   readonly refId: string;
   readonly action: LocatorAction;
   readonly parsedKey?: ParsedKey;
+  /** The page has scrolled enough to the target: act where it is. */
+  readonly scrolled?: boolean;
 }
 
 /**
  * In-page action runner. Self-contained string (no backticks/`${}` inside).
  * Returns `{ok:true}` or `{__e2eError, message}`; the engine maps the
- * sentinel to an `EngineError`.
+ * sentinel to an `EngineError`. `{ok:true, scrolled:true}` is a pointer action
+ * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again.
  */
 export const PERFORM_SOURCE = `(function (payload) {
   var REF = Symbol.for('e2e.observation.ref');
@@ -870,7 +875,8 @@ export const PERFORM_SOURCE = `(function (payload) {
       var fired = false;
       var onBlur = function () { fired = true; };
       if (prev && typeof prev.addEventListener === 'function') { try { prev.addEventListener('blur', onBlur); } catch (e) {} }
-      try { target.focus(); } catch (e) {}
+      // A mouse gives the focus without scrolling.
+      try { target.focus({ preventScroll: true }); } catch (e) {}
       if (prev && typeof prev.removeEventListener === 'function') { try { prev.removeEventListener('blur', onBlur); } catch (e) {} }
       if (prev && prev !== target && !fired) {
         try { prev.dispatchEvent(new (evOf(prev, 'FocusEvent'))('blur', { bubbles: false, cancelable: false })); } catch (e) {}
@@ -932,11 +938,36 @@ export const PERFORM_SOURCE = `(function (payload) {
     for (var key in init) all[key] = init[key];
     return el.dispatchEvent(new (evOf(el, name))(type, all));
   }
-  // At once, even in a page with smooth scrolling: the position is read next.
-  // Only taps scroll. The page hears of a scroll after this script, so a menu
-  // opened by a secondary tap would close if it closes on scroll.
+  // Whether the pointer would touch the element, and not something that covers
+  // it or its frame. It is asked at the point where the pointer acts.
+  function isTouchable(el) {
+    var at = pointOf(el);
+    for (var cur = el; cur; cur = frameHostOf(docOf(cur))) {
+      var origin = originOf(cur);
+      var hit = cur.getRootNode().elementFromPoint(at.x - origin.x, at.y - origin.y);
+      // What a component shows in a slot is not among its button's children.
+      while (hit && hit !== cur) hit = hit.assignedSlot || hit.parentElement || hit.getRootNode().host;
+      if (!hit) return false;
+    }
+    return true;
+  }
+  // Whether it scrolled, at once even in a page with smooth scrolling. The page
+  // hears of it only after this script, so a menu opened now would close if it
+  // closes on scroll. The next frame comes after every scroll event, those of
+  // frames and shadow roots included.
   function bringIntoView(el) {
+    function place() {
+      var origin = originOf(el);
+      var r = el.getBoundingClientRect();
+      return (origin.x + r.x) + ' ' + (origin.y + r.y);
+    }
+    var before = place();
     try { el.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } catch (e) {}
+    if (place() === before) return false;
+    var scroll = { heard: false };
+    globalThis.__e2eTauriScroll = scroll;
+    requestAnimationFrame(function () { scroll.heard = true; });
+    return true;
   }
   function movePointerTo(el, at) {
     // Real boundary sequence for a pointer move (see the header).
@@ -1014,13 +1045,12 @@ export const PERFORM_SOURCE = `(function (payload) {
       return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
     }
   }
+  if ((kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'hover') && !payload.scrolled && !isTouchable(el) && bringIntoView(el)) return { ok: true, scrolled: true };
   switch (kind) {
     case 'tap':
-      bringIntoView(el);
       fireClick(el, 1);
       return { ok: true };
     case 'doubleTap':
-      bringIntoView(el);
       fireClick(el, 1);
       fireClick(el, 2);
       firePointer(el, 'MouseEvent', 'dblclick', pointOf(el), { detail: 2 });
@@ -1072,6 +1102,10 @@ export const PERFORM_SOURCE = `(function (payload) {
 export function performScript(payload: PerformPayload): string {
   return `${PERFORM_SOURCE}(${JSON.stringify(payload)})`;
 }
+
+/** Whether the page has heard of the last scroll. A new page has none. */
+export const SCROLL_HEARD_SOURCE =
+  "!globalThis.__e2eTauriScroll || globalThis.__e2eTauriScroll.heard";
 
 /** Map an in-page result sentinel to an EngineError (or undefined = ok). */
 export function throwIfActionError(result: unknown, ref: NodeRef): void {

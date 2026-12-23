@@ -171,6 +171,25 @@ describe("reader: same-origin iframe is read into the tree", () => {
     expect(click).toBeInstanceOf(guest.defaultView.PointerEvent);
   });
 
+  // Mutation captured: comparing the position inside the frame only.
+  test("a scroll that moves only the frame is a scroll too", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
+    const rect = { x: 100, y: 3_000, width: 800, height: 600 };
+    guestFrame(guest, env.document.body, { rect });
+    btn.stamp("n77").onScrollIntoView = () => {
+      rect.y = 0;
+    };
+    const result = evalInFakeDom<unknown>(
+      performScript({ refId: "n77", action: { kind: "tap" } }),
+    );
+    expect(result).toEqual({ ok: true, scrolled: true });
+    expect(btn.dispatched).toEqual([]);
+    evalInFakeDom(performScript({ refId: "n77", action: { kind: "tap" } }));
+    expect(btn.clickCount).toBe(1);
+    expect(btn.scrollIntoViewCalls.length).toBe(1);
+  });
+
   // Mutation captured: the size of the host window as the limit of the frame.
   test("what shows of an element is limited by the frame's own window", () => {
     const guest = makeFrameDoc();
