@@ -12,7 +12,8 @@ const counted = (surface, id, call) => async (...args) => {
     used(surface, name, "ok");
     return value;
   } catch (error) {
-    used(surface, name, "refused");
+    // The page changed in between: the CLI tries again, and no test sees it.
+    if (!(error.code === "NODE_STALE" && error.retryable)) used(surface, name, "refused");
     throw error;
   }
 };
@@ -34,6 +35,15 @@ export default {
       ...target,
       engine: defineEngine({
         ...engine,
+        // It builds and opens the app. `init` says that the app opened.
+        prepare: async (info) => {
+          try {
+            return await engine.prepare(info);
+          } catch (error) {
+            used("opening", opening, "refused");
+            throw error;
+          }
+        },
         init: counted("opening", opening, engine.init),
         perform: counted("action", (_ref, action) => action.kind, engine.perform),
         performAt: counted("action", (_point, action) => `${action.kind} at a point`, engine.performAt),

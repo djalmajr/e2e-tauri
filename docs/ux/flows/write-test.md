@@ -30,7 +30,6 @@ surfaces:
   - fixture:emit
   - fixture:press
   - fixture:resize
-no_surfaces: [opening]
 ---
 
 ## Steps (each step is a CALL in the test + what is seen)
@@ -40,4 +39,4 @@ no_surfaces: [opening]
 3. Tap a point of the page, or send a key to the focus → what is there gets it.
 4. Call a command, send an event or resize the window with the `tauri` fixture → the app answers.
 5. Restart the page or clear its state → it opens at its first address.
-6. Act on what cannot be touched, or send a key that has no faithful equivalent → the test fails with `NOT_ACTIONABLE` or `UNSUPPORTED_CAPABILITY`.
+6. Act on what cannot be touched, or send a key that has no faithful equivalent → the test fails with `ACTION_FAILED` or `UNSUPPORTED_CAPABILITY`.

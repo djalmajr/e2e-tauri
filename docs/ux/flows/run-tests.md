@@ -17,5 +17,5 @@ surfaces:
 1. `e2e run` with the `app` option → builds and opens the app, runs the tests, exit 0.
 2. `e2e run` with the `launch` option → the same, with the app opened by your command.
 3. `e2e run` in `attach` mode, with the app open → exit 0, and the app stays open.
-4. `e2e run` with the port in use → stops and says so, and does not touch the other app.
+4. `e2e run` with the `app` option and the port in use → stops and says so, and does not touch the other app. With `launch`, your command has to refuse it.
 5. Ctrl-C in the middle of a run → the app closes, and the port is free.

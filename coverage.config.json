@@ -22,7 +22,7 @@
       "title": "tauri fixture",
       "list": { "command": ["node", "tools/list-surfaces.mjs", "fixture"] },
       "outcomes": ["ok", "refused"],
-      "files": ["src/index.ts", "src/bridge.ts"]
+      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/bridge.ts"]
     }
   },
   "notMeasured": [
