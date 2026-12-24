@@ -161,6 +161,53 @@ describe("entry transitions are not read as hidden", () => {
     expect(names).toContain("Always Visible");
   });
 
+  for (const state of ["popoverOpen", "modal"] as const) {
+    test(`what is in the top layer (${state}) is read inside an opacity-0 element`, () => {
+      const wrap = env.document.body.append(new FakeEl("div", env.log, { opacity: "0" }));
+      wrap.append(menuItem("Unseen"));
+      const layer = wrap.append(new FakeEl("div", env.log)).append(new FakeEl("div", env.log));
+      layer[state] = true;
+      layer.append(menuItem("Open"));
+      layer.append(new FakeEl("div", env.log, { opacity: "0" })).append(menuItem("Unseen inside"));
+      wrap.append(menuItem("Unseen after"));
+      env.document.body.append(menuItem("Always Visible"));
+      expect(readNames()).toEqual(["Open", "Always Visible"]);
+
+      layer[state] = false;
+      expect(readNames()).toEqual(["Always Visible"]);
+      layer[state] = true;
+      env.document.documentElement.opacity = "0";
+      expect(readNames()).toEqual(["Open"]);
+      env.document.documentElement.opacity = "1";
+      layer.opacity = "0";
+      expect(readNames()).toEqual(["Always Visible"]);
+    });
+  }
+
+  test("a webview that does not know :popover-open still reads an open modal", () => {
+    const wrap = env.document.body.append(new FakeEl("div", env.log, { opacity: "0" }));
+    const dialog = wrap.append(new FakeEl("div", env.log));
+    dialog.append(menuItem("Open"));
+    dialog.matches = (selector) => {
+      if (selector !== ":modal") throw new SyntaxError(selector);
+      return true;
+    };
+    expect(readNames()).toEqual(["Open"]);
+  });
+
+  for (const [opacities, truncated] of [[["0"], false], [["1"], true], [["1", "0"], true]] as const) {
+    test(`a read cut deep in elements of opacity ${opacities.join(" and ")} is ${truncated ? "incomplete" : "complete"}`, () => {
+      for (const opacity of opacities) {
+        let el = env.document.body.append(new FakeEl("div", env.log, { opacity }));
+        for (let depth = 0; depth < 60; depth++) el = el.append(new FakeEl("div", env.log));
+        el.append(menuItem("Deep"));
+      }
+      env.document.body.append(menuItem("Always Visible"));
+      expect(readNames()).toEqual(["Always Visible"]);
+      expect(evalInFakeDom<object>(`${READER_SOURCE}({nodeCap: 800})`)).toMatchObject({ truncated });
+    });
+  }
+
   test("a transform-only transition on an opacity-0 element stays hidden", () => {
     const wrap = new FakeEl("div", env.log, {
       opacity: "0",

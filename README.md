@@ -260,6 +260,7 @@ afterReady: async ({ invoke }) => {
 
 - One window per target, and one worker: tests share the app and run one after another.
 - Actions are events sent to the page, not system input. Keys whose effect cannot be reproduced faithfully are refused with `UNSUPPORTED_CAPABILITY` instead of doing something else.
+- `hover` and taps send pointer events but do not turn on CSS `:hover`, so what only a `:hover` rule shows stays hidden.
 - On macOS, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.

@@ -149,11 +149,12 @@ export const READER_SOURCE = `(function (opts) {
     if (el.hidden) return true;
     if (el.getAttribute('aria-hidden') === 'true') return true;
     var st = styleOf(el, doc);
+    return !!st && st.display === 'none';
+  }
+  // The element and what is in it, except what is open in the top layer.
+  function isTransparent(el, doc) {
+    var st = styleOf(el, doc);
     if (!st) return false;
-    if (st.display === 'none') return true;
-    // Computed opacity 0 (self; ancestors prune the descent in
-    // buildInto, so an opacity-0 wrapper excludes its whole subtree,
-    // including same-origin frame contents reached through it).
     // Any positive opacity -- a mid-transition value included --
     // stays visible. Entry exceptions: an element still carrying
     // data-starting-style (presence has not removed it yet) or with
@@ -166,6 +167,13 @@ export const READER_SOURCE = `(function (opts) {
       return true;
     }
     return false;
+  }
+  // An open popover or modal dialog is drawn over the page, without the
+  // opacity of what it is in.
+  function isInTopLayer(el) {
+    return [':popover-open', ':modal'].some(function (state) {
+      try { return el.matches(state); } catch (e) { return false; }
+    });
   }
   // The CLI calls an image 'image', also when a test asks for 'img'.
   function explicitRole(el) {
@@ -326,19 +334,29 @@ export const READER_SOURCE = `(function (opts) {
     return out;
   }
   function buildInto(el, into, depth, doc, box, frameDepth) {
-    if (depth > 48) { truncated = true; return; }
+    // Leaving out what nobody sees does not make the read incomplete.
+    if (depth > 48) { truncated = truncated || !faded; return; }
     var kids = childElements(el);
     for (var i = 0; i < kids.length; i++) {
       if (truncated && count >= cap) return;
       visit(kids[i], into, depth, doc, box, frameDepth);
     }
   }
+  // Whether the element being visited is inside a transparent one.
+  var faded = false;
   function visit(child, into, depth, doc, box, frameDepth) {
     var tag = child.tagName;
     if (!tag || SKIP[tag]) return;
     if (tag === 'INPUT' && (child.getAttribute('type') || '').toLowerCase() === 'hidden') return;
     if (isHidden(child, doc)) return;
-    if (isInvisible(child, doc)) {
+    var around = faded;
+    faded = isTransparent(child, doc) || (around && !isInTopLayer(child));
+    visitShown(child, into, depth, doc, box, frameDepth);
+    faded = around;
+  }
+  function visitShown(child, into, depth, doc, box, frameDepth) {
+    var tag = child.tagName;
+    if (faded || isInvisible(child, doc)) {
       // Its children, not the document of a frame: nothing there can be seen.
       buildInto(child, into, depth + 1, doc, box, frameDepth);
       return;
@@ -426,6 +444,7 @@ export const READER_SOURCE = `(function (opts) {
   function visitPage(doc, into, depth, box, frameDepth) {
     var html = doc.documentElement;
     if (!html || isHidden(html, doc)) return;
+    faded = isTransparent(html, doc);
     visit(doc.body || html, into, depth - 1, doc, box, frameDepth);
   }
   var roots = [];
