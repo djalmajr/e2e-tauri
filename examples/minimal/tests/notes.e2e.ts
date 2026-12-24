@@ -1,3 +1,4 @@
+import { ABSENT, FOUND, SHOW_FRAGMENTS } from "./fragments";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, test as base } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
@@ -388,6 +389,16 @@ test("images are found by their role", async ({ screen, tauri }) => {
   })()`);
   await expect(screen.getByRole("image", "Logo")).toBeVisible();
   await expect(screen.getByRole("img", "Chart")).toBeVisible();
+});
+
+test("elements have the name and the role they have in a browser", async ({ screen, tauri }) => {
+  await tauri.evalJs(SHOW_FRAGMENTS);
+  for (const [, role, name] of FOUND) {
+    await expect(screen.getByRole(role as never, name, { exact: true })).toHaveCount(1);
+  }
+  for (const [, role, name] of ABSENT) {
+    await expect(screen.getByRole(role as never, name, { exact: true })).toHaveCount(0);
+  }
 });
 
 // What a real Enter does in a WKWebView, for each focused input and its form.
