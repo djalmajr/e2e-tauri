@@ -484,6 +484,40 @@ test("a tap in an editor puts the caret, and two select the word", async ({ scre
   expect(await text()).toBe("aaaa Y cccc");
 });
 
+test("a field that was typed in sends change when it is left, or with Enter", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const box = document.createElement("div");
+    box.innerHTML = '<input aria-label="Watched"><button>Elsewhere</button><output></output>';
+    const [field, , seen] = box.children;
+    for (const type of ["change", "focusout"]) field.addEventListener(type, () => seen.append(type + " " + field.value + ". "));
+    document.body.append(box);
+    return "ready";
+  })()`);
+  const field = screen.getByRole("textbox", "Watched");
+  await field.fill("one");
+  await screen.getByRole("button", "Elsewhere").tap();
+  await expect(screen.getByText("change one. focusout one.")).toBeVisible();
+  await field.tap();
+  await tauri.press("s");
+  await tauri.press("Enter");
+  await tauri.press("Tab");
+  await expect(screen.getByText(/^change one\. focusout one\. change \w+\. focusout \w+\.$/)).toBeVisible();
+});
+
+test("a code goes over its fields, one digit in each", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const box = document.createElement("div");
+    box.innerHTML = [1, 2, 3].map((n) => '<input class="digit" maxlength="1" aria-label="Digit ' + n + '">').join("");
+    for (const field of box.children) field.addEventListener("input", () => field.nextElementSibling?.focus());
+    document.body.append(box);
+    return "ready";
+  })()`);
+  await screen.getByRole("textbox", "Digit 1").fill("1234");
+  for (const [n, digit] of [[1, "1"], [2, "2"], [3, "3"]] as const) {
+    await expect(screen.getByRole("textbox", `Digit ${n}`)).toHaveValue(digit);
+  }
+});
+
 test("a component that keeps the pointer is told when it goes up", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     const thumb = document.createElement("button");

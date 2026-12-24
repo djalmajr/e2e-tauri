@@ -292,6 +292,44 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (desc && desc.set) desc.set.call(el, value);
     else el.value = value;
   }
+  // A person who leaves a field, or presses Enter in it, causes a 'change' when
+  // what was typed is new. What is being edited is kept on the page, since each
+  // action is a script of its own.
+  function willEdit(el) {
+    var edit = globalThis.__e2eTauriEdit;
+    if (edit && edit.el === el) {
+      // WebKit starts again from what the page puts in the field.
+      if (!isBlink && edit.shown !== String(el.value)) edit.before = String(el.value);
+      return;
+    }
+    if (edit) stopEdit(edit);
+    edit = { el: el, before: String(el.value), shown: null, leave: function () { sendChange(el); } };
+    globalThis.__e2eTauriEdit = edit;
+    // The page can take the focus away by itself. WebKitGTK sends no blur.
+    LEAVING.forEach(function (type) { el.addEventListener(type, edit.leave, true); });
+  }
+  var LEAVING = ['blur', 'focusout'];
+  function stopEdit(edit) {
+    globalThis.__e2eTauriEdit = null;
+    LEAVING.forEach(function (type) { edit.el.removeEventListener(type, edit.leave, true); });
+  }
+  function didEdit(el) {
+    globalThis.__e2eTauriEdit.shown = String(el.value);
+  }
+  function sendChange(el) {
+    var edit = globalThis.__e2eTauriEdit;
+    if (!edit || edit.el !== el) return;
+    var value = String(el.value);
+    var isNew = value !== edit.before && (isBlink || value === edit.shown);
+    stopEdit(edit);
+    if (isNew) el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
+  }
+  // Whether the field has room for more, in place of what is selected.
+  function hasRoom(el, text) {
+    if (!(el.maxLength >= 0) || !(isTextLikeEl(el) || el.tagName === 'TEXTAREA')) return true;
+    var c = caretOf(el);
+    return c.value.length - (c.end - c.start) + text.length <= el.maxLength;
+  }
   // What was typed so far in a field that shows only what is complete: its value
   // is empty after '-' or '1.', and the next character has to come after them.
   var typedSoFar = null;
@@ -303,7 +341,13 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     return true;
   }
   function insertAtCursor(el, ch) {
-    if (/^(number|email)$/.test(inputTypeOf(el))) return insertInStrictField(el, ch);
+    if (isCEEl(el)) return insertInField(el, ch);
+    willEdit(el);
+    var isIn = /^(number|email)$/.test(inputTypeOf(el)) ? insertInStrictField(el, ch) : insertInField(el, ch);
+    didEdit(el);
+    return isIn;
+  }
+  function insertInField(el, ch) {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       var start = (typeof el.selectionStart === 'number') ? el.selectionStart : el.value.length;
       var end = (typeof el.selectionEnd === 'number') ? el.selectionEnd : start;
@@ -331,7 +375,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       if (el.value === '') return true;
       try { el.select(); } catch (e) {}
       if (!fireInput(el, 'beforeinput', 'deleteContentBackward', null)) return true;
+      willEdit(el);
       nativeSet(el, '');
+      didEdit(el);
       try { el.selectionStart = el.selectionEnd = 0; } catch (e) {}
       announceClear(el);
       return true;
@@ -411,8 +457,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return el.dispatchEvent(new (evOf(el, 'InputEvent'))(type, { bubbles: true, cancelable: type === 'beforeinput', composed: true, data: data, inputType: inputType }));
     } catch (e) { return true; }
   }
-  // The engine of WebView2, which differs from WebKit in a few defaults.
-  var isBlink = /Chrome\\//.test(navigator.userAgent || '');
+  // The engine of WebView2, which differs from WebKit in a few defaults. An app
+  // can choose the user agent, so this is asked of the engine itself.
+  var isBlink = 'webkitRequestFileSystem' in window;
   function isFixed(el) { return (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && el.readOnly === true; }
   function announceClear(el) {
     // Announce a landed clear the way a deletion input event does,
@@ -433,6 +480,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return true;
     }
     var proceed = fireInput(el, 'beforeinput', 'insertText', ch);
+    if (proceed && !hasRoom(el, ch)) {
+      fire('keyup');
+      return true;
+    }
     var inserted = proceed === false;
     if (!inserted) inserted = insertAtCursor(el, ch);
     // Only announce an insertion the editor actually took (its own
@@ -443,8 +494,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     fire('keyup');
     return inserted;
   }
+  function takesText(el) { return isEditable(el) && (isTextLikeEl(el) || isCEEl(el) || inputTypeOf(el) === 'number'); }
   function typeText(el, text, replace) {
     moveFocus(el);
+    var isFocused = focusedEl() === el;
     if (replace) {
       if (!clearValue(el)) return false;
       // Only a clear the editor took is announced; a refused
@@ -456,6 +509,13 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var chars = Array.from(text);
     for (var i = 0; i < chars.length; i++) {
       if (!typeChar(el, chars[i])) return false;
+      // The keys go where the page puts the focus, as in a code with one field
+      // for each digit. Where no text goes, the rest is lost.
+      var now = focusedEl();
+      if (!isFocused || now === el) continue;
+      if (!takesText(now)) return true;
+      el = now;
+      typedSoFar = null;
     }
     return true;
   }
@@ -531,18 +591,22 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var isBreak = text === String.fromCharCode(10);
     var inputType = isBreak ? 'insertLineBreak' : 'insertText';
     var data = isBreak ? null : text;
-    if (!fireInput(el, 'beforeinput', inputType, data)) return true;
+    if (!fireInput(el, 'beforeinput', inputType, data) || !hasRoom(el, text)) return true;
     var insertedOk = insertAtCursor(el, text);
     if (insertedOk) fireInput(el, 'input', inputType, data);
     return insertedOk === true;
   }
   // A person who moves the caret causes no 'select' event, and a script does.
   function hideNextSelect(el) {
+    // Without a selection to read, as in an e-mail, there is no caret to move.
+    if (typeof el.selectionStart !== 'number') return;
     function hide(event) {
+      stop();
       if (el.selectionStart === el.selectionEnd) event.stopImmediatePropagation();
     }
+    function stop() { el.removeEventListener('select', hide, true); }
     el.addEventListener('select', hide, true);
-    setTimeout(function () { el.removeEventListener('select', hide, true); }, 100);
+    setTimeout(stop, 100);
   }
   function setCaret(el, start, end) {
     try {
@@ -566,7 +630,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var from = c.start === c.end && back ? Math.max(0, c.start - 1) : c.start;
     var to = c.start === c.end && !back ? Math.min(c.value.length, c.end + 1) : c.end;
     if (from === to || !fireInput(el, 'beforeinput', inputType, null)) return;
+    willEdit(el);
     nativeSet(el, c.value.slice(0, from) + c.value.slice(to));
+    didEdit(el);
     setCaret(el, from, from);
     fireInput(el, 'input', inputType, null);
   }
@@ -636,13 +702,16 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (nv > max) nv = base + Math.floor((max - base) / step + 1e-9) * step;
     if (nv < min) nv = min;
     // A value out of the limits does not go back into them the other way.
-    if (el.value !== '' && (/^Arrow(Up|Right)$/.test(keyName) ? nv < cur : /^Arrow/.test(keyName) && nv > cur)) return true;
+    if (el.value !== '' && (/^Arrow(Up|Right)$/.test(keyName) ? cur > max : /^Arrow/.test(keyName) && cur < min)) return true;
     // Without the tail of 0.1 + 0.2, and with every digit of a large number.
     var next = String(Number(nv.toFixed(Math.max(decimalsOf(step), decimalsOf(base)))));
     if (next === String(el.value)) return true;
     nativeSet(el, next);
     try { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true, composed: true })); } catch (e) {}
-    try { el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true })); } catch (e) {}
+    // An arrow is a change by itself, whatever the page makes of the value.
+    var edit = globalThis.__e2eTauriEdit;
+    if (edit && edit.el === el) stopEdit(edit);
+    el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
     return true;
   }
   function frameHostOf(doc) {
@@ -780,6 +849,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     return list[step > 0 ? 0 : list.length - 1] || null;
   }
+  function opens(el, other) {
+    var button = el.querySelector('[popovertarget="' + other.id.replace(/"/g, '') + '"]');
+    return !!button && button.getAttribute('popovertargetaction') !== 'hide';
+  }
   // Escape closes what is open on top: a popover that is not manual, or else
   // the modal dialog, which hears of it first and can refuse.
   function closeOnTop(el) {
@@ -792,9 +865,11 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     // The one that opened last: what is inside another comes after it in the
     // page, and what a button in another opens can be anywhere.
     var popover = open.filter(function (el) {
-      return !open.some(function (other) { return other !== el && other.id && el.querySelector('[popovertarget="' + other.id.replace(/"/g, '') + '"]'); });
-    }).pop();
+      return !open.some(function (other) { return other !== el && other.id && opens(el, other); });
+    }).pop() || open.pop();
     if (popover) { popover.hidePopover(); return; }
+    // One that is not modal closes only when it says so.
+    if (!modal) modal = all.filter(function (el) { return el.tagName === 'DIALOG' && el.open && /^(any|closerequest)$/.test(el.getAttribute('closedby') || ''); }).pop();
     if (!modal || modal.getAttribute('closedby') === 'none') return;
     if (modal.dispatchEvent(new (evOf(modal, 'Event'))('cancel', { cancelable: true }))) modal.close();
   }
@@ -868,7 +943,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
           moveFocus(tabTarget);
           var landedTab = null;
           try { landedTab = tabTarget.getRootNode().activeElement; } catch (e) { landedTab = null; }
-          if (landedTab !== tabTarget) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
+          if (landedTab !== tabTarget && focusedEl() === el) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
         }
       }
     } else if (selectAll) {
@@ -888,6 +963,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         } else if (el.tagName === 'TEXTAREA') {
           insertTextWithEvents(el, String.fromCharCode(10));
         } else if (el.tagName === 'INPUT') {
+          sendChange(el);
           var form = formOfEl(el);
           if (form) submitImplicitly(el, form);
         }
@@ -898,7 +974,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       if (!prevented) {
         // In WebView2 the first Escape empties a search.
         if (isBlink && inputTypeOf(el) === 'search' && el.value && !isFixed(el)) {
+          willEdit(el);
           nativeSet(el, '');
+          didEdit(el);
           el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true, composed: true }));
           el.dispatchEvent(new (evOf(el, 'Event'))('search', { bubbles: true }));
         } else closeOnTop(el);
@@ -1057,6 +1135,14 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     };
     var leaving = ['blur', 'focusout'];
     var entering = ['focus', 'focusin'];
+    if (hadFocus) {
+      sendChange(prev);
+      // The page can choose another place for the focus when it hears of it, or
+      // take the field away, which leaves the focus nowhere.
+      var chosen = focusedEl();
+      if (chosen !== prev && takesFocusEvents(chosen)) return;
+      hadFocus = chosen === prev;
+    }
     each(hadFocus ? prev : null, leaving, 'addEventListener');
     each(target, entering, 'addEventListener');
     try {
@@ -1226,15 +1312,17 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   }
   // The point stays for the whole sequence: the pointer is where it went down,
   // even when the page moves the element.
-  function fireClick(el, count, at) {
+  function fireClick(el, count, at, isKept) {
     movePointerTo(el, at);
     withCapture(el, at, function (settle) {
       // A page that refuses the pointer gets no mouse events, and no focus moves.
       var mouse = firePointer(el, 'PointerEvent', 'pointerdown', at, { buttons: 1, pressure: 0.5 });
       if (mouse && firePointer(el, 'MouseEvent', 'mousedown', at, { detail: count, buttons: 1 })) {
         var before = focusedEl();
+        forgetSelection(el);
         moveFocusForTap(el);
-        if (!keepsSelection(before)) putCaretAt(el, at, count);
+        isKept = isKept || keepsSelection(before);
+        if (!isKept) putCaretAt(el, at, count);
       }
       firePointer(settle() || el, 'PointerEvent', 'pointerup', at);
       settle(true);
@@ -1242,6 +1330,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     });
     // A dispatched click would activate it.
     if (!isInDisabledControl(el)) firePointer(el, 'PointerEvent', 'click', at, { detail: count });
+    return isKept;
   }
   // The other button: it gives the focus too. Windows opens the menu when the
   // button goes up, and the other systems when it goes down.
@@ -1249,11 +1338,14 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var late = /^Win/.test(navigator.platform || '');
     function menu() { firePointer(el, 'PointerEvent', 'contextmenu', at, { button: 2, buttons: late ? 0 : 2 }); }
     movePointerTo(el, at);
-    var mouse = firePointer(el, 'PointerEvent', 'pointerdown', at, { button: 2, buttons: 2, pressure: 0.5 });
-    if (!mouse || firePointer(el, 'MouseEvent', 'mousedown', at, { button: 2, buttons: 2, detail: 1 })) moveFocusForTap(el);
-    if (!late) menu();
-    firePointer(el, 'PointerEvent', 'pointerup', at, { button: 2 });
-    if (mouse) firePointer(el, 'MouseEvent', 'mouseup', at, { button: 2, detail: 1 });
+    withCapture(el, at, function (settle) {
+      var mouse = firePointer(el, 'PointerEvent', 'pointerdown', at, { button: 2, buttons: 2, pressure: 0.5 });
+      if (!mouse || firePointer(el, 'MouseEvent', 'mousedown', at, { button: 2, buttons: 2, detail: 1 })) moveFocusForTap(el);
+      if (!late) menu();
+      firePointer(settle() || el, 'PointerEvent', 'pointerup', at, { button: 2 });
+      settle(true);
+      if (mouse) firePointer(el, 'MouseEvent', 'mouseup', at, { button: 2, detail: 1 });
+    });
     if (late) menu();
   }
   // A slider or a drag asks to keep the pointer, which a browser grants only to
@@ -1281,6 +1373,12 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     } finally {
       for (var name in own) proto[name] = own[name];
     }
+  }
+  // A field without the focus remembers what was selected in it, and WebView2
+  // brings that back: it would look as if the page had just selected it.
+  function forgetSelection(el) {
+    var field = isBlink ? tapFocusTarget(el) : null;
+    if (field && field !== focusedEl() && isTextLikeEl(field)) setCaret(field, field.selectionStart, field.selectionStart);
   }
   // Whether the field that this tap gave the focus to selected its text by
   // itself, as with select() on focus. WebKit loses that selection to the click.
@@ -1360,11 +1458,11 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var point = payload.point;
     if (kind === 'hover') movePointerTo(el, point || pointOf(el));
     else if (kind === 'secondaryTap') fireSecondaryClick(el, point || pointOf(el));
-    else fireClick(el, 1, point || pointOf(el));
+    else var isKept = fireClick(el, 1, point || pointOf(el));
     if (kind === 'doubleTap') {
       // The first tap can put something else under the pointer.
       var second = point ? elementAt(point) || el : el;
-      fireClick(second, 2, point || pointOf(second));
+      fireClick(second, 2, point || pointOf(second), isKept);
       firePointer(second, 'MouseEvent', 'dblclick', point || pointOf(second), { detail: 2 });
     }
     return { ok: true };
