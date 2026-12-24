@@ -465,6 +465,54 @@ test("a tap puts the caret where it is, and two select the word", async ({ scree
   expect(await tauri.evalJs(`document.querySelector("#line").value`)).toBe("aaaa Y cccc");
 });
 
+test("a tap in an editor puts the caret, and two select the word", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend",
+      '<div id="editor" contenteditable role="textbox" aria-label="Editor" style="font: 20px monospace; width: 14ch; white-space: nowrap">aaaa bbbb cccc</div>');
+    return "ready";
+  })()`);
+  const editor = screen.getByRole("textbox", "Editor");
+  const text = () => tauri.evalJs(`document.querySelector("#editor").textContent.replace(/\\u00a0/g, " ")`);
+  await editor.tap();
+  await tauri.press("X");
+  expect(await text()).toMatch(/^aaaa b+Xb+ cccc$/);
+  await editor.doubleTap();
+  await tauri.press("Y");
+  expect(await text()).toBe("aaaa Y cccc");
+});
+
+test("a component that keeps the pointer is told when it goes up", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const thumb = document.createElement("button");
+    thumb.textContent = "Thumb";
+    const seen = document.createElement("output");
+    thumb.addEventListener("pointerdown", ({ pointerId }) => thumb.setPointerCapture(pointerId));
+    for (const type of ["gotpointercapture", "pointerup", "lostpointercapture"]) {
+      thumb.addEventListener(type, ({ pointerId }) => seen.append(type + " " + thumb.hasPointerCapture(pointerId) + ". "));
+    }
+    document.body.append(thumb, seen);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Thumb").tap();
+  await expect(screen.getByText("gotpointercapture true. pointerup true. lostpointercapture false.")).toBeVisible();
+});
+
+test("Escape in a search with text does what the webview does", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend",
+      '<dialog aria-label="Palette"><input type="search" aria-label="Find" value="abc"></dialog>');
+    document.querySelector("dialog[aria-label=Palette]").showModal();
+    return "ready";
+  })()`);
+  await screen.getByRole("searchbox", "Find").press("Escape");
+  // WebView2 empties the field first, and the next Escape closes the dialog.
+  if (process.platform === "win32") {
+    await expect(screen.getByRole("searchbox", "Find")).toHaveValue("");
+    await tauri.press("Escape");
+  }
+  await expect(screen.getByRole("dialog", "Palette")).toHaveCount(0);
+});
+
 test("elements have the name and the role they have in a browser", async ({ screen, tauri }) => {
   await tauri.evalJs(SHOW_FRAGMENTS);
   for (const [, role, name] of FOUND) {

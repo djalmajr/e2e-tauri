@@ -29,7 +29,11 @@ export class FakeEvent {
   readonly view: unknown;
   readonly composed: boolean;
   readonly detail: number;
+  readonly cancelable: boolean;
   readonly buttons: number;
+  readonly button: number;
+  readonly pressure: number;
+  readonly pointerId: number;
   readonly pointerType: string;
   readonly isPrimary: boolean;
   defaultPrevented = false;
@@ -53,7 +57,11 @@ export class FakeEvent {
     this.view = init.view ?? null;
     this.composed = init.composed === true;
     this.detail = typeof init.detail === "number" ? init.detail : 0;
+    this.cancelable = init.cancelable === true;
     this.buttons = Number(init.buttons ?? 0);
+    this.button = Number(init.button ?? 0);
+    this.pressure = Number(init.pressure ?? 0);
+    this.pointerId = Number(init.pointerId ?? 0);
     this.pointerType = String(init.pointerType ?? "");
     this.isPrimary = init.isPrimary === true;
   }
@@ -593,6 +601,22 @@ export class FakeEl {
 
   requestSubmit(): void {
     this.submitCount++;
+  }
+
+  contains(other: FakeEl | null): boolean {
+    for (let cur = other; cur; cur = cur.parentElement) if (cur === this) return true;
+    return false;
+  }
+
+  /** Only `[attribute="value"]`. */
+  querySelector(selector: string): FakeEl | null {
+    const [, name, value] = /^\[([\w-]+)="(.*)"\]$/.exec(selector) ?? [];
+    if (name === undefined) throw new Error(`not modeled: ${selector}`);
+    for (const child of this.children) {
+      const found = child.getAttribute(name) === value ? child : child.querySelector(selector);
+      if (found) return found;
+    }
+    return null;
   }
 
   closest(selector: string): FakeEl | null {
