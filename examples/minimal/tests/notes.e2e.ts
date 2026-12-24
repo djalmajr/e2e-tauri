@@ -503,6 +503,40 @@ test("a tap puts the caret in an editor of a web component too", async ({ screen
   expect(await text()).toBe("aaaa Y cccc");
 });
 
+test("a tap in a text of many lines puts the caret in the line it touches", async ({ screen, tauri }) => {
+  // The text is there before the field is in the page, as a framework does it.
+  await tauri.evalJs(`(() => {
+    const area = (name) => '<textarea rows="3" aria-label="' + name + '" style="font: 20px monospace; width: 14ch">first\\nsecond\\nthird</textarea>';
+    const box = document.createElement("div");
+    box.innerHTML = area("In the page") + "<div></div>";
+    document.body.append(box);
+    box.lastChild.attachShadow({ mode: "open" }).innerHTML = area("In a component");
+    return "ready";
+  })()`);
+  for (const name of ["In the page", "In a component"]) {
+    const area = screen.getByRole("textbox", name);
+    await area.tap();
+    await tauri.press("X");
+    await expect(area).toHaveValue(/^first\n(?=.*X)[secondX]+\nthird$/);
+  }
+});
+
+test("a field that the page locks for a moment gets the whole text", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const field = document.createElement("input");
+    field.ariaLabel = "Checked";
+    field.addEventListener("input", () => {
+      field.readOnly = true;
+      if (field.value !== "abcd") setTimeout(() => { field.readOnly = false; }, 20);
+    });
+    document.body.append(field);
+    return "ready";
+  })()`);
+  const field = screen.getByRole("textbox", "Checked");
+  await field.fill("abcdef");
+  await expect(field).toHaveValue("abcd");
+});
+
 test("a field that was typed in sends change when it is left, or with Enter", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     const box = document.createElement("div");

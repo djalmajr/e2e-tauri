@@ -204,6 +204,8 @@ export interface PerformPayload {
  * Returns `{ok:true}` or `{__e2eError, message}`; the engine maps the
  * sentinel to an `EngineError`. `{ok:true, scrolled:true}` is a pointer action
  * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again.
+ * `{ok:true, left}` is a typing that the page stopped by locking the field: what
+ * is left can be sent again as a `keyboard-type` with `isRest`.
  */
 export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   var REF = Symbol.for('e2e.observation.ref');
@@ -469,8 +471,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   }
   function typeChar(el, ch) {
     function fire(type) { return fireKey(el, type, ch, {}); }
-    // A page that prevents the key keeps the character out: not a refusal.
-    if (!fire('keydown') || !fire('keypress')) {
+    // A page that prevents the key, or locks the field when it hears of it,
+    // keeps the character out: not a refusal.
+    if (!fire('keydown') || !fire('keypress') || !isEditable(el)) {
       fire('keyup');
       return true;
     }
@@ -495,6 +498,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     return inserted;
   }
   function takesText(el) { return isEditable(el) && (isTextLikeEl(el) || isCEEl(el) || inputTypeOf(el) === 'number'); }
+  var leftToType = '';
+  function typed() { return leftToType ? { ok: true, left: leftToType } : { ok: true }; }
   function typeText(el, text, replace) {
     moveFocus(el);
     var isFocused = focusedEl() === el;
@@ -508,8 +513,12 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     var chars = Array.from(text);
     for (var i = 0; i < chars.length; i++) {
-      // The page can lock the field, as when a code is complete.
-      if (i > 0 && !isEditable(el)) return true;
+      // The page can lock the field, as when a code is complete. It can also be
+      // for a moment, which no script of the page ends while this one runs.
+      if (!isEditable(el)) {
+        if (isFocused) leftToType = chars.slice(i).join('');
+        return true;
+      }
       if (!typeChar(el, chars[i])) return false;
       // The keys go where the page puts the focus, as in a code with one field
       // for each digit. Where no text goes, the rest is lost.
@@ -708,14 +717,17 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     // Without the tail of 0.1 + 0.2, and with every digit of a large number.
     var next = String(Number(nv.toFixed(Math.max(decimalsOf(step), decimalsOf(base)))));
     if (next === String(el.value)) return true;
+    var edit = globalThis.__e2eTauriEdit;
+    var isTyped = !!edit && edit.el === el;
+    if (isTyped) willEdit(el);
+    // Nor is it back at the start in WebKit when the field was emptied.
+    var isBack = isTyped && next === edit.before && (isBlink || el.value !== '');
     nativeSet(el, next);
     try { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true, composed: true })); } catch (e) {}
     // An arrow is a change by itself, whatever the page makes of the value. After
     // typing it ends the same change, which is none when it goes back to the start.
-    var edit = globalThis.__e2eTauriEdit;
-    var isTyped = !!edit && edit.el === el;
     if (isTyped) stopEdit(edit);
-    if (isTyped && next === edit.before) return true;
+    if (isBack) return true;
     el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
     return true;
   }
@@ -1432,6 +1444,15 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var doc = docOf(field);
     var root = field.getRootNode();
     try {
+      // WebKit counts from the start of the line in a text that was there before
+      // the field was in the page. Written again, it counts from the start.
+      if (!isBlink && field.tagName === 'TEXTAREA' && /\\n/.test(field.value)) {
+        var text = field.value;
+        var scrolled = field.scrollTop;
+        nativeSet(field, text + ' ');
+        nativeSet(field, text);
+        field.scrollTop = scrolled;
+      }
       // What is in a shadow root is found only by who names the root.
       var hit = doc.caretPositionFromPoint ? doc.caretPositionFromPoint(here.x, here.y, root.host ? { shadowRoots: [root] } : {}) : null;
       if (isCEEl(field)) {
@@ -1483,9 +1504,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   }
   if (kind === 'keyboard-type') {
     var target = focusedEl();
+    if (action.isRest && !takesText(target)) return { ok: true, left: action.text };
     if (!isEditable(target)) return err('NOT_ACTIONABLE', 'keyboard.type: no editable element has focus (activeElement is ' + (target ? target.tagName : 'none') + ')');
     if (!typeText(target, String(action.text || ''), !!action.replace)) return err('UNSUPPORTED_CAPABILITY', 'keyboard.type: text insertion into this contenteditable was refused by the editor (insertText failed)');
-    return { ok: true };
+    return typed();
   }
   if (kind === 'keyboard-press') {
     var kt = focusedEl() || document.body;
@@ -1525,7 +1547,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     case 'fill':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
       if (!typeText(el, String(action.value == null ? '' : action.value), true)) return err('UNSUPPORTED_CAPABILITY', 'fill: text insertion into this contenteditable was refused by the editor (insertText failed)');
-      return { ok: true };
+      return typed();
     case 'clear':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
       moveFocus(el);

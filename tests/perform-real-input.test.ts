@@ -264,6 +264,16 @@ describe("change", () => {
       act(add("button"), { kind: "tap" });
       expect([typed, arrows, page, heard]).toEqual([typed, arrows, page, [...changes]]);
     }
+    // WebKit starts again from what the page wrote, or from a field with nothing.
+    for (const [run, changes] of [[inWebKit, 1], [inWebView2, 0]] as const) {
+      for (const how of ["written", "emptied"]) {
+        const el = add("input", { type: "number", value: "1" }, { value: "1" });
+        if (how === "written") el.addEventListener("input", () => { if (el.value === "5") el.value = "0"; });
+        run(() => act(el, how === "written" ? { kind: "fill", value: "5" } : { kind: "clear" }));
+        run(() => press(el, "ArrowUp"));
+        expect([how, el.value, sent(el, "change").length]).toEqual([how, "1", changes]);
+      }
+    }
     // Without typing, there and back are two.
     const el = add("input", { type: "number", value: "1" }, { value: "1" });
     press(el, "ArrowUp");
@@ -280,11 +290,33 @@ describe("change", () => {
     for (const how of ["disabled", "readOnly"] as const) {
       const el = field("", 0);
       el.addEventListener("input", () => { if (el.value.length === 2) (el as unknown as Extra)[how] = true; });
-      expect(act(el, { kind: "fill", value: "abcd" })).toEqual({ ok: true });
+      expect(act(el, { kind: "fill", value: "abcd" })).toEqual({ ok: true, left: "cd" });
       expect([how, el.value]).toEqual([how, "ab"]);
       // Nor does it hear of the keys that are left.
       expect(sent(el, "keydown").length).toBe(2);
+      const goOn = () => act(el, { kind: "keyboard-type", text: "cd", isRest: true });
+      expect(goOn()).toEqual({ ok: true, left: "cd" });
+      (el as unknown as Extra)[how] = false;
+      expect([goOn(), el.value]).toEqual([{ ok: true }, "abcd"]);
     }
+    // What is left goes to the focus, which this field does not have.
+    const hidden = field("", 0);
+    hidden.focus = () => {};
+    hidden.addEventListener("input", () => { (hidden as unknown as Extra).readOnly = true; });
+    expect(act(hidden, { kind: "fill", value: "ab" })).toEqual({ ok: true });
+    // It goes only where text goes, and there has to be a field to begin with.
+    const box = add("input", { type: "checkbox" });
+    env.document.activeElement = box;
+    expect(act(box, { kind: "keyboard-type", text: "cd", isRest: true })).toEqual({ ok: true, left: "cd" });
+    env.document.activeElement = env.document.body;
+    expect(act(box, { kind: "keyboard-type", text: "cd" })).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+  });
+
+  test("a field that is locked when a key goes down does not take it", () => {
+    const el = field("", 0);
+    el.addEventListener("keydown", (e) => { if ((e as unknown as { key: string }).key === "c") (el as unknown as Extra).readOnly = true; });
+    expect(act(el, { kind: "fill", value: "abcd" })).toEqual({ ok: true, left: "d" });
+    expect(el.value).toBe("ab");
   });
 
   test("WebView2 counts from the first value, also when the page writes in between", () => {
@@ -1089,6 +1121,29 @@ describe("the pointer", () => {
     editor.append(paragraph);
     act(paragraph, { kind: "tap" });
     expect(env.document.activeElement).toBe(editor);
+  });
+
+  test("WebKit counts in a text of many lines only after it is written again", () => {
+    const tap = (run: typeof inWebKit, tag: string, text: string) => {
+      const el = add(tag, {}, { value: text });
+      el.selectionStart = el.selectionEnd = text.length;
+      const written: string[] = [];
+      let value = text;
+      Object.defineProperty(el, "value", { get: () => value, set: (next: string) => { written.push(next); value = next; (el as unknown as Extra).scrollTop = 0; } });
+      (el as unknown as Extra).scrollTop = 40;
+      const doc = env.document as unknown as Extra;
+      doc.caretPositionFromPoint = () => ({ offsetNode: el, offset: written.length > 0 ? 8 : 2 });
+      try {
+        run(() => act(el, { kind: "tap" }));
+      } finally {
+        delete doc.caretPositionFromPoint;
+      }
+      expect([value, (el as unknown as Extra).scrollTop, sent(el, "input").length]).toEqual([text, 40, 0]);
+      return [el.selectionStart, written.length];
+    };
+    expect(tap(inWebKit, "textarea", "first\nsecond")).toEqual([8, 2]);
+    expect(tap(inWebKit, "textarea", "only one line")).toEqual([2, 0]);
+    expect(tap(inWebView2, "textarea", "first\nsecond")).toEqual([2, 0]);
   });
 
   test("two taps where there is no word select nothing", () => {
