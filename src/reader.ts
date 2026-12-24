@@ -334,7 +334,8 @@ export const READER_SOURCE = `(function (opts) {
     return out;
   }
   function buildInto(el, into, depth, doc, box, frameDepth) {
-    if (depth > 48) { truncated = true; return; }
+    // Leaving out what nobody sees does not make the read incomplete.
+    if (depth > 48) { truncated = truncated || !faded; return; }
     var kids = childElements(el);
     for (var i = 0; i < kids.length; i++) {
       if (truncated && count >= cap) return;

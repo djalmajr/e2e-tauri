@@ -608,14 +608,14 @@ for (const [kind, open] of [["popover", "showPopover"], ["modal dialog", "showMo
     await tauri.evalJs(`(() => {
       const actions = document.createElement("div");
       actions.style.opacity = "0";
-      actions.innerHTML = '<button>Add</button><${kind === "popover" ? "div popover" : "dialog"} id="menu"><button>Rename</button></${kind === "popover" ? "div" : "dialog"}>';
+      actions.innerHTML = '<button>Unseen</button><${kind === "popover" ? "div popover" : "dialog"} id="menu"><button>Rename</button></${kind === "popover" ? "div" : "dialog"}>';
       document.body.append(actions);
       const menu = document.getElementById("menu");
       menu.querySelector("button").addEventListener("click", ({ target }) => { target.textContent = "Renamed"; });
       menu.${open}();
       return "ready";
     })()`);
-    await expect(screen.getByRole("button", "Add")).toBeHidden();
+    await expect(screen.getByRole("button", "Unseen")).toBeHidden();
     await screen.getByRole("button", "Rename").tap();
     await expect(screen.getByRole("button", "Renamed")).toBeVisible();
     await tauri.evalJs(`document.getElementById("menu").${open === "showModal" ? "close" : "hidePopover"}(), "ready"`);

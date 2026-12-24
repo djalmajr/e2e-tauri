@@ -178,6 +178,32 @@ describe("entry transitions are not read as hidden", () => {
       layer[state] = true;
       env.document.documentElement.opacity = "0";
       expect(readNames()).toEqual(["Open"]);
+      env.document.documentElement.opacity = "1";
+      layer.opacity = "0";
+      expect(readNames()).toEqual(["Always Visible"]);
+    });
+  }
+
+  test("a webview that does not know :popover-open still reads an open modal", () => {
+    const wrap = env.document.body.append(new FakeEl("div", env.log, { opacity: "0" }));
+    const dialog = wrap.append(new FakeEl("div", env.log));
+    dialog.append(menuItem("Open"));
+    dialog.matches = (selector) => {
+      if (selector !== ":modal") throw new SyntaxError(selector);
+      return true;
+    };
+    expect(readNames()).toEqual(["Open"]);
+  });
+
+  for (const opacity of ["0", "1"]) {
+    test(`a read cut deep in an element of opacity ${opacity} is ${opacity === "0" ? "complete" : "incomplete"}`, () => {
+      let el = env.document.body.append(new FakeEl("div", env.log, { opacity }));
+      for (let depth = 0; depth < 60; depth++) el = el.append(new FakeEl("div", env.log));
+      el.append(menuItem("Deep"));
+      env.document.body.append(menuItem("Always Visible"));
+      expect(readNames()).toEqual(["Always Visible"]);
+      const { truncated } = evalInFakeDom<{ truncated: boolean }>(`${READER_SOURCE}({nodeCap: 800})`);
+      expect(truncated).toBe(opacity === "1");
     });
   }
 
