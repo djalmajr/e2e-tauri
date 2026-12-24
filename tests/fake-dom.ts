@@ -254,6 +254,8 @@ const INPUT_TYPES = new Set(
     " password radio range reset search submit tel text time url week").split(" "),
 );
 
+export const WEBKITGTK_FOCUS_EVENTS = ["focus", "focusin", "focusout"] as const;
+
 export class FakeEl {
   readonly nodeType = 1;
   readonly tagName: string;
@@ -477,11 +479,23 @@ export class FakeEl {
     return !event.defaultPrevented;
   }
 
+  /**
+   * The focus events the webview sends by itself. By default, those of the
+   * Tauri WebKitGTK build, which leaves `blur` out. They are not in the log,
+   * which has what the script sends.
+   */
+  static focusEvents: readonly string[] = WEBKITGTK_FOCUS_EVENTS;
+
+  #webviewSends(...types: string[]): void {
+    for (const type of types) {
+      if (!FakeEl.focusEvents.includes(type)) continue;
+      const event = new FakeEvent(type);
+      this.handlers[type]?.(event);
+      for (const fn of (this.listeners[type] ?? []).slice()) fn(event);
+    }
+  }
+
   blur(): void {
-    // Mirrors the Tauri WebKitGTK build: blur() moves focus to <body>
-    // firing no 'blur' event (only 'focusout', which this fake does
-    // not model); the perform source synthesizes the missing 'blur'
-    // when its probe sees the webview fired none.
     const doc =
       this.ownerDocument ??
       (
@@ -489,7 +503,9 @@ export class FakeEl {
           document: { activeElement: FakeEl | null; body: FakeEl };
         }
       ).document;
-    if (doc.activeElement === this) doc.activeElement = doc.body;
+    if (doc.activeElement !== this) return;
+    doc.activeElement = doc.body;
+    this.#webviewSends("blur", "focusout");
   }
 
   scrollBy(opts: { top?: number; left?: number }): void {
@@ -528,6 +544,7 @@ export class FakeEl {
     const doc =
       this.ownerDocument ??
       (globalThis as { document: { activeElement: FakeEl | null } }).document;
+    const prev = doc.activeElement;
     // Each root names the element that has the focus, or the host around it.
     let holder: FakeEl = this;
     for (let root = this.#root(); root; root = holder.#root()) {
@@ -535,6 +552,12 @@ export class FakeEl {
       holder = root.host;
     }
     doc.activeElement = holder;
+    if (prev === this) return;
+    if (prev) prev.#webviewSends("blur", "focusout");
+    // A page that passed the focus on in between ends the rest.
+    for (const type of ["focus", "focusin"]) {
+      if (doc.activeElement === holder) this.#webviewSends(type);
+    }
   }
 
   /** Browser-like: a control disabled by its fieldset ignores it. */
@@ -668,6 +691,7 @@ export interface FakeDomEnv {
 }
 
 export function installFakeDom(): FakeDomEnv {
+  FakeEl.focusEvents = WEBKITGTK_FOCUS_EVENTS;
   // A fresh fake page has no pointer anywhere: drop any hover target
   // a previous test in this process parked on the shared global.
   delete (globalThis as unknown as Record<string, unknown | undefined>)

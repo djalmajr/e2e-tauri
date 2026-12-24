@@ -234,7 +234,7 @@ The engine connects to an app that is already open on `bridgePort`, and never st
 | `mode` | `"spawn"` | `"attach"` to use an app that is already open |
 | `bridgePort` | `9323` | Port of the test app. 9223, the plugin's default, is refused: it belongs to the app you run by hand |
 | `bridgeHost` | `"127.0.0.1"` | Host of the bridge. `app` accepts only the default |
-| `windowLabel` | `"main"` | Window to test |
+| `windowLabel` | `"main"` | Label of the window to test. Its capability file needs `"mcp-bridge:default"` too |
 | `resetOnStart` | `false` | Clear the page's storage before the first test |
 | `startTimeoutMs` | `600000` | Time for the builds and the start |
 | `readyTimeoutMs` | `30000` | Time to connect, for the page to be ready, and for `afterReady`. After a reload, the page gets at most 30 seconds |
@@ -252,6 +252,8 @@ afterReady: async ({ invoke }) => {
 
 - `app.restart()` opens the page again at its first address and keeps its storage. `app.clearState()` also clears `localStorage` and `sessionStorage`. Neither restarts the Rust side or removes files your app wrote.
 - The `tauri` fixture has `invoke(command, args)`, `evalJs(script)`, `emit(event, payload)`, `press(key)` and `resize(width, height)`.
+- `tauri.emit` reaches every window of the app, as `app.emit` in Rust does.
+- `tauri.resize` sets the size of the window. On macOS the page can be a title bar shorter.
 - `tauri.press("Tab")` sends a key to whatever has the focus. `press` on a locator focuses that element first.
 - `screen.tapAt({ x, y })` taps a point of the page, such as the area around a dialog. It does not scroll.
 - `evalJs` returns the value of a script that is one expression. Wrap one that has a `;` inside, or it may return `null` without an error: `evalJs("(() => { const n = 1; return n; })()")`.
@@ -261,7 +263,7 @@ afterReady: async ({ invoke }) => {
 - One window per target, and one worker: tests share the app and run one after another.
 - Actions are events sent to the page, not system input. Keys whose effect cannot be reproduced faithfully are refused with `UNSUPPORTED_CAPABILITY` instead of doing something else.
 - `hover` and taps send pointer events but do not turn on CSS `:hover`, so what only a `:hover` rule shows stays hidden.
-- On macOS, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
+- On macOS and Windows, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.
 - Content of an iframe from another origin is not read.

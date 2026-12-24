@@ -4,6 +4,10 @@ import { defineEngine } from "e2e/engine";
 import { used } from "../../tools/coverage/report-surface.mjs";
 import config from "./e2e.config.ts";
 
+/** The page changed in between, and the CLI tries again; or the run stopped. */
+const isRefusal = ({ code, retryable }) =>
+  code !== "CANCELLED" && !(code === "NODE_STALE" && retryable);
+
 /** The same function, which also says how each call ended. */
 const counted = (surface, id, call) => async (...args) => {
   const name = typeof id === "string" ? id : id(...args);
@@ -12,8 +16,7 @@ const counted = (surface, id, call) => async (...args) => {
     used(surface, name, "ok");
     return value;
   } catch (error) {
-    // The page changed in between: the CLI tries again, and no test sees it.
-    if (!(error.code === "NODE_STALE" && error.retryable)) used(surface, name, "refused");
+    if (isRefusal(error)) used(surface, name, "refused");
     throw error;
   }
 };
@@ -40,7 +43,7 @@ export default {
           try {
             return await engine.prepare(info);
           } catch (error) {
-            used("opening", opening, "refused");
+            if (isRefusal(error)) used("opening", opening, "refused");
             throw error;
           }
         },

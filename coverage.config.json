@@ -27,6 +27,11 @@
   },
   "notMeasured": [
     {
+      "surface": "action",
+      "ids": ["hover at a point", "secondaryTap at a point", "keyboard press"],
+      "reason": "no locator or screen method calls them: the CLI sends the hover and the key only in the steps of a model, and never the secondary tap; the unit tests cover them"
+    },
+    {
       "platform": "page",
       "reason": "almost all of it is text that runs inside the page of the app, where the coverage of Bun does not reach; see the actions of a test"
     }

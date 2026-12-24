@@ -21,12 +21,14 @@ import type {
  * native mousedown focus default (skipped when mousedown was
  * defaultPrevented: focus moves to the target's nearest focusable
  * ancestor, or the previously focused element blurs to `<body>`
- * when there is none) → pointerup → mouseup → click. The focus
- * move probes whether the webview fired `blur` on the previous
- * element: WebKitGTK in the Tauri build fires `focusout` but never
- * `blur` on a programmatic focus change, so the engine synthesizes
- * the missing `blur` exactly then — a webview that fires `blur`
- * natively never sees a duplicate.
+ * when there is none) → pointerup → mouseup → click.
+ *
+ * Every focus move (`moveFocus`) listens for the events the webview
+ * fires and sends what it left out: WebView2 fires none while the
+ * window is behind the others, and some builds of WebKitGTK fire
+ * `focusout` but no `blur`. After a webview that fired any of them,
+ * only that `blur` is sent: the page may have moved the focus again,
+ * and the webview announced that too.
  *
  * On a contenteditable, insertion is `execCommand('insertText')`
  * only: when the editor refuses it, the action fails with
@@ -420,7 +422,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     return inserted;
   }
   function typeText(el, text, replace) {
-    try { el.focus(); } catch (e) {}
+    moveFocus(el);
     if (replace) {
       if (!clearValue(el)) return false;
       // Only a clear the editor took is announced (above); a refused
@@ -768,7 +770,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         if (!tabTarget) lateError = unsupportedPress(rawKey, el, 'no ' + (mods.shiftKey ? 'previous' : 'next') + ' focusable element in tab order');
         else if (hasInertSelfOrAncestor(tabTarget)) lateError = err('NOT_ACTIONABLE', 'press: Tab target is inside an inert subtree; refusing to focus it');
         else {
-          try { tabTarget.focus(); } catch (e) {}
+          moveFocus(tabTarget);
           var landedTab = null;
           try { landedTab = tabTarget.getRootNode().activeElement; } catch (e) { landedTab = null; }
           if (landedTab !== tabTarget) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
@@ -930,26 +932,52 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     return null;
   }
-  function moveFocusForTap(el) {
-    var target = hasInertSelfOrAncestor(el) ? null : tapFocusTarget(el);
+  // With nothing focused the active element is <body>, which gets no focus
+  // events unless it is an editor.
+  function takesFocusEvents(el) {
+    return !!el && (el !== docOf(el).body || el.isContentEditable === true);
+  }
+  // Gives the focus to an element, or takes it away with none, and sends what
+  // the webview did not: a window behind the others can leave events out.
+  function moveFocus(target, options) {
     var prev = focusedEl();
-    // With nothing focused the active element is <body>, which gets no blur
-    // unless it is an editor.
-    var hadFocus = !!prev && (prev !== docOf(prev).body || prev.isContentEditable);
-    if (target ? prev === target : !hadFocus || prev === el) return;
-    var fired = false;
-    var onBlur = function () { fired = true; };
-    if (hadFocus) prev.addEventListener('blur', onBlur);
+    var hadFocus = takesFocusEvents(prev);
+    if (target ? prev === target : !hadFocus) return;
+    var heard = {};
+    var hear = function (event) { heard[event.type] = true; };
+    var each = function (el, types, method) {
+      if (el) types.forEach(function (type) { el[method](type, hear); });
+    };
+    var leaving = ['blur', 'focusout'];
+    var entering = ['focus', 'focusin'];
+    each(hadFocus ? prev : null, leaving, 'addEventListener');
+    each(target, entering, 'addEventListener');
     try {
-      // A mouse gives the focus without scrolling.
-      if (target) target.focus({ preventScroll: true });
+      if (target) target.focus(options);
       else prev.blur();
     } catch (e) {}
-    if (!hadFocus) return;
-    prev.removeEventListener('blur', onBlur);
-    if (fired) return;
-    var next = target && docOf(target) === docOf(prev) ? target : null;
-    prev.dispatchEvent(new (evOf(prev, 'FocusEvent'))('blur', { bubbles: false, cancelable: false, relatedTarget: next }));
+    each(hadFocus ? prev : null, leaving, 'removeEventListener');
+    each(target, entering, 'removeEventListener');
+    var webviewSends = Object.keys(heard).length > 0;
+    var now = focusedEl();
+    if (now === prev) return;
+    var next = takesFocusEvents(now) ? now : null;
+    var send = function (el, other, types) {
+      var related = other && docOf(other) === docOf(el) ? other : null;
+      types.forEach(function (type) {
+        if (heard[type] || (webviewSends && type !== 'blur')) return;
+        el.dispatchEvent(new (evOf(el, 'FocusEvent'))(type, { bubbles: type === 'focusin' || type === 'focusout', cancelable: false, composed: true, relatedTarget: related }));
+      });
+    };
+    if (hadFocus) send(prev, next, leaving);
+    // A page that hears the blur can move the focus again.
+    if (target && next && focusedEl() === next) send(next, hadFocus ? prev : null, entering);
+  }
+  function moveFocusForTap(el) {
+    var target = hasInertSelfOrAncestor(el) ? null : tapFocusTarget(el);
+    if (!target && focusedEl() === el) return;
+    // A mouse gives the focus without scrolling.
+    moveFocus(target, { preventScroll: true });
   }
   function ancestorChainOf(el) {
     var chain = [];
@@ -1152,7 +1180,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return actWithPointer(el);
     case 'focus':
       if (hasInertSelfOrAncestor(el)) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' is inside an inert subtree and cannot receive focus');
-      try { el.focus(); } catch (e) {}
+      moveFocus(el);
       if (el.getRootNode().activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
     case 'scrollIntoView':
@@ -1165,7 +1193,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return { ok: true };
     case 'clear':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
-      try { el.focus(); } catch (e) {}
+      moveFocus(el);
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
       announceClear(el);
       return { ok: true };
@@ -1178,7 +1206,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         // Any other non-focusable target dispatches to itself as
         // at baseline (shortcut/scroll containers).
       }
-      if (!hasInertSelfOrAncestor(pressTarget)) { try { pressTarget.focus(); } catch (e) {} }
+      if (!hasInertSelfOrAncestor(pressTarget)) moveFocus(pressTarget);
       return execPress(pressTarget, payload.parsedKey);
     }
     case 'swipe':

@@ -671,6 +671,7 @@ export function tauri(
             resolved.bridgeHost,
             resolved.bridgePort,
             Math.min(2_000, Math.max(250, deadline - Date.now())),
+            resolved.windowLabel,
           );
           break;
         } catch (err) {
@@ -890,9 +891,8 @@ export function tauri(
             emit: async (event: string, payload: unknown = null) =>
               requireClient().emit(event, payload),
             press: async (key: string) => pressFocused(key),
-            resize: async (width: number, height: number) => {
-              await requireClient().send("resize_window", { width, height, logical: true });
-            },
+            resize: async (width: number, height: number) =>
+              requireClient().resize(width, height),
           } satisfies TauriFixture,
           {
             evalJs: { kind: "resource" },

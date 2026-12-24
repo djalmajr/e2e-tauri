@@ -996,6 +996,128 @@ describe("pointer position (executed in-page source)", () => {
   });
 });
 
+describe("focus events the webview leaves out", () => {
+  const FOCUS_EVENTS = ["focus", "focusin", "blur", "focusout"];
+
+  function twoFields(): { first: FakeEl; second: FakeEl } {
+    const first = new FakeEl("input", env.log, { attrs: { type: "text" }, value: "x" }).stamp("n1");
+    const second = new FakeEl("input", env.log, { attrs: { type: "text" }, value: "y" }).stamp("n2");
+    env.document.body.append(first);
+    env.document.body.append(second);
+    first.focus();
+    return { first, second };
+  }
+  const sentTo = (el: FakeEl) =>
+    el.dispatched.map(({ type }) => type).filter((type) => FOCUS_EVENTS.includes(type));
+  const act = (refId: string, action: Record<string, unknown>) =>
+    evalInFakeDom(
+      performScript({
+        refId,
+        action: action as never,
+        ...(typeof action.key === "string" ? { parsedKey: parsePressKey(action.key) } : {}),
+      }),
+    );
+
+  // WebView2 sends none while its window is behind the others.
+  // Mutation captured: a plain `el.focus()` in any of these actions.
+  for (const [name, refId, action] of [
+    ["focus", "n2", { kind: "focus" }],
+    ["tap", "n2", { kind: "tap" }],
+    ["fill", "n2", { kind: "fill", value: "z" }],
+    ["clear", "n2", { kind: "clear" }],
+    ["press", "n2", { kind: "press", key: "Home" }],
+    ["Tab", "n1", { kind: "press", key: "Tab" }],
+  ] as const) {
+    test(`${name}: all four are sent, once and in the order of a browser`, () => {
+      const { first, second } = twoFields();
+      FakeEl.focusEvents = [];
+      expect(act(refId, action)).toEqual({ ok: true });
+      expect(env.document.activeElement).toBe(second);
+      expect(sentTo(first)).toEqual(["blur", "focusout"]);
+      expect(sentTo(second)).toEqual(["focus", "focusin"]);
+      const order = env.log.filter((line) => /:(blur|focus)/.test(line));
+      expect(order).toEqual(["INPUT:blur", "INPUT:focusout", "INPUT:focus", "INPUT:focusin"]);
+      const eventOf = (el: FakeEl, type: string) => el.dispatched.find((event) => event.type === type);
+      expect(eventOf(first, "blur")?.relatedTarget).toBe(second);
+      expect(eventOf(second, "focusin")?.relatedTarget).toBe(first);
+      // A listener on the document hears only the two that bubble, and one
+      // outside a shadow root only what is composed.
+      const flags = [...first.dispatched, ...second.dispatched]
+        .filter(({ type }) => FOCUS_EVENTS.includes(type))
+        .map(({ type, bubbles, composed }) => [type, bubbles, composed]);
+      expect(flags).toEqual([
+        ["blur", false, true],
+        ["focusout", true, true],
+        ["focus", false, true],
+        ["focusin", true, true],
+      ]);
+    });
+  }
+
+  test("a webview that sends them all gets none from the engine", () => {
+    const { first, second } = twoFields();
+    FakeEl.focusEvents = FOCUS_EVENTS;
+    expect(act("n2", { kind: "focus" })).toEqual({ ok: true });
+    expect([...sentTo(first), ...sentTo(second)]).toEqual([]);
+  });
+
+  // Mutation captured: sending what the asked element did not hear to the one
+  // the page chose, which the webview had told already.
+  for (const [name, mover, type] of [
+    ["the field that loses it", "first", "blur"],
+    ["the field that gets it", "second", "focus"],
+  ] as const) {
+    test(`a webview that sends them gets none when ${name} passes the focus on`, () => {
+      const fields = twoFields();
+      const third = new FakeEl("input", env.log, { attrs: { type: "text" } });
+      env.document.body.append(third);
+      FakeEl.focusEvents = FOCUS_EVENTS;
+      fields[mover].handlers[type] = () => third.focus();
+      act("n2", { kind: "tap" });
+      expect(env.document.activeElement).toBe(third);
+      expect([fields.first, fields.second, third].flatMap(sentTo)).toEqual([]);
+    });
+  }
+
+  test("a host that passes the focus to a field inside it: the field gets the events", () => {
+    const { first } = twoFields();
+    const host = new FakeEl("div", env.log, { attrs: { tabindex: "0" } }).stamp("n3");
+    const inner = host.appendToShadow(new FakeEl("input", env.log, { attrs: { type: "text" } }));
+    env.document.body.append(host);
+    host.focus = () => inner.focus();
+    FakeEl.focusEvents = [];
+    act("n3", { kind: "focus" });
+    expect(sentTo(first)).toEqual(["blur", "focusout"]);
+    expect(sentTo(host)).toEqual([]);
+    expect(sentTo(inner)).toEqual(["focus", "focusin"]);
+  });
+
+  test("an element that already has the focus gets none", () => {
+    const { first } = twoFields();
+    FakeEl.focusEvents = [];
+    expect(act("n1", { kind: "focus" })).toEqual({ ok: true });
+    expect(sentTo(first)).toEqual([]);
+  });
+
+  test("a control that refuses the focus takes no event from the one that has it", () => {
+    const { first, second } = twoFields();
+    FakeEl.focusEvents = [];
+    second.disabled = true;
+    act("n2", { kind: "focus" });
+    expect([...sentTo(first), ...sentTo(second)]).toEqual([]);
+  });
+
+  test("a page that moves the focus on blur hears of no focus it did not keep", () => {
+    const { first, second } = twoFields();
+    const third = new FakeEl("input", env.log, { attrs: { type: "text" } });
+    env.document.body.append(third);
+    FakeEl.focusEvents = [];
+    first.handlers.blur = () => third.focus();
+    act("n2", { kind: "tap" });
+    expect(sentTo(second)).toEqual([]);
+  });
+});
+
 describe("tap focus default (defocus blur)", () => {
   function tapOn(kind: string): Record<string, unknown> {
     return evalInFakeDom<Record<string, unknown>>(

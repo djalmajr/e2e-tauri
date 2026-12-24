@@ -38,6 +38,78 @@ test("adds a note to the list and to the app's data", async ({
   expect(await tauri.invoke("list_notes")).toContain(note);
 });
 
+// The page takes down each event, in order, for a test to read.
+const listenTo = (selector: string, types: readonly string[]) => `(() => {
+  const seen = document.createElement("p");
+  document.querySelector("header").after(seen);
+  for (const type of ${JSON.stringify(types)}) {
+    document.querySelector(${JSON.stringify(selector)}).addEventListener(type, () => seen.append(type + ". "));
+  }
+  return "listening";
+})()`;
+
+test("focus, typing and clear reach a field as a person's keys do", async ({ screen, tauri }) => {
+  await tauri.evalJs(listenTo("#text", ["focus", "keydown", "input", "change"]));
+  const field = screen.getByRole("textbox", "New note");
+  await field.focus();
+  await expect(field).toBeFocused();
+  // WebKit repeats the event of the very first focus after the app opens.
+  await expect(screen.getByText(/^(focus\. ?)+$/)).toBeVisible();
+
+  await field.pressSequentially("Hi");
+  await expect(field).toHaveValue("Hi");
+  await expect(screen.getByText(/focus\. keydown\. input\. keydown\. input\.$/)).toBeVisible();
+
+  await field.clear();
+  await expect(field).toHaveValue("");
+  await expect(screen.getByText(/keydown\. input\. keydown\. input\. .*input\./)).toBeVisible();
+});
+
+test("a double tap is one double click, on an element or at a point", async ({ screen, tauri }) => {
+  await tauri.evalJs(listenTo("#theme", ["click", "dblclick"]));
+  const theme = screen.getByRole("button", "Dark theme");
+  await theme.doubleTap();
+  await expect(screen.getByText("click. click. dblclick.", { exact: true })).toBeVisible();
+
+  const box = (await theme.boundingBox())!;
+  await screen.doubleTapAt({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  await expect(
+    screen.getByText("click. click. dblclick. click. click. dblclick.", { exact: true }),
+  ).toBeVisible();
+  // Four clicks: the theme is back to where it was.
+  await expect(screen.getByRole("button", "Dark theme", { pressed: false })).toBeVisible();
+});
+
+test("the page follows an event sent by the test", async ({ screen, tauri }) => {
+  await tauri.emit("workspace-changed", { name: "Travel", notes: ["Pack a coat"] });
+  await expect(screen.getByRole("status")).toHaveText("Workspace: Travel");
+  await expect(screen.getByRole("list", "Notes").getByRole("listitem")).toHaveText("Pack a coat");
+});
+
+// The page can be a title bar shorter than the size asked for, so what counts is
+// how much it changes.
+test("resize changes the window, and the page follows", async ({ tauri }) => {
+  const size = async () => (await tauri.evalJs("[innerWidth, innerHeight]")) as number[];
+  const [width, height] = await size();
+  try {
+    await tauri.resize(620, 540);
+    await expect.poll(size).toEqual([width! + 140, height! - 100]);
+  } finally {
+    // The size in tauri.conf.json.
+    await tauri.resize(480, 640);
+    await expect.poll(size).toEqual([width, height]);
+  }
+});
+
+test("what is refused reaches the test", async ({ screen, tauri }) => {
+  const refusal = (call: Promise<unknown>) =>
+    call.then(() => "accepted", (error: Error) => error.message);
+  expect(await refusal(tauri.invoke("add_note", { text: " " }))).toContain("a note needs some text");
+  expect(await refusal(tauri.invoke("no_such_command"))).toContain("no_such_command");
+  await screen.getByRole("textbox", "New note").focus();
+  expect(await refusal(tauri.press("Alt+x"))).toContain("Alt");
+});
+
 test("a restart keeps the theme and the notes", async ({ app, screen }) => {
   const note = newNote();
   await screen.getByRole("textbox", "New note").fill(note);
