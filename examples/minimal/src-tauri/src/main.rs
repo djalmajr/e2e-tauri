@@ -157,8 +157,8 @@ fn main() {
         .activate_ignoring_other_apps(!in_e2e_run())
         .setup(|app| {
             if in_e2e_run() {
-                if let Some(window) = app.get_webview_window("main") {
-                    put_aside(&window)?;
+                for window in app.webview_windows().values() {
+                    put_aside(window)?;
                 }
             }
             Ok(())

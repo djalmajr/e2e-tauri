@@ -9,6 +9,9 @@ import { tauri, type TauriEngineOptions } from "e2e-tauri";
 const root = import.meta.dirname;
 // A port of its own, so that the app you run by hand can stay open.
 const bridgePort = 9423;
+// Your project has one window to test, or one target for each. Here the same
+// tests run in either window of tauri.e2e.conf.json.
+const windowLabel = process.env.E2E_TAURI_WINDOW ?? "main";
 const binary = join(root, "src-tauri/target/debug/e2e-tauri-notes");
 
 /** How the app is opened. A real project needs only one of these. */
@@ -71,10 +74,12 @@ export default {
       engine: tauri({
         ...opening(),
         bridgePort,
+        windowLabel,
         // The title in tauri.e2e.conf.json: any other app is refused. That file
         // also makes the window incognito: on macOS both apps would share their
         // localStorage otherwise, and every reset would clear yours.
-        expectedTitle: "Notes (e2e)",
+        expectedTitle:
+          windowLabel === "main" ? "Notes (e2e)" : "Notes (e2e), second window",
         resetOnStart: true,
         // The page sets `listening` once it follows the app's events.
         ready:
