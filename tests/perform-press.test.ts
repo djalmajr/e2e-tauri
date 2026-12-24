@@ -853,7 +853,7 @@ describe("pointer position (executed in-page source)", () => {
     for (const [kind, last] of [
       ["hover", "mousemove"],
       ["doubleTap", "dblclick"],
-      ["secondaryTap", "mouseup"],
+      ["secondaryTap", /^Win/.test(navigator.platform) ? "contextmenu" : "mouseup"],
     ] as const) {
       const events = act(kind, button(rect));
       expect(events.at(-1)).toEqual([last, 130, 50]);
