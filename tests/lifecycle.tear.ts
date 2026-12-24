@@ -38,6 +38,7 @@ interface Ending {
 }
 interface Snap {
   started: boolean;
+  ready: boolean;
   ended: boolean;
 }
 
@@ -78,7 +79,10 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-/** Running, and not a stranger that got the same PID: ours are newer than the run. */
+/**
+ * Running, and not a stranger that got the same PID: ours are newer than the
+ * run. On Linux, `ps` can say that a process started up to 2 s too soon.
+ */
 function isOurs(pid: number, since: number): boolean {
   try {
     process.kill(pid, 0);
@@ -88,7 +92,7 @@ function isOurs(pid: number, since: number): boolean {
     })
       .trim()
       .split(/\s+/);
-    return !state!.startsWith("Z") && Date.parse(start.join(" ")) >= since - 1_000;
+    return !state!.startsWith("Z") && Date.parse(start.join(" ")) >= since - 2_500;
   } catch {
     return false;
   }
@@ -102,6 +106,7 @@ class Run {
   readonly #port: number;
   #app: ManagedApp | SpawnLifecycle | null = null;
   #start: Promise<string> = Promise.resolve("never");
+  ready = false;
   ended = false;
 
   constructor(port: number) {
@@ -141,7 +146,10 @@ class Run {
             ports: [{ host: "127.0.0.1", port: this.#port }],
           });
     this.#start = this.#app.start(this.#abort.signal).then(
-      () => "ready",
+      () => {
+        this.ready = true;
+        return "ready";
+      },
       (error: Error) => error.message.split("\n")[0]!,
     );
   }
@@ -225,7 +233,7 @@ const lifecycle = host<Run, Act, Ending | null, Snap>({
     if (action.op === "wait") await sleep(action.ms);
     return null;
   },
-  observe: (run) => ({ started: run.started, ended: run.ended }),
+  observe: (run) => ({ started: run.started, ready: run.ready, ended: run.ended }),
   close: (run) => run.close(),
 });
 
@@ -247,7 +255,7 @@ export default test<Act, Record<string, never>, { lifecycle: typeof lifecycle }>
   hosts: { lifecycle },
   state: () => ({}),
   choices(w): Choice<Act>[] {
-    const { started, ended } = w.snapshots.lifecycle;
+    const { started, ready, ended } = w.snapshots.lifecycle;
     if (ended) return [];
     if (!started) return [...starts, choice<Act>({ op: "abort" })];
     return [
@@ -257,7 +265,8 @@ export default test<Act, Record<string, never>, { lifecycle: typeof lifecycle }>
       choice<Act>({ op: "interrupt", signal: "SIGTERM" }),
       choice<Act>({ op: "quit" }, 2),
       choice<Act>({ op: "end" }, 4),
-      ...[0, 20, 80].map((again) => choice<Act>({ op: "end", again })),
+      // Before that, there is nothing left for `finish` to do.
+      ...(ready ? [0, 20, 80] : []).map((again) => choice<Act>({ op: "end", again }, 2)),
     ];
   },
   act(w, action) {

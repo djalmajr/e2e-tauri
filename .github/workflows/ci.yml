@@ -43,6 +43,7 @@ jobs:
         include:
           - os: ubuntu-26.04
             display: xvfb-run -a
+            session: dbus-run-session --
           - os: macos-26-intel
             display: ""
           - os: windows-latest
@@ -62,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb
+          sudo apt-get install -y build-essential dbus libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -82,8 +83,10 @@ jobs:
         run: ${{ matrix.display }} bun run test:example
         env:
           E2E_TAURI_MODE: launch
+      # On Linux, with a D-Bus session: without one, as above, each window takes
+      # many seconds to open.
       - name: Test the second window of an app with two
-        run: ${{ matrix.display }} bun run test:example
+        run: ${{ matrix.session }} ${{ matrix.display }} bun run test:example
         env:
           E2E_TAURI_WINDOW: second
       - name: No app is left open

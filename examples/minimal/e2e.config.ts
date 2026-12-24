@@ -12,8 +12,16 @@ const bridgePort = 9423;
 // Only for the tests of this package, which run once more in a second window.
 // Your project needs neither this nor tauri.second.conf.json.
 const windowLabel = process.env.E2E_TAURI_WINDOW ?? "main";
-const configuration =
-  windowLabel === "main" ? "tauri.e2e.conf.json" : "tauri.second.conf.json";
+const configuration = () => {
+  if (windowLabel === "main") {
+    return readFileSync(join(root, "src-tauri/tauri.e2e.conf.json"), "utf8");
+  }
+  const two = readFileSync(join(root, "src-tauri/tauri.second.conf.json"), "utf8");
+  // On Linux, one incognito window keeps the page of the second from loading.
+  return process.platform === "linux"
+    ? two.replaceAll('"incognito": true', '"incognito": false')
+    : two;
+};
 const binary = join(root, "src-tauri/target/debug/e2e-tauri-notes");
 
 /** How the app is opened. A real project needs only one of these. */
@@ -30,10 +38,7 @@ function opening(): Partial<TauriEngineOptions> {
               command: "cargo",
               args: ["build", "--manifest-path", "src-tauri/Cargo.toml"],
               env: {
-                TAURI_CONFIG: readFileSync(
-                  join(root, "src-tauri", configuration),
-                  "utf8",
-                ),
+                TAURI_CONFIG: configuration(),
               },
             },
           ],
