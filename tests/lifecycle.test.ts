@@ -259,7 +259,8 @@ describe("SpawnLifecycle", () => {
 
   test("start timeout fails with the log tail and leaves nothing running", async () => {
     const { lifecycle, logFile } = fakeChild(NEVER_READY, {
-      startTimeoutMs: 400,
+      // A slow machine takes long to open the child, which has to write first.
+      startTimeoutMs: 3_000,
       finishTimeoutMs: 2_000,
     });
     let caught: unknown = null;
@@ -270,7 +271,7 @@ describe("SpawnLifecycle", () => {
     }
     const pid = lifecycle.pid;
     if (pid !== null) livePids.push(pid);
-    expect((caught as Error).message).toContain("not seen within 400ms");
+    expect((caught as Error).message).toContain("not seen within 3000ms");
     expect((caught as Error).message).toContain("starting but never ready");
     expect((caught as Error).message).toContain(logFile);
     expect(pid).not.toBeNull();
@@ -279,7 +280,7 @@ describe("SpawnLifecycle", () => {
 
   test("start timeout escalates to SIGKILL for a child ignoring SIGTERM", async () => {
     const { lifecycle } = fakeChild(NEVER_READY_IGNORE_TERM, {
-      startTimeoutMs: 200,
+      startTimeoutMs: 3_000,
       finishTimeoutMs: KILL_MS,
     });
     let caught: unknown = null;
@@ -291,7 +292,9 @@ describe("SpawnLifecycle", () => {
     const pid = lifecycle.pid;
     if (pid !== null) livePids.push(pid);
     expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toContain("not seen within 200ms");
+    expect((caught as Error).message).toContain("not seen within 3000ms");
+    // By then it ignores the signal.
+    expect((caught as Error).message).toContain("starting but never ready");
     expect(pid).not.toBeNull();
     expect(await waitUntil(() => !pidAlive(pid as number))).toBe(true);
   });
@@ -705,8 +708,8 @@ sys.stderr.write("_READY"); sys.stderr.flush()${HOLD}`,
 sys.stdout.write("E2E_TAURI"); sys.stdout.flush()
 time.sleep(0.2)
 sys.stderr.write("_READY"); sys.stderr.flush()${HOLD}`,
-      { startTimeoutMs: 800 },
+      { startTimeoutMs: 3_000 },
     );
-    expect(await messageOf(lifecycle.start())).toContain("not seen within 800ms");
+    expect(await messageOf(lifecycle.start())).toContain("not seen within 3000ms");
   });
 });
