@@ -14,7 +14,7 @@ Every change to the package, the example or the CI. It adds to the review of the
 ## Test layers
 
 - unit: `bun run test`
-- integration: covered: unit — `tests/managed-app.test.ts`, `tests/process-group.test.ts` and `tests/lifecycle.test.ts` start real processes
+- integration: covered: unit — `tests/managed-app.test.ts`, `tests/process-group.test.ts` and `tests/lifecycle.test.ts` start real processes, and `bun run test:sequences` opens, cancels and ends apps in random orders (macOS and Linux)
 - contract: `bun run typecheck`
 - e2e: `bun run build && bun run test:example`
 - mutation: manual: for each rule the change adds, remove the rule in a copy and see a named test fail
@@ -25,10 +25,10 @@ Every change to the package, the example or the CI. It adds to the review of the
 1. (required) `bun run typecheck` passes.
 2. (required) `bun run test` passes, and no process it started is left.
 3. (required) `bun run build && bun run typecheck:example` passes.
-4. (required) `bun run test:example` passes on macOS, Linux and Windows, and port 9423 is free afterwards. CI runs it in the `app` and `launch` modes.
+4. (required) `bun run test:example` passes on macOS, Linux and Windows, and port 9423 is free afterwards. CI runs it in the `app` and `launch` modes, and once more in the second window of an app with two (`E2E_TAURI_WINDOW=second`, in the `app` mode).
 5. (required) Each rule the change adds has a test that fails without it.
-6. When `resetOnStart` or the connection changes: the example passes with `E2E_TAURI_MODE=attach`, on an app whose dark theme was on before the run. Only this mode proves `resetOnStart`: the others open an incognito window that has nothing to clear.
-7. When opening or closing the app changes: interrupt a run with Ctrl-C, and close the terminal of another. The app closes and port 9423 is free both times.
+6. When `resetOnStart` or the connection changes: the example passes with `E2E_TAURI_MODE=attach`, on an app whose dark theme was turned on, by its button, before the run. Only this mode proves `resetOnStart`: the others open an incognito window that has nothing to clear.
+7. When opening or closing the app changes: `bun run test:sequences` passes with four seeds (`--seed 1` to `4`; `./node_modules/.bin/tear test` takes the `--replay` of a failure). Then interrupt a run with Ctrl-C, and close the terminal of another. The app closes and port 9423 is free both times.
 8. When the README changes: every command and snippet in it was run as written.
 
 ## Evidence
@@ -49,5 +49,5 @@ The overall result is the worst of the items, in this order: FAIL, BLOCKED, NOT 
 - That what ran was checked: the coverage says what no test uses, by journey (`docs/ux/flows`), and not that a result was right.
 - Windows, by hand: CI runs the example and most unit tests there. Three files of tests need Unix, and `tests/windows.test.ts` stands for them.
 - Windows: CI does not repeat item 7, which passed on x64 and ARM, in the `app` and `launch` modes, with a real console of the classic kind, not Windows Terminal. No test sees that no console window opens.
-- Apps other than the example: large pages, a window other than `main` or a dev server on `ports`.
+- Apps other than the example: large pages or a dev server on `ports`.
 - Versions of `e2e` or of the plugin other than the ones locked here.

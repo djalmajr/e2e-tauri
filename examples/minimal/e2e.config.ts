@@ -9,6 +9,19 @@ import { tauri, type TauriEngineOptions } from "e2e-tauri";
 const root = import.meta.dirname;
 // A port of its own, so that the app you run by hand can stay open.
 const bridgePort = 9423;
+// Only for the tests of this package, which run once more in a second window.
+// Your project needs neither this nor tauri.second.conf.json.
+const windowLabel = process.env.E2E_TAURI_WINDOW ?? "main";
+const configuration = () => {
+  if (windowLabel === "main") {
+    return readFileSync(join(root, "src-tauri/tauri.e2e.conf.json"), "utf8");
+  }
+  const two = readFileSync(join(root, "src-tauri/tauri.second.conf.json"), "utf8");
+  // On Linux, one incognito window keeps the page of the second from loading.
+  return process.platform === "linux"
+    ? two.replaceAll('"incognito": true', '"incognito": false')
+    : two;
+};
 const binary = join(root, "src-tauri/target/debug/e2e-tauri-notes");
 
 /** How the app is opened. A real project needs only one of these. */
@@ -25,10 +38,7 @@ function opening(): Partial<TauriEngineOptions> {
               command: "cargo",
               args: ["build", "--manifest-path", "src-tauri/Cargo.toml"],
               env: {
-                TAURI_CONFIG: readFileSync(
-                  join(root, "src-tauri/tauri.e2e.conf.json"),
-                  "utf8",
-                ),
+                TAURI_CONFIG: configuration(),
               },
             },
           ],
@@ -71,10 +81,12 @@ export default {
       engine: tauri({
         ...opening(),
         bridgePort,
+        windowLabel,
         // The title in tauri.e2e.conf.json: any other app is refused. That file
         // also makes the window incognito: on macOS both apps would share their
         // localStorage otherwise, and every reset would clear yours.
-        expectedTitle: "Notes (e2e)",
+        expectedTitle:
+          windowLabel === "main" ? "Notes (e2e)" : "Notes (e2e), second window",
         resetOnStart: true,
         // The page sets `listening` once it follows the app's events.
         ready:

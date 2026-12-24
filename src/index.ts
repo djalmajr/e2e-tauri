@@ -21,6 +21,7 @@ import {
 } from "./options.ts";
 import { SpawnLifecycle } from "./lifecycle.ts";
 import { ManagedApp } from "./managed-app.ts";
+import type { BridgeWindowInfo } from "./options.ts";
 import { localPorts } from "./teardown.ts";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -695,13 +696,27 @@ export function tauri(
       // after the handshake title proves it is the e2e instance.
       try {
         // A newly opened bridge can answer before Tauri has created its
-        // window. Retry only the missing-window case; a wrong title is
-        // refused immediately.
+        // window, or while it still opens it: then nothing answers for
+        // seconds. Retry these two cases; a wrong title is refused
+        // immediately.
         const identityDeadline = Date.now() + resolved.readyTimeoutMs;
         for (;;) {
-          const windows = await cancellable(info.signal, () =>
-            bridge.listWindows(),
-          );
+          let windows: BridgeWindowInfo[];
+          try {
+            windows = await cancellable(info.signal, () =>
+              bridge.listWindows(
+                Math.min(2_000, Math.max(250, identityDeadline - Date.now())),
+              ),
+            );
+          } catch (err) {
+            if (!(err instanceof BridgeTimeoutError)) throw err;
+            if (Date.now() < identityDeadline) continue;
+            throw new EngineError(
+              "INVALID_STATE",
+              `tauri engine: the app did not say which windows it has within ${resolved.readyTimeoutMs}ms; its main thread is busy or stuck`,
+              { retryable: false, cause: err },
+            );
+          }
           if (windows.some((win) => win.label === resolved.windowLabel)) {
             assertE2eWindow(windows, resolved.windowLabel, resolved.expectedTitle);
             break;

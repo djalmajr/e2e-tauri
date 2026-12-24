@@ -23,8 +23,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepack": "bun run build",
-    "test": "bun test tests",
+    "test": "bun test tests --timeout 20000",
     "test:windows": "bun test tests --path-ignore-patterns=\"**/{process-group,managed-app,lifecycle}.test.ts\"",
+    "test:sequences": "tear test tests/lifecycle.tear.ts --runs 40",
     "test:example": "e2e run --config examples/minimal/e2e.config.ts",
     "typecheck": "tsc --noEmit",
     "typecheck:example": "tsc -p examples/minimal"
@@ -33,6 +34,7 @@
     "e2e": "0.26.1"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.4.0",
     "@types/bun": "1.5.0",
     "@types/node": "^26.6.6",
     "e2e": "0.26.1",

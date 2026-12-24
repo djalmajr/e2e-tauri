@@ -22,6 +22,13 @@ test("starts with the Demo workspace open and the light theme", async ({ screen 
   ).toBeVisible();
 });
 
+test("the tests act on the window of windowLabel", async ({ tauri }) => {
+  // Both windows show the same page: the other tests would pass in the wrong one.
+  expect(await tauri.evalJs("window.__TAURI__.window.getCurrentWindow().label")).toBe(
+    process.env.E2E_TAURI_WINDOW ?? "main",
+  );
+});
+
 test("adds a note to the list and to the app's data", async ({
   screen,
   tauri,

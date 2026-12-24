@@ -61,7 +61,7 @@ The plugin listens on every network interface unless you set `bind_address`. Wit
 ```
 
 - The **title** is how the engine recognises the test app. It refuses any other window, so a test run cannot drive the app you have open.
-- **`incognito`** keeps the page's storage apart. On macOS, an app that is not in a bundle keeps `localStorage` in a folder named after its executable, so without this a reset in a test would also clear your own app's data.
+- **`incognito`** keeps the page's storage apart. On macOS, an app that is not in a bundle keeps `localStorage` in a folder named after its executable, so without this a reset in a test would also clear your own app's data. On Linux and Windows the `identifier` already keeps it apart. If your app has more than one window, leave `incognito` out on Linux: with it in any of them, the second window stays blank.
 - **`devUrl: null`** puts the built page inside the test app. Without it, a debug build loads the page from your dev server, which is not running.
 - The list of windows replaces the one in the normal file: repeat what you need from it.
 - Files your app writes need their own folder too: see `dataDir` below.
@@ -277,6 +277,7 @@ afterReady: async ({ invoke }) => {
 - **"title is … expected …":** the app was built without `tauri.e2e.conf.json`, or your code changes the title when it starts.
 - **"the bridge listens on 0.0.0.0":** set `.bind_address("127.0.0.1")`.
 - **"not ready within …":** a build or the app's start took too long. Read `run.log`.
+- **On Linux without a desktop, such as in CI, the app takes many seconds to open each window:** Tauri asks the system for its theme, and nothing answers. Run the tests with `dbus-run-session -- xvfb-run -a npx e2e run`.
 - **"ready expression never became true":** try the expression in the app's web inspector. An empty window usually means that `devUrl` is still set.
 
 ## Development
