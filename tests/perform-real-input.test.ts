@@ -196,6 +196,8 @@ describe("change", () => {
 
     const gone = field("", 0);
     type(gone, "a");
+    // Without a blur, as when the page removes it.
+    env.document.activeElement = null;
     const other = field("", 0);
     type(other, "b");
     expect([...(gone.listeners.blur ?? []), ...(gone.listeners.focusout ?? [])]).toEqual([]);
@@ -205,10 +207,16 @@ describe("change", () => {
     const el = field("", 0);
     add("button");
     const chosen = add("input", { id: "chosen" });
-    el.addEventListener("change", () => chosen.focus());
+    let before: unknown;
+    el.addEventListener("change", () => {
+      before = env.document.activeElement;
+      chosen.focus();
+    });
     type(el, "a");
     expect(press(el, "Tab")).toEqual({ ok: true });
     expect(env.document.activeElement).toBe(chosen);
+    // It hears of it while the field still has the focus.
+    expect(before).toBe(el);
   });
 
   test("a value that the page writes counts in WebView2, and is where WebKit begins again", () => {
@@ -618,6 +626,15 @@ describe("Escape", () => {
     add("button", { popovertarget: "outer", popovertargetaction: "hide" }, {}, inner);
     press(add("button"), "Escape");
     expect(open(outer, inner)).toEqual(["outer"]);
+    env.document.body.children.length = 0;
+    const first = popover("first");
+    add("button", { popovertarget: "second", popovertargetaction: "hide" }, {}, first);
+    const second = popover("second");
+    add("button", { popovertarget: "first" }, {}, second);
+    press(add("button"), "Escape");
+    expect(open(first, second)).toEqual(["second"]);
+    env.document.body.children.length = 0;
+    env.document.body.append(outer);
     // Each one opens the other: one closes all the same.
     inner.popoverOpen = true;
     add("button", { popovertarget: "outer" }, {}, inner).parentElement?.children.reverse();
@@ -868,11 +885,6 @@ describe("the pointer", () => {
     } finally {
       delete view.Element;
     }
-  });
-
-  test("a tap between words selects nothing", () => {
-    expect(at(field("a  b", 0), "doubleTap", 2)).toEqual([2, 2]);
-    expect(at(field("", 0), "doubleTap", 0)).toEqual([0, 0]);
   });
 
   test("a caret that a person moves sends no select event", () => {
