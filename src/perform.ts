@@ -1096,7 +1096,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   function isFocusableForTap(el) {
     if (!el || el.disabled === true) return false;
     if (el.tagName === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
-    if (isCEEl(el)) return true;
+    // The editor, not a paragraph in it, which takes no focus.
+    if (isCEEl(el)) return !(el.parentElement && el.parentElement.isContentEditable === true);
     if (el.getAttribute && el.getAttribute('tabindex') !== null) return true;
     var tag = el.tagName;
     return tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'SUMMARY' || isLinkEl(el);
@@ -1392,17 +1393,13 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     return text.length;
   }
-  // An apostrophe is a part of the word, as in "it's".
-  function isWordCharacter(ch) { return !/[\\s!-&(-\\/:-@\\[-^{-~]/.test(ch); }
-  // Where the word at a position begins and ends, or null between words.
+  // Where the word at a position begins and ends, or null between words: "it's"
+  // and "12.50" are one, and quotes and dashes are in none.
   function wordAt(text, position) {
-    function isWord(at) { return at >= 0 && at < text.length && isWordCharacter(text[at]); }
-    var from = isWord(position) ? position : position - 1;
-    if (!isWord(from)) return null;
-    var to = from;
-    while (isWord(from - 1)) from--;
-    while (isWord(to)) to++;
-    return { from: from, to: to };
+    var words = Array.from(new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text)).filter(function (part) { return part.isWordLike; });
+    function holding(at) { return words.filter(function (part) { return part.index <= at && at < part.index + part.segment.length; })[0]; }
+    var word = holding(position) || holding(position - 1);
+    return word ? { from: word.index, to: word.index + word.segment.length } : null;
   }
   // The second click of two selects the word under it.
   function selectWordAt(field, position) {
@@ -1424,9 +1421,15 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         if (range && field.contains(range.startContainer)) {
           var selection = doc.defaultView.getSelection();
           selection.collapse(range.startContainer, range.startOffset);
-          // Not with modify(), which takes the space after the word on Windows.
+          // The word can go on in the next piece of text, so the webview finds it.
           var word = count === 2 ? wordAt(String(range.startContainer.data || ''), range.startOffset) : null;
-          if (word) selection.setBaseAndExtent(range.startContainer, word.from, range.startContainer, word.to);
+          if (word) {
+            if (range.startOffset < word.to) selection.modify('move', 'forward', 'character');
+            selection.modify('move', 'backward', 'word');
+            selection.modify('extend', 'forward', 'word');
+            // Windows takes the space after it too.
+            for (var i = 0; i < 9 && /\\s$/.test(String(selection)); i++) selection.modify('extend', 'backward', 'character');
+          }
         }
         return;
       }

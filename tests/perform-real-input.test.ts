@@ -900,21 +900,27 @@ describe("the pointer", () => {
   });
 
   describe("in an editor", () => {
-    const tap = (kind: string, node: (editor: FakeEl) => unknown, run = inWebKit, selected?: string) => {
+    const tap = (kind: string, node: (editor: FakeEl) => unknown, run = inWebKit, selected?: string, data = "alpha beta", startOffset = 6) => {
       const editor = new FakeEl("div", env.log, { isContentEditable: true, attrs: { contenteditable: "" } });
       env.document.body.append(editor);
       const text = editor.append(new FakeEl("span", env.log));
-      Object.assign(text, { data: "alpha beta" });
+      Object.assign(text, { data });
       const calls: string[] = [];
+      let shown = "";
       const view = env.document.defaultView as unknown as Extra;
       const doc = env.document as unknown as Extra;
       view.getSelection = () => ({
         isCollapsed: selected === undefined,
         anchorNode: text,
         collapse: (_: unknown, offset: number) => calls.push(`collapse ${offset}`),
-        setBaseAndExtent: (_: unknown, from: number, __: unknown, to: number) => calls.push(`select ${from} ${to}`),
+        modify: (...how: string[]) => {
+          calls.push(how.join(" "));
+          // As on Windows, with the space after the word.
+          shown = how[0] === "move" ? "" : how[1] === "forward" ? "beta  " : shown.slice(0, -1);
+        },
+        toString: () => shown,
       });
-      doc.caretRangeFromPoint = () => ({ startContainer: node(text), startOffset: 6 });
+      doc.caretRangeFromPoint = () => ({ startContainer: node(text), startOffset });
       try {
         run(() => act(editor, { kind }));
       } finally {
@@ -928,8 +934,15 @@ describe("the pointer", () => {
       expect(tap("tap", (text) => text)).toEqual(["collapse 6"]);
       expect(tap("doubleTap", (text) => text).slice(1)).toEqual([
         "collapse 6",
-        "select 6 10",
+        "move forward character",
+        "move backward word",
+        "extend forward word",
+        "extend backward character",
+        "extend backward character",
       ]);
+      // At the end of a word, one character more would be in the next.
+      expect(tap("doubleTap", (text) => text, inWebKit, undefined, "alpha beta", 5)[2]).toBe("move backward word");
+      expect(tap("doubleTap", (text) => text, inWebKit, undefined, "", 0)).toEqual(["collapse 0", "collapse 0"]);
       const outside = add("p");
       expect(tap("tap", () => outside)).toEqual([]);
     });
@@ -938,6 +951,20 @@ describe("the pointer", () => {
       expect(tap("tap", (text) => text, inWebView2, "alpha")).toEqual([]);
       expect(tap("tap", (text) => text, inWebView2)).toEqual(["collapse 6"]);
     });
+  });
+
+  test("a tap on a paragraph gives the focus to its editor", () => {
+    const editor = new FakeEl("div", env.log, { isContentEditable: true, attrs: { contenteditable: "" } });
+    env.document.body.append(editor);
+    const paragraph = new FakeEl("p", env.log, { isContentEditable: true });
+    editor.append(paragraph);
+    act(paragraph, { kind: "tap" });
+    expect(env.document.activeElement).toBe(editor);
+  });
+
+  test("two taps where there is no word select nothing", () => {
+    expect(at(field("a  b", 0), "doubleTap", 2)).toEqual([2, 2]);
+    expect(at(field("", 0), "doubleTap", 0)).toEqual([0, 0]);
   });
 
   test("the caret of a field the page went to is left alone", () => {
@@ -961,6 +988,9 @@ describe("the pointer", () => {
       ["say it's fine", 5, "it's"],
       ["uma ação só", 5, "ação"],
       ["brave-new", 7, "new"],
+      ["say “hello” now", 6, "hello"],
+      ["one—two—three", 5, "two"],
+      ["cost 12.50 now", 6, "12.50"],
       ["one\ntwo", 3, "one"],
     ] as const) {
       const [from, to] = at(field(text, 0), "doubleTap", offset);
