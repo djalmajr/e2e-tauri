@@ -853,7 +853,7 @@ describe("pointer position (executed in-page source)", () => {
     for (const [kind, last] of [
       ["hover", "mousemove"],
       ["doubleTap", "dblclick"],
-      ["secondaryTap", "contextmenu"],
+      ["secondaryTap", /^Win/.test(navigator.platform) ? "contextmenu" : "mouseup"],
     ] as const) {
       const events = act(kind, button(rect));
       expect(events.at(-1)).toEqual([last, 130, 50]);
@@ -1284,12 +1284,26 @@ describe("tap focus default (defocus blur)", () => {
     ]);
   });
 
-  test("secondaryTap dispatches contextmenu only", () => {
-    const btn = new FakeEl("button", env.log).stamp("n1");
-    env.document.body.append(btn);
-    expect(tapOn("secondaryTap")).toEqual({ ok: true });
-    expect(env.log).toEqual(["BUTTON:contextmenu"]);
-  });
+  // Mutations captured: a menu alone; the order of one system in the other.
+  for (const [platform, order] of [
+    ["MacIntel", ["mousedown", "contextmenu", "mouseup"]],
+    ["Win32", ["mousedown", "mouseup", "contextmenu"]],
+  ] as const) {
+    test(`secondaryTap is the other button of the mouse, and gives the focus (${platform})`, () => {
+      const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform } });
+      try {
+        const btn = new FakeEl("button", env.log).stamp("n1");
+        env.document.body.append(btn);
+        expect(tapOn("secondaryTap")).toEqual({ ok: true });
+        expect(env.log.filter((line) => /mouse(down|up)|menu/.test(line))).toEqual(order.map((type) => `BUTTON:${type}`));
+        expect(env.log).not.toContain("BUTTON:click");
+        expect(env.document.activeElement).toBe(btn);
+      } finally {
+        if (real) Object.defineProperty(globalThis, "navigator", real);
+      }
+    });
+  }
 
   test("engine declares doubleTap and secondaryTap (perform implements both)", () => {
     const engine = tauri({

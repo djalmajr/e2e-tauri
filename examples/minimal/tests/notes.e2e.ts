@@ -221,7 +221,7 @@ test("taps carry the position of what they touch", async ({
   await theme.tap();
   await theme.secondaryTap();
   await expect(
-    screen.getByText("pointerdown inside. click inside. contextmenu inside."),
+    screen.getByText("pointerdown inside. click inside. pointerdown inside. contextmenu inside."),
   ).toBeVisible();
   await expect(
     screen.getByRole("button", "Dark theme", { pressed: true }),
@@ -389,6 +389,131 @@ test("images are found by their role", async ({ screen, tauri }) => {
   })()`);
   await expect(screen.getByRole("image", "Logo")).toBeVisible();
   await expect(screen.getByRole("img", "Chart")).toBeVisible();
+});
+
+// What a person's keys do in a browser. In each field the caret is at 'at'.
+const TYPED: [what: string, html: string, at: number | null, keys: string[], value: string][] = [
+  ["a readonly field keeps its text", `<input readonly value="fixed">`, 5, ["a", "Backspace"], "fixed"],
+  ["Shift selects", `<input value="abcd">`, 4, ["Shift+ArrowLeft", "Shift+ArrowLeft", "Backspace"], "ab"],
+  ["Home goes to the start of the line", `<textarea>one\ntwo</textarea>`, 6, ["Home", "x"], "one\nxtwo"],
+  ["Up keeps the column", `<textarea>one\ntwo</textarea>`, 5, ["ArrowUp", "x"], "oxne\ntwo"],
+  ["Enter breaks the line", `<textarea>ab</textarea>`, 1, ["Enter"], "a\nb"],
+  ["Up goes to the next step from min", `<input type="number" value="5" min="0" max="10" step="2">`, null, ["ArrowUp"], "6"],
+  ["Left does not change a number", `<input type="number" value="5">`, null, ["ArrowLeft"], "5"],
+  ["Left changes a range", `<input type="range" value="5" max="10">`, null, ["ArrowLeft"], "4"],
+];
+for (const [what, html, at, keys, value] of TYPED) {
+  test(`keys: ${what}`, async ({ screen, tauri }) => {
+    await tauri.evalJs(`(() => {
+      const box = document.createElement("div");
+      box.innerHTML = ${JSON.stringify(html)};
+      const field = box.firstElementChild;
+      field.id = "typed";
+      document.body.append(box);
+      field.focus();
+      if (${at} !== null) field.setSelectionRange(${at}, ${at});
+      return "ready";
+    })()`);
+    for (const key of keys) await tauri.press(key);
+    expect(await tauri.evalJs(`document.querySelector("#typed").value`)).toBe(value);
+  });
+}
+
+test("a number is filled with its sign and its decimals", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend", '<input type="number" step="any" aria-label="Amount" value="5">');
+    return "ready";
+  })()`);
+  const amount = screen.getByRole("spinbutton", "Amount");
+  for (const value of ["-1.5", "0.25", "12.50"]) {
+    await amount.fill(value);
+    await expect(amount).toHaveValue(value);
+  }
+});
+
+test("Tab stops once in a group of radios, and Escape closes a dialog", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend", \`<dialog aria-label="Size">
+      <button>First</button>
+      <label><input type="radio" name="size">Small</label>
+      <label><input type="radio" name="size" checked>Large</label>
+      <button>Last</button></dialog>\`);
+    document.querySelector("dialog[aria-label=Size]").showModal();
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "First").press("Tab");
+  await expect(screen.getByRole("radio", "Large")).toBeFocused();
+  await tauri.press("Tab");
+  await expect(screen.getByRole("button", "Last")).toBeFocused();
+  await tauri.press("Escape");
+  await expect(screen.getByRole("dialog", "Size")).toHaveCount(0);
+});
+
+test("a tap puts the caret where it is, and two select the word", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend",
+      '<input id="line" aria-label="Line" value="aaaa bbbb cccc" style="font: 20px monospace; width: 14ch; padding: 0; border: 0">');
+    return "ready";
+  })()`);
+  const line = screen.getByRole("textbox", "Line");
+  // The middle of the field is inside the second word.
+  await line.tap();
+  await tauri.press("X");
+  expect(await tauri.evalJs(`document.querySelector("#line").value`)).toMatch(/^aaaa b+Xb+ cccc$/);
+  await line.doubleTap();
+  await tauri.press("Y");
+  expect(await tauri.evalJs(`document.querySelector("#line").value`)).toBe("aaaa Y cccc");
+});
+
+test("a tap in an editor puts the caret, and two select the word", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend",
+      '<div id="editor" contenteditable role="textbox" aria-label="Editor" style="font: 20px monospace; width: 14ch; white-space: nowrap">'
+      + '<p data-testid="line">aaaa bb<b>bb</b> cccc</p></div>');
+    return "ready";
+  })()`);
+  // The paragraph is what is under the pointer, and the editor gets the focus.
+  const line = screen.getByTestId("line");
+  const text = () => tauri.evalJs(`document.querySelector("#editor").textContent.replace(/\\u00a0/g, " ")`);
+  await line.tap();
+  await expect(screen.getByRole("textbox", "Editor")).toBeFocused();
+  await tauri.press("X");
+  expect(await text()).toMatch(/^aaaa b+Xb+ cccc$/);
+  await line.doubleTap();
+  await tauri.press("Y");
+  expect(await text()).toBe("aaaa Y cccc");
+});
+
+test("a component that keeps the pointer is told when it goes up", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const thumb = document.createElement("button");
+    thumb.textContent = "Thumb";
+    const seen = document.createElement("output");
+    thumb.addEventListener("pointerdown", ({ pointerId }) => thumb.setPointerCapture(pointerId));
+    for (const type of ["gotpointercapture", "pointerup", "lostpointercapture"]) {
+      thumb.addEventListener(type, ({ pointerId }) => seen.append(type + " " + thumb.hasPointerCapture(pointerId) + ". "));
+    }
+    document.body.append(thumb, seen);
+    return "ready";
+  })()`);
+  await screen.getByRole("button", "Thumb").tap();
+  await expect(screen.getByText("gotpointercapture true. pointerup true. lostpointercapture false.")).toBeVisible();
+});
+
+test("Escape in a search with text does what the webview does", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend",
+      '<dialog aria-label="Palette"><input type="search" aria-label="Find" value="abc"></dialog>');
+    document.querySelector("dialog[aria-label=Palette]").showModal();
+    return "ready";
+  })()`);
+  await screen.getByRole("searchbox", "Find").press("Escape");
+  // WebView2 empties the field first, and the next Escape closes the dialog.
+  if (process.platform === "win32") {
+    await expect(screen.getByRole("searchbox", "Find")).toHaveValue("");
+    await tauri.press("Escape");
+  }
+  await expect(screen.getByRole("dialog", "Palette")).toHaveCount(0);
 });
 
 test("elements have the name and the role they have in a browser", async ({ screen, tauri }) => {

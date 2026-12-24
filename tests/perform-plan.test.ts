@@ -61,7 +61,7 @@ describe("planTyping (per-character event plan for fill/type)", () => {
     // targets) inside typeChar.
     const fillScript = performScript({ refId: "n1", action: { kind: "fill", value: "a", sensitive: false } });
     expect(fillScript).toContain("evOf(el, 'InputEvent')");
-    expect(fillScript).toContain("('input', { bubbles: true, cancelable: true, data: ch");
+    expect(fillScript).toContain("fireInput(el, 'input', 'insertText', ch)");
     expect(performScript({ refId: "n1", action: { kind: "tap" } })).toContain(
       "insertText",
     );

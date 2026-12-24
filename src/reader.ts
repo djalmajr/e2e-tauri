@@ -307,7 +307,7 @@ export const READER_SOURCE = `(function (opts) {
   function wordsIn(el, doc, walk) {
     if (walk.seen.indexOf(el) >= 0) return '';
     var inside = { seen: walk.seen.concat([el]), hidden: walk.hidden, content: walk.content, referenced: walk.referenced };
-    var silent = (!walk.hidden && isInvisible(el, doc)) || isMasked(el, doc);
+    var silent = (!walk.hidden && isInvisible(el, doc)) || (el.isContentEditable === true && isMasked(el, doc));
     var parts = partsOf(el);
     var out = '';
     for (var i = 0; i < parts.length; i++) {
@@ -355,12 +355,12 @@ export const READER_SOURCE = `(function (opts) {
     if (aria) return aria;
     if (tag === 'IMG' || tag === 'AREA') return norm(el.getAttribute('alt')) || norm(el.getAttribute('title'));
     if (tag === 'SVG') { var drawn = childWith(el, 'TITLE'); return drawn ? drawn.textContent : ''; }
-    if (type) return { submit: 'Submit', reset: 'Reset', image: norm(el.getAttribute('alt')) }[type] || norm(el.getAttribute('title'));
+    if (type) return { submit: 'Submit', reset: 'Reset', image: norm(el.getAttribute('alt')) }[type] || (/^(button|checkbox|radio|slider)$/.test(roleOfInput(el)) ? norm(el.getAttribute('title')) : '');
     if (tag === 'TEXTAREA') return '';
     if (walk.content) {
       var role = roleOf(el);
       // So does the text of an editor, and that of an <address>.
-      var adds = ADDS_CONTENT[role] || NAME_FROM_CONTENT[role] || role === 'textbox' || (tag === 'ADDRESS' && !explicitRole(el));
+      var adds = ADDS_CONTENT[role] || NAME_FROM_CONTENT[role] || role === 'textbox' || role === 'searchbox' || (tag === 'ADDRESS' && !explicitRole(el));
       if (!adds) {
         var caption = CAPTIONS[tag] ? childWith(el, CAPTIONS[tag]) : null;
         return caption ? wordsIn(caption, doc, { seen: walk.seen, hidden: walk.hidden, content: false, referenced: walk.referenced }) : norm(el.getAttribute('title'));
