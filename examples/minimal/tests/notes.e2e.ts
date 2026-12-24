@@ -391,6 +391,65 @@ test("images are found by their role", async ({ screen, tauri }) => {
 });
 
 // What a real Enter does in a WKWebView, for each focused input and its form.
+// What getByRole finds of each fragment in a browser. The names are all
+// different, so that each finds one element.
+const FOUND: [html: string, role: string, name: string][] = [
+  [`<button><svg role="img" aria-label="Gear"></svg></button>`, "button", "Gear"],
+  [`<button><svg><title>Pin</title></svg></button>`, "button", "Pin"],
+  [`<a href="#"><img alt="Home" src="data:,"></a>`, "link", "Home"],
+  [`<button><span hidden>not</span>Shown 1</button>`, "button", "Shown 1"],
+  [`<button><span style="display: none">not</span>Shown 2</button>`, "button", "Shown 2"],
+  [`<button><span style="visibility: hidden">not</span>Shown 3</button>`, "button", "Shown 3"],
+  [`<button><span aria-label="Label">raw</span> tail</button>`, "button", "Label tail"],
+  [`<button>First<br>Second</button>`, "button", "First Second"],
+  [`<button><div>Third</div><div>Fourth</div></button>`, "button", "Third Fourth"],
+  [`<button><span>Fi</span><span>fth</span></button>`, "button", "Fifth"],
+  [`<label>Pick <select><option>AA</option><option>BB</option></select></label>`, "combobox", "Pick"],
+  [`<label>Bio <textarea>content</textarea></label>`, "textbox", "Bio"],
+  [`<label for="two">Label 1</label><label for="two">Label 2</label><input id="two">`, "textbox", "Label 1 Label 2"],
+  [`<label for="star"><span aria-hidden="true">*</span>Required</label><input id="star">`, "textbox", "Required"],
+  [`<input placeholder="Hint" title="Title">`, "textbox", "Title"],
+  [`<input type="number" placeholder="Amount">`, "spinbutton", "Amount"],
+  [`<div role="switch">Wi-Fi</div>`, "switch", "Wi-Fi"],
+  [`<div role="checkbox">Agree</div>`, "checkbox", "Agree"],
+  [`<div role="radio">Red</div>`, "radio", "Red"],
+  [`<div role="tooltip">Tip</div>`, "tooltip", "Tip"],
+  [`<table><tr><th>Milk</th><td>2</td></tr></table>`, "rowheader", "Milk"],
+  [`<table><tr><th>Eggs</th><td>12</td></tr></table>`, "row", "Eggs 12"],
+  [`<table><tr><th scope="col">Price</th></tr></table>`, "columnheader", "Price"],
+  [`<table role="grid"><tr><td>Square</td></tr></table>`, "gridcell", "Square"],
+  [`<table><caption>Stock</caption><tr><td>x</td></tr></table>`, "table", "Stock"],
+  [`<select size="3" aria-label="Sizes"><option>S</option></select>`, "listbox", "Sizes"],
+  [`<input type="file" aria-label="Attach">`, "button", "Attach"],
+  [`<input list="known" aria-label="City"><datalist id="known"><option>x</option></datalist>`, "combobox", "City"],
+  [`<img title="Chart" src="data:,">`, "image", "Chart"],
+  [`<figure><figcaption>Figure 1</figcaption></figure>`, "figure", "Figure 1"],
+  [`<div role="foo button">Fallback</div>`, "button", "Fallback"],
+  [`<button role="presentation">Still here</button>`, "button", "Still here"],
+  [`<span id="far" hidden>Far away</span><button aria-labelledby="far">x</button>`, "button", "Far away"],
+];
+
+test("elements have the name and the role they have in a browser", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const all = document.createElement("section");
+    all.innerHTML = ${JSON.stringify(FOUND.map(([html]) => `<div>${html}</div>`).join(""))};
+    document.body.append(all);
+    return "shown";
+  })()`);
+  for (const [, role, name] of FOUND) {
+    await expect(screen.getByRole(role as never, name, { exact: true })).toHaveCount(1);
+  }
+  // Those of an article are not those of the page.
+  await tauri.evalJs(`(() => {
+    const article = document.createElement("article");
+    article.innerHTML = "<header>By me</header><footer>Bye</footer>";
+    document.body.append(article);
+    return "shown";
+  })()`);
+  await expect(screen.getByText("By me")).toBeVisible();
+  await expect(screen.getByRole("contentinfo")).toHaveCount(0);
+});
+
 test("Enter submits a form when a real key would", async ({
   screen,
   tauri,

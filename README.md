@@ -264,6 +264,7 @@ afterReady: async ({ invoke }) => {
 - Actions are events sent to the page, not system input. Keys whose effect cannot be reproduced faithfully are refused with `UNSUPPORTED_CAPABILITY` instead of doing something else.
 - `hover` and taps send pointer events but do not turn on CSS `:hover`, so what only a `:hover` rule shows stays hidden.
 - On macOS and Windows, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
+- The name of an element leaves out what only CSS writes, with `::before` or `::after`.
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.
 - Content of an iframe from another origin is not read.

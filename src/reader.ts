@@ -175,50 +175,85 @@ export const READER_SOURCE = `(function (opts) {
       try { return el.matches(state); } catch (e) { return false; }
     });
   }
-  // The CLI calls an image 'image', also when a test asks for 'img'.
+  // The first role that ARIA has, as a browser reads the attribute. The CLI
+  // calls an image 'image', also when a test asks for 'img'.
+  var ROLES = ' alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic grid gridcell group heading image img insertion link list listbox listitem log main mark marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status strong subscript superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem ';
   function explicitRole(el) {
-    var r = el.getAttribute('role');
-    if (!r) return null;
-    var first = norm(r).split(' ')[0];
-    if (first === 'img') return 'image';
-    return first ? first : null;
+    var asked = norm(el.getAttribute('role')).toLowerCase().split(' ');
+    for (var i = 0; i < asked.length; i++) {
+      if (asked[i] && ROLES.indexOf(' ' + asked[i] + ' ') >= 0) return asked[i] === 'img' ? 'image' : asked[i];
+    }
+    return null;
   }
-  function isNamed(el) { return !!norm(el.getAttribute('aria-label')) || !!norm(el.getAttribute('aria-labelledby')); }
+  function isNothing(role) { return role === 'presentation' || role === 'none'; }
+  function hasText(el, attribute) { return !!norm(el.getAttribute(attribute)); }
+  function isNamed(el) { return hasText(el, 'aria-label') || hasText(el, 'aria-labelledby') || hasText(el, 'title'); }
+  // What takes the focus, or says something to a screen reader, is there for
+  // it whatever 'role="presentation"' says.
+  function keepsItsRole(el) {
+    if (hasText(el, 'aria-label') || hasText(el, 'aria-labelledby') || hasText(el, 'aria-describedby')) return true;
+    if (el.hasAttribute('tabindex')) return true;
+    if (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return !el.disabled;
+    return el.tagName === 'A' && el.hasAttribute('href');
+  }
+  function closest(el, selector) { return el.closest ? el.closest(selector) : null; }
+  // A list or a table that is only for looks takes the role of its parts too.
+  function isPartOfNothing(el, whole) {
+    var owner = closest(el, whole);
+    return !!owner && isNothing(explicitRole(owner)) && !keepsItsRole(owner);
+  }
+  function roleOfHeaderCell(el) {
+    var scope = (el.getAttribute('scope') || '').toLowerCase();
+    if (scope === 'row' || scope === 'rowgroup') return 'rowheader';
+    if (scope === 'col' || scope === 'colgroup') return 'columnheader';
+    // Beside a cell with data, it is the header of the row.
+    return [el.previousElementSibling, el.nextElementSibling].some(function (side) {
+      return !!side && side.tagName === 'TD' && !!norm(side.textContent);
+    }) ? 'rowheader' : 'columnheader';
+  }
+  function roleOfInput(el) {
+    var type = (el.getAttribute('type') || 'text').toLowerCase();
+    switch (type) {
+      case 'button': case 'submit': case 'reset': case 'image': case 'file': return 'button';
+      case 'checkbox': case 'radio': return type;
+      case 'range': return 'slider';
+      case 'number': return 'spinbutton';
+      case 'hidden': return 'none';
+    }
+    if (el.list && !/^(password|color|date|datetime-local|month|time|week)$/.test(type)) return 'combobox';
+    return type === 'search' ? 'searchbox' : 'textbox';
+  }
+  var SECTIONS = 'article, aside, main, nav, section, [role=article], [role=complementary], [role=main], [role=navigation], [role=region]';
   function roleOf(el) {
     var ex = explicitRole(el);
-    if (ex) return ex;
+    if (ex && !(isNothing(ex) && keepsItsRole(el))) return ex;
     var tag = el.tagName;
     if (/^H[1-6]$/.test(tag)) return 'heading';
     switch (tag) {
       case 'A': return el.hasAttribute('href') ? 'link' : 'generic';
       case 'BUTTON': return 'button';
-      case 'INPUT': {
-        var t = (el.getAttribute('type') || 'text').toLowerCase();
-        if (t === 'button' || t === 'submit' || t === 'reset' || t === 'image') return 'button';
-        if (t === 'checkbox') return 'checkbox';
-        if (t === 'radio') return 'radio';
-        if (t === 'search') return 'searchbox';
-        if (t === 'range') return 'slider';
-        if (t === 'number') return 'spinbutton';
-        if (t === 'hidden') return 'none';
-        return 'textbox';
-      }
+      case 'INPUT': return roleOfInput(el);
       case 'TEXTAREA': return 'textbox';
-      case 'SELECT': return el.hasAttribute('multiple') ? 'listbox' : 'combobox';
+      case 'SELECT': return el.hasAttribute('multiple') || el.size > 1 ? 'listbox' : 'combobox';
       case 'OPTION': return 'option';
       case 'NAV': return 'navigation';
       case 'MAIN': return 'main';
-      case 'HEADER': return 'banner';
-      case 'FOOTER': return 'contentinfo';
+      // Those of the page, not of one of its parts.
+      case 'HEADER': return closest(el, SECTIONS) ? 'generic' : 'banner';
+      case 'FOOTER': return closest(el, SECTIONS) ? 'generic' : 'contentinfo';
       case 'ASIDE': return 'complementary';
       case 'ARTICLE': return 'article';
       case 'UL': case 'OL': return 'list';
-      case 'LI': return 'listitem';
+      case 'LI': return isPartOfNothing(el, 'ul, ol') ? 'generic' : 'listitem';
       case 'TABLE': return 'table';
-      case 'TR': return 'row';
-      case 'TD': return 'cell';
-      case 'TH': return 'columnheader';
-      case 'IMG': return el.getAttribute('alt') === '' ? 'presentation' : 'image';
+      case 'TR': return isPartOfNothing(el, 'table') ? 'generic' : 'row';
+      case 'TD': case 'TH': {
+        if (isPartOfNothing(el, 'table')) return 'generic';
+        if (tag === 'TH') return roleOfHeaderCell(el);
+        var table = closest(el, 'table');
+        return table && /^(grid|treegrid)$/.test(explicitRole(table) || '') ? 'gridcell' : 'cell';
+      }
+      case 'IMG': return el.getAttribute('alt') === '' && !hasText(el, 'title') && !keepsItsRole(el) ? 'presentation' : 'image';
       case 'SUMMARY': return 'button';
       case 'PROGRESS': return 'progressbar';
       case 'HR': return 'separator';
@@ -232,86 +267,108 @@ export const READER_SOURCE = `(function (opts) {
       case 'METER': return 'meter';
       case 'FIGURE': return 'figure';
       case 'MENU': return 'list';
-      case 'FIELDSET': case 'DETAILS': case 'OPTGROUP': return 'group';
-      case 'THEAD': case 'TBODY': case 'TFOOT': return 'rowgroup';
+      case 'SEARCH': return 'search';
+      case 'FIELDSET': case 'DETAILS': case 'OPTGROUP': case 'ADDRESS': return 'group';
+      case 'THEAD': case 'TBODY': case 'TFOOT': return isPartOfNothing(el, 'table') ? 'generic' : 'rowgroup';
       // These two are landmarks only when they have a name.
       case 'SECTION': return isNamed(el) ? 'region' : 'generic';
       case 'FORM': return isNamed(el) ? 'form' : 'generic';
       default: return 'generic';
     }
   }
-  function labelText(el, doc) {
-    var id = el.id;
-    if (id) {
-      var lab = doc.querySelector('label[for="' + id.replace(/"/g, '') + '"]');
-      if (lab) return norm(lab.textContent);
-    }
-    var wrap = el.closest ? el.closest('label') : null;
-    if (wrap) return norm(wrap.textContent);
-    return '';
+  // The roles whose name is what they hold, when nothing else names them.
+  var NAME_FROM_CONTENT = { button: 1, cell: 1, checkbox: 1, columnheader: 1, gridcell: 1, heading: 1, link: 1, menuitem: 1, menuitemcheckbox: 1, menuitemradio: 1, option: 1, radio: 1, row: 1, rowheader: 1, switch: 1, tab: 1, tooltip: 1, treeitem: 1 };
+  var NO_WORDS = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, HEAD: 1 };
+  function partsOf(el) {
+    var shown = null;
+    if (el.tagName === 'SLOT' && typeof el.assignedNodes === 'function') shown = el.assignedNodes();
+    if (shown && shown.length) return shown;
+    try { if (el.shadowRoot) return el.shadowRoot.childNodes; } catch (e) {}
+    return el.childNodes;
   }
-  var NAME_FROM_CONTENT = { button: 1, heading: 1, link: 1, option: 1, cell: 1, columnheader: 1, rowheader: 1, tab: 1, menuitem: 1, menuitemcheckbox: 1, menuitemradio: 1, treeitem: 1 };
-  // The text a screen reader gets: aria-hidden parts, like the key of a button, are not in the name.
-  function exposedText(node) {
+  // The words in an element, as a screen reader says them: without what is
+  // hidden, and with a space where a line or a box ends. 'seen' holds what is
+  // being named, so that a label does not repeat the field inside it.
+  function wordsIn(el, doc, seen) {
+    if (seen.indexOf(el) >= 0) return '';
+    var around = seen.concat([el]);
+    var silent = isInvisible(el, doc);
+    var parts = partsOf(el);
     var out = '';
-    for (var i = 0; i < node.childNodes.length; i++) {
-      var child = node.childNodes[i];
-      if (child.nodeType === 3) out += child.textContent;
-      else if (child.nodeType === 1 && child.getAttribute('aria-hidden') !== 'true') out += exposedText(child);
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i];
+      if (part.nodeType === 3) { if (!silent) out += part.textContent; continue; }
+      if (part.nodeType !== 1 || NO_WORDS[part.tagName] || isHidden(part, doc)) continue;
+      var words = around.indexOf(part) >= 0 ? '' : nameOfPart(part, doc, around);
+      var st = styleOf(part, doc);
+      var apart = part.tagName === 'BR' || !!st && !!st.display && st.display !== 'inline';
+      out += apart ? ' ' + words + ' ' : words;
     }
     return out;
   }
-  function accName(el, role, doc) {
+  function childWith(el, tag) {
+    var kids = el.children;
+    for (var i = 0; i < kids.length; i++) if (String(kids[i].tagName).toUpperCase() === tag) return kids[i];
+    return null;
+  }
+  // What an element adds to the name of what it is in.
+  function nameOfPart(el, doc, seen) {
+    var tag = String(el.tagName).toUpperCase();
+    // A field says what is in it, unless that is a secret.
+    if (tag === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'password') return norm(el.getAttribute('aria-label'));
+    if (tag === 'TEXTAREA' || tag === 'INPUT' && !/^(checkbox|radio|none)$/.test(roleOfInput(el))) {
+      if (el.value) return String(el.value);
+    }
+    if (tag === 'SELECT') {
+      var chosen = [];
+      for (var i = 0; i < el.options.length; i++) if (el.options[i].selected) chosen.push(norm(el.options[i].textContent));
+      return chosen.join(' ');
+    }
     var aria = norm(el.getAttribute('aria-label'));
     if (aria) return aria;
-    var by = el.getAttribute('aria-labelledby');
-    if (by) {
-      var parts = [];
-      var ids = by.split(/\\s+/);
-      for (var i = 0; i < ids.length; i++) {
-        if (!ids[i]) continue;
-        var ref = doc.getElementById(ids[i]);
-        if (ref) parts.push(norm(ref.textContent));
-      }
-      var joined = norm(parts.join(' '));
-      if (joined) return joined;
+    if (tag === 'IMG' || tag === 'AREA') return norm(el.getAttribute('alt')) || norm(el.getAttribute('title'));
+    if (tag === 'SVG') { var drawn = childWith(el, 'TITLE'); return drawn ? drawn.textContent : ''; }
+    var words = wordsIn(el, doc, seen);
+    return norm(words) ? words : norm(el.getAttribute('title'));
+  }
+  function labelsOf(el, doc) {
+    if (el.labels) return Array.prototype.slice.call(el.labels);
+    var label = el.id ? doc.querySelector('label[for="' + el.id.replace(/"/g, '') + '"]') : null;
+    if (!label) label = closest(el, 'label');
+    return label ? [label] : [];
+  }
+  function namesOf(els, doc, seen) {
+    return norm(els.map(function (one) { return norm(nameOfPart(one, doc, seen)); }).join(' '));
+  }
+  function accName(el, role, doc) {
+    var ids = norm(el.getAttribute('aria-labelledby')).split(' ');
+    var named = [];
+    for (var i = 0; i < ids.length; i++) {
+      var ref = ids[i] ? doc.getElementById(ids[i]) : null;
+      if (!ref) continue;
+      // A label can be there only for this, hidden from everybody else.
+      named.push(norm(isHidden(ref, doc) || isInvisible(ref, doc) ? ref.getAttribute('aria-label') || ref.textContent : nameOfPart(ref, doc, [])));
     }
+    var joined = norm(named.join(' '));
+    if (joined) return joined;
+    var aria = norm(el.getAttribute('aria-label'));
+    if (aria) return aria;
     var tag = el.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-      var lt = labelText(el, doc);
-      if (lt) return lt;
+    var type = tag === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+    var found = '';
+    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|METER|PROGRESS|OUTPUT)$/.test(tag)) found = namesOf(labelsOf(el, doc), doc, [el]);
+    if (!found && /^(submit|reset|button)$/.test(type)) found = norm(el.getAttribute('value'));
+    if (!found && (tag === 'IMG' || type === 'image')) found = norm(el.getAttribute('alt'));
+    var caption = { FIELDSET: 'LEGEND', FIGURE: 'FIGCAPTION', TABLE: 'CAPTION' }[tag];
+    if (!found && caption && childWith(el, caption)) found = namesOf([childWith(el, caption)], doc, [el]);
+    if (!found && NAME_FROM_CONTENT[role]) found = norm(wordsIn(el, doc, []));
+    if (!found && role !== 'generic' && role !== 'paragraph' && !isNothing(role)) found = norm(el.getAttribute('title'));
+    if (!found && type === 'submit' || !found && type === 'image') found = 'Submit';
+    if (!found && type === 'reset') found = 'Reset';
+    if (!found && (tag === 'TEXTAREA' || /^(text|search|tel|url|email|password|number)$/.test(type))) {
+      found = norm(el.getAttribute('placeholder')) || norm(el.getAttribute('aria-placeholder'));
     }
-    if (tag === 'IMG') {
-      var alt = el.getAttribute('alt');
-      if (alt !== null && norm(alt)) return norm(alt);
-    }
-    if (tag === 'FIELDSET') {
-      for (var k = 0; k < el.children.length; k++) {
-        if (el.children[k].tagName === 'LEGEND') return norm(exposedText(el.children[k]));
-      }
-    }
-    if (tag === 'IFRAME') {
-      var ft = norm(el.getAttribute('title'));
-      if (ft) return ft;
-    }
-    if (tag === 'INPUT') {
-      var t = (el.getAttribute('type') || '').toLowerCase();
-      if (t === 'submit' || t === 'reset' || t === 'button') {
-        var v = norm(el.getAttribute('value'));
-        if (v) return v;
-      }
-    }
-    if (NAME_FROM_CONTENT[role]) {
-      var content = norm(exposedText(el));
-      if (content) return content;
-    }
-    if (tag === 'TEXTAREA' || (tag === 'INPUT' && role !== 'button' && role !== 'checkbox' && role !== 'radio' && role !== 'slider' && role !== 'spinbutton')) {
-      var ph = el.getAttribute('placeholder') || el.getAttribute('aria-placeholder');
-      if (ph && norm(ph)) return norm(ph);
-    }
-    var title = norm(el.getAttribute('title'));
-    if (title && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A' || tag === 'SELECT')) return title;
-    return '';
+    return found;
   }
   function directText(el) {
     var out = '';
