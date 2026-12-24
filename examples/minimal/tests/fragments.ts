@@ -1,4 +1,8 @@
-/** Fragments of HTML, and what `getByRole` of a browser finds of each. */
+/**
+ * Fragments of HTML, and what `getByRole` of a browser finds of each. Four are
+ * choices of the reader: a masked secret is left out of a name ("masked" and
+ * "Dots"), and an <address> and a <section> with a title have a role.
+ */
 
 // Whether what is inside another element counts for its name.
 const COUNTS = "caption code contentinfo definition deletion emphasis insertion list listitem mark none paragraph presentation region row rowgroup strong subscript superscript table term time textbox".split(" ");
@@ -76,6 +80,9 @@ export const FOUND: [html: string, role: string, name: string][] = [
   [`<a href="#">More <p>about</p><ul><li>this</li></ul></a>`, "link", "More about this"],
   [`<table><tr><td>Outer <table><tr><td>Inner</td></tr></table></td></tr></table>`, "cell", "Outer Inner"],
   [`<table><tr><td><input type="checkbox" title="Pick it"></td></tr></table>`, "cell", "Pick it"],
+  [`<table><tr><td>Only <input title="Not this"></td></tr></table>`, "cell", "Only"],
+  [`<table><tr><td><div role="searchbox" contenteditable>Sought</div></td></tr></table>`, "cell", "Sought"],
+  [`<button>Card <span style="-webkit-text-security: disc">4242</span></button>`, "button", "Card 4242"],
   [`<table><tr><td><input type="image" alt="Zoom in"></td></tr></table>`, "cell", "Zoom in"],
   [`<table><tr><td><input type="reset"></td><td>r</td></tr></table>`, "row", "Reset r"],
   [`<label><span role="group">Grouped</span><input></label>`, "textbox", "Grouped"],
