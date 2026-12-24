@@ -1,8 +1,14 @@
 {
   "name": "e2e-tauri",
-  "version": "0.4.1",
-  "private": true,
+  "version": "0.5.0",
   "description": "Independent engine that lets the e2e CLI drive a real Tauri 2 app through tauri-plugin-mcp-bridge",
+  "keywords": ["e2e", "e2e-testing", "tauri", "tauri-plugin-mcp-bridge", "testing"],
+  "homepage": "https://github.com/djalmajr/e2e-tauri#readme",
+  "bugs": "https://github.com/djalmajr/e2e-tauri/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/djalmajr/e2e-tauri.git"
+  },
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -17,6 +23,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "bun test tests",
+    "test:windows": "bun test tests --path-ignore-patterns=\"**/{process-group,managed-app,lifecycle}.test.ts\"",
     "test:example": "e2e run --config examples/minimal/e2e.config.ts",
     "typecheck": "tsc --noEmit",
     "typecheck:example": "tsc -p examples/minimal"

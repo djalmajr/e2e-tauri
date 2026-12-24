@@ -1,4 +1,5 @@
 /** What both spawn lifecycles share: ports, time budgets and process hooks. */
+import { execFileSync } from "node:child_process";
 import { connect } from "node:net";
 
 export class SpawnError extends Error {}
@@ -34,6 +35,8 @@ const FREE_CODES: ReadonlySet<string | undefined> = new Set([
   "EHOSTUNREACH",
 ]);
 
+export const ON_WINDOWS = process.platform === "win32";
+
 export const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -52,6 +55,22 @@ export async function settlesWithin(
     ]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Ends a process of Windows and what it started. There is no signal there that
+ * asks an app to close. Only for a child that has not exited, whose PID cannot
+ * be reused: once it is gone, nothing tells what it left behind.
+ */
+export function killWindowsTree(pid: number): void {
+  try {
+    execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+  } catch {
+    // It also fails when a part had just ended. The exit of the child decides.
   }
 }
 
@@ -182,6 +201,7 @@ export function yieldSignal(
 ): void {
   (target.off ?? target.removeListener)?.call(target, signal, hook);
   if (target.listenerCount?.(signal) === 0 && target.pid !== undefined) {
-    target.kill?.(target.pid, signal);
+    // Windows cannot send most signals, and ends the process with this one.
+    target.kill?.(target.pid, ON_WINDOWS ? "SIGTERM" : signal);
   }
 }

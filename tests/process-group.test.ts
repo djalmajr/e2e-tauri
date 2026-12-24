@@ -184,18 +184,6 @@ describe("spawn", () => {
     ).rejects.toThrow(/EACCES/);
   });
 
-  test("Windows is refused", async () => {
-    const original = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...original, value: "win32" });
-    try {
-      await expect(
-        ProcessGroup.spawn({ command: "true", env: BASE_ENV }),
-      ).rejects.toThrow(/process groups do not exist/);
-    } finally {
-      Object.defineProperty(process, "platform", original);
-    }
-  });
-
   test("the command gets only the given environment, its cwd and literal args", async () => {
     const cwd = tempDir();
     process.env.PROCESS_GROUP_SENTINEL = "leaked";

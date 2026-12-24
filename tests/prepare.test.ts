@@ -173,7 +173,7 @@ describe("spawn mode failures and bounds", () => {
     mkdirSync(join(root, "nested/dir"), { recursive: true });
     await engine.prepare!(prepareInfo());
     await engine.finish!(finishInfo(4_000));
-    expect(readFileSync(join(root, "nested/dir/where"), "utf8")).toEndWith("nested/dir");
+    expect(readFileSync(join(root, "nested/dir/where"), "utf8")).toEndWith(join("nested", "dir"));
   }, 15_000);
 
   // Mutation captured: not passing info.timeoutMs on (SIGKILL after 30s).

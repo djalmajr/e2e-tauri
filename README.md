@@ -11,16 +11,16 @@ The engine drives the page inside your app's own window, through the WebSocket t
 - Tauri 2, with `tauri-plugin-mcp-bridge` 0.13
 - `e2e` 0.26.1, exactly: the engine interface still changes between versions
 - Node.js 22.22.3 or newer on 22, or 24.8 or newer
-- macOS or Linux. Windows is untested, and the `app` option below does not work there.
+- macOS, Linux or Windows. On Windows, see [its limits](#limits).
 
 ## Install
 
-The package is not on npm yet. Install it from the [GitHub release](https://github.com/djalmajr/e2e-tauri/releases):
-
 ```sh
 npm install --save-dev --save-exact e2e@0.26.1
-npm install --save-dev @types/node https://github.com/djalmajr/e2e-tauri/releases/download/v0.4.1/e2e-tauri-0.4.1.tgz
+npm install --save-dev @types/node e2e-tauri
 ```
+
+Each version, with what changed, is in the [releases](https://github.com/djalmajr/e2e-tauri/releases).
 
 ## Prepare the app
 
@@ -215,7 +215,7 @@ launch: {
 }
 ```
 
-Your command must print `readyMarker` (`E2E_TAURI_READY` by default) once the app is up, stay running, and close the app when it receives SIGTERM. It must also refuse a port in use: here the engine only checks the ports at the end, and fails the run if one is still taken.
+Your command must print `readyMarker` (`E2E_TAURI_READY` by default) once the app is up, stay running, and close the app when it receives SIGTERM. On Windows there is no SIGTERM: the engine ends the command and what it started. It must also refuse a port in use: here the engine only checks the ports at the end, and fails the run if one is still taken.
 
 The engine does not prepare the app for you here. Open it with `TAURI_MCP_BRIDGE_PORT` equal to `bridgePort`, as above, and build it with `TAURI_CONFIG` set to the content of `tauri.e2e.conf.json`.
 
@@ -265,6 +265,8 @@ afterReady: async ({ invoke }) => {
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.
 - Content of an iframe from another origin is not read.
+- On Windows, the app is ended at once, without a chance to save. What a build command, or an app that closed on its own, left running is not looked for, nor is a process whose parent has already ended: the run fails only if that keeps one of the ports. A command that is a script, such as `npm`, has to go through `cmd`: `command: "cmd", args: ["/c", "npm", "run", "build"]`.
+- The documentation of `e2e` asks for WSL on Windows. The tests of this package run there without it.
 - If your app starts a process in a session of its own, `app` cannot end it. The run fails if that process keeps one of the ports.
 
 ## Troubleshooting

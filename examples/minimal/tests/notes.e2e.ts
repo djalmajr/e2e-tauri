@@ -208,6 +208,9 @@ for (const [where, script] of Object.entries(places)) {
     }) => {
       await tauri.evalJs(`(() => {
         const menu = document.createElement("p");
+        // In the flow of the page, its text would move the rest, and WebView2
+        // scrolls to make up for that.
+        menu.style.position = "fixed";
         document.querySelector("header").after(menu);
         function place(parent) {
           const page = parent.ownerDocument;

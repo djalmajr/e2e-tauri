@@ -6,12 +6,15 @@
  * start time) is still in it. Without that proof nothing is signalled.
  *
  * Known limit: a descendant that creates another group or session escapes.
+ *
+ * Windows has no groups. There the command is ended with what it started, and
+ * what is left by a command that exited on its own is not looked for.
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { settlesWithin, sleep } from "./teardown.ts";
+import { killWindowsTree, ON_WINDOWS, settlesWithin, sleep } from "./teardown.ts";
 
 export interface GroupMember {
   readonly pid: number;
@@ -73,17 +76,14 @@ export class ProcessGroup {
   #terminating: Promise<TerminateOutcome> | null = null;
 
   static async spawn(options: ProcessGroupOptions): Promise<ProcessGroup> {
-    if (process.platform === "win32") {
-      throw new Error(
-        `cannot start ${options.command}: process groups do not exist on Windows`,
-      );
-    }
     let child: ChildProcess;
     try {
       child = spawn(options.command, [...(options.args ?? [])], {
         cwd: options.cwd,
         env: { ...options.env },
-        detached: true,
+        // On Windows it would open a console window. `windowsHide` is not the
+        // way out: it hides the window of the app too.
+        detached: !ON_WINDOWS,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (cause) {
@@ -104,8 +104,13 @@ export class ProcessGroup {
     options: ProcessGroupOptions,
   ) {
     this.pid = pid;
-    this.#listGroup = options.listGroup ?? listProcessGroup;
-    this.#kill = options.kill ?? ((target, signal) => process.kill(target, signal));
+    // None is ever listed on Windows: the exit of the command ends the group.
+    this.#listGroup = options.listGroup ?? (ON_WINDOWS ? () => [] : listProcessGroup);
+    this.#kill =
+      options.kill ??
+      (ON_WINDOWS
+        ? () => killWindowsTree(pid)
+        : (target, signal) => process.kill(target, signal));
     for (const name of ["stdout", "stderr"] as const) {
       const stream = child[name];
       if (stream === null) continue;
@@ -214,6 +219,8 @@ export class ProcessGroup {
       await settlesWithin(this.exit, OUTPUT_GRACE_MS);
       state = this.#read();
       if (state === "gone") return state;
+      // Windows lists nothing, and a command that has not exited is ours.
+      if (ON_WINDOWS && state === "unlisted") return "survived";
     }
     return state === "live" ? "survived" : "unproven";
   }

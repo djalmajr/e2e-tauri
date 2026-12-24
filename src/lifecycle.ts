@@ -19,7 +19,8 @@
  * call returns the first outcome.
  *
  * If the runner is interrupted after the spawn, process hooks signal the
- * child (on SIGINT/SIGTERM/exit). They stay until the child's exit is proved.
+ * child (on SIGINT/SIGTERM/exit, and on SIGHUP on Windows). They stay until
+ * the child's exit is proved.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
@@ -29,10 +30,13 @@ import {
   addProcessHooks,
   finishBounds,
   formatPorts,
+  killWindowsTree,
+  ON_WINDOWS,
   portsStillBound,
   settlesWithin,
   SpawnError,
   TAIL_LIMIT,
+  yieldSignal,
   type FinishBounds,
   type LifecyclePort,
   type ProcessHookTarget,
@@ -326,7 +330,8 @@ export class SpawnLifecycle {
   /** Synchronous: also runs from the process `exit` hook. */
   #signalChild(signal: "SIGTERM" | "SIGKILL"): void {
     if (this.#child === null || this.#exitInfo !== null) return;
-    this.#child.kill(signal);
+    if (ON_WINDOWS) killWindowsTree(this.#child.pid!);
+    else this.#child.kill(signal);
   }
 
   /**
@@ -342,8 +347,15 @@ export class SpawnLifecycle {
   }
 
   #registerInterruptHooks(): void {
+    const { processRef } = this.#options;
     const forward = () => this.#signalChild("SIGTERM");
-    this.#removeHooks = addProcessHooks(this.#options.processRef, {
+    // A terminal that closes tells the command too, except on Windows.
+    const onHangUp = () => {
+      forward();
+      yieldSignal(processRef, "SIGHUP", onHangUp);
+    };
+    this.#removeHooks = addProcessHooks(processRef, {
+      ...(ON_WINDOWS ? { SIGHUP: onHangUp } : {}),
       SIGINT: forward,
       SIGTERM: forward,
       // Never SIGKILL here: a script killed halfway leaves its app running,
