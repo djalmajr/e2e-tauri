@@ -33,7 +33,7 @@ jobs:
       # Orders of opening, cancelling and ending an app, new ones in each run. A
       # failure prints the command that replays it.
       - if: runner.os != 'Windows'
-        run: bun run test:sequences
+        run: bun run test:sequences --seed ${{ github.run_number }}
       - run: bun run build
 
   example:
