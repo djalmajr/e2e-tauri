@@ -1306,17 +1306,22 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   }
   // An apostrophe is a part of the word, as in "it's".
   function isWordCharacter(ch) { return !/[\\s!-&(-\\/:-@\\[-^{-~]/.test(ch); }
+  // Where the word at a position begins and ends, or null between words.
+  function wordAt(text, position) {
+    function isWord(at) { return at >= 0 && at < text.length && isWordCharacter(text[at]); }
+    var from = isWord(position) ? position : position - 1;
+    if (!isWord(from)) return null;
+    var to = from;
+    while (isWord(from - 1)) from--;
+    while (isWord(to)) to++;
+    return { from: from, to: to };
+  }
   // The second click of two selects the word under it.
   function selectWordAt(field, position) {
     var text = String(field.value);
     if (inputTypeOf(field) === 'password') { setCaret(field, 0, text.length); return; }
-    function isWord(at) { return at >= 0 && at < text.length && isWordCharacter(text[at]); }
-    var from = isWord(position) ? position : position - 1;
-    if (!isWord(from)) return;
-    var to = from;
-    while (isWord(from - 1)) from--;
-    while (isWord(to)) to++;
-    setCaret(field, from, to);
+    var word = wordAt(text, position);
+    if (word) setCaret(field, word.from, word.to);
   }
   // A click puts the caret where it is. Giving the focus by a script leaves it
   // at the start, or selects all the text in WebKit.
@@ -1331,12 +1336,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         if (range && field.contains(range.startContainer)) {
           var selection = doc.defaultView.getSelection();
           selection.collapse(range.startContainer, range.startOffset);
-          if (count === 2) {
-            var next = String(range.startContainer.data || '').charAt(range.startOffset);
-            if (next && isWordCharacter(next)) selection.modify('move', 'forward', 'character');
-            selection.modify('move', 'backward', 'word');
-            selection.modify('extend', 'forward', 'word');
-          }
+          // Not with modify(), which takes the space after the word on Windows.
+          var word = count === 2 ? wordAt(String(range.startContainer.data || ''), range.startOffset) : null;
+          if (word) selection.setBaseAndExtent(range.startContainer, word.from, range.startContainer, word.to);
         }
         return;
       }
