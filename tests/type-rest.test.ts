@@ -6,9 +6,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { tauri } from "../src/index.ts";
 
 const opened: Array<() => unknown> = [];
+const realNow = Date.now;
 afterEach(async () => {
+  Date.now = realNow;
   for (const close of opened.splice(0).reverse()) await close();
 });
+
+/** A clock that only the scripts of the page move, whatever the machine does. */
+let now = 0;
+const SCRIPT_MS = 100;
 
 /** `answers`: what the page says is left after each script that types. */
 async function typing(answers: (string | undefined)[], lockedFor?: string, refusal?: object) {
@@ -27,6 +33,7 @@ async function typing(answers: (string | undefined)[], lockedFor?: string, refus
           reply([{ label: "main", title: "Sample App (e2e)" }]);
         } else if (action) {
           sent.push(JSON.parse(action));
+          now += SCRIPT_MS;
           const isLast = answers.length === 0;
           const left = isLast ? lockedFor : answers.shift();
           reply(isLast && refusal ? refusal : { ok: true, ...(left ? { left } : {}) });
@@ -44,6 +51,8 @@ async function typing(answers: (string | undefined)[], lockedFor?: string, refus
     ready: "true",
   });
   await engine.init!({ signal: new AbortController().signal, log: () => {} } as never);
+  now = realNow();
+  Date.now = () => now;
   const cancel = new AbortController();
   const context = (timeoutMs: number) => ({ timeoutMs, signal: cancel.signal }) as never;
   return {
@@ -74,24 +83,22 @@ describe("a field that the page locks while it is typed in", () => {
     expect(page.sent.length).toBe(1);
   });
 
-  test("is left alone when it stays locked", async () => {
+  test("is left alone when it stays locked for 250 ms", async () => {
     const page = await typing([], "cd");
-    const start = Date.now();
     await page.fill();
-    expect(Date.now() - start).toBeGreaterThanOrEqual(240);
-    expect(Date.now() - start).toBeLessThan(2_000);
-    expect(page.sent.at(-1)).toEqual(rest("cd"));
+    expect(page.sent.slice(1)).toEqual([rest("cd"), rest("cd"), rest("cd")]);
   });
 
   test("has the whole wait again after each character that went in", async () => {
-    const page = await typing([...Array<string>(12).fill("bcd"), ...Array<string>(12).fill("cd"), ...Array<string>(12).fill("d"), undefined]);
+    const page = await typing(["bcd", "bcd", "bcd", "cd", "cd", "cd", "d", "d", "d", undefined]);
     await page.fill();
-    expect(page.sent.length).toBe(37);
+    expect(page.sent.length).toBe(10);
   });
 
   test("fails the action when there is no time left to wait", async () => {
     const page = await typing([], "cd");
-    expect(await failure(page.fill(100))).toBe("OPERATION_TIMEOUT");
+    expect(await failure(page.fill(SCRIPT_MS))).toBe("OPERATION_TIMEOUT");
+    expect(page.sent.length).toBe(1);
   });
 
   test("fails the action when the page refuses what is left", async () => {
@@ -104,7 +111,8 @@ describe("a field that the page locks while it is typed in", () => {
 
   test("gets nothing more after the action is cancelled", async () => {
     for (const how of ["fill", "type"] as const) {
-      const page = await typing([], "cd");
+      const page = await typing(Array<string>(5_000).fill("cd"));
+      Date.now = () => 0;
       setTimeout(page.cancel, 60);
       expect(await failure(page[how]())).toBe("CANCELLED");
       const { length } = page.sent;
