@@ -494,8 +494,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     fire('keyup');
     return inserted;
   }
+  function takesText(el) { return isEditable(el) && (isTextLikeEl(el) || isCEEl(el) || inputTypeOf(el) === 'number'); }
   function typeText(el, text, replace) {
     moveFocus(el);
+    var isFocused = focusedEl() === el;
     if (replace) {
       if (!clearValue(el)) return false;
       // Only a clear the editor took is announced; a refused
@@ -507,9 +509,13 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var chars = Array.from(text);
     for (var i = 0; i < chars.length; i++) {
       if (!typeChar(el, chars[i])) return false;
-      // As in a code with one field for each digit.
+      // The keys go where the page puts the focus, as in a code with one field
+      // for each digit. Where no text goes, the rest is lost.
       var now = focusedEl();
-      if (now !== el && isEditable(now)) { el = now; typedSoFar = null; }
+      if (!isFocused || now === el) continue;
+      if (!takesText(now)) return true;
+      el = now;
+      typedSoFar = null;
     }
     return true;
   }
@@ -700,11 +706,12 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     // Without the tail of 0.1 + 0.2, and with every digit of a large number.
     var next = String(Number(nv.toFixed(Math.max(decimalsOf(step), decimalsOf(base)))));
     if (next === String(el.value)) return true;
-    willEdit(el);
     nativeSet(el, next);
-    didEdit(el);
     try { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true, composed: true })); } catch (e) {}
-    sendChange(el);
+    // An arrow is a change by itself, whatever the page makes of the value.
+    var edit = globalThis.__e2eTauriEdit;
+    if (edit && edit.el === el) stopEdit(edit);
+    el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
     return true;
   }
   function frameHostOf(doc) {
@@ -1130,8 +1137,11 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var entering = ['focus', 'focusin'];
     if (hadFocus) {
       sendChange(prev);
-      // The page can choose another place for the focus when it hears of it.
-      if (focusedEl() !== prev) return;
+      // The page can choose another place for the focus when it hears of it, or
+      // take the field away, which leaves the focus nowhere.
+      var chosen = focusedEl();
+      if (chosen !== prev && takesFocusEvents(chosen)) return;
+      hadFocus = chosen === prev;
     }
     each(hadFocus ? prev : null, leaving, 'addEventListener');
     each(target, entering, 'addEventListener');

@@ -219,6 +219,52 @@ describe("change", () => {
     expect(before).toBe(el);
   });
 
+  test("the next field gets the focus when the page takes this one away", () => {
+    for (const key of ["tap", "Tab"]) {
+      env.document.body.children.length = 0;
+      const el = field("", 0);
+      const next = add("input");
+      el.addEventListener("change", () => {
+        env.document.body.children.splice(env.document.body.children.indexOf(el), 1);
+        env.document.activeElement = env.document.body;
+      });
+      type(el, "a");
+      if (key === "tap") act(next, { kind: "tap" });
+      else press(el, key);
+      expect([key, env.document.activeElement === next]).toEqual([key, true]);
+      // It is gone, so it hears of nothing more.
+      expect(sent(el, "blur").length).toBe(0);
+    }
+  });
+
+  test("an arrow in a number is a change, whatever the page makes of the value", () => {
+    const el = add("input", { type: "range" }, { value: "40" });
+    el.addEventListener("input", () => { el.value = "40"; });
+    press(el, "ArrowRight");
+    expect(sent(el, "change").length).toBe(1);
+    // What was typed before it is in the same change.
+    for (const run of [inWebKit, inWebView2]) {
+      const typed = add("input", { type: "number" }, { value: "" });
+      run(() => act(typed, { kind: "fill", value: "1" }));
+      run(() => press(typed, "ArrowUp"));
+      run(() => act(add("button"), { kind: "tap" }));
+      expect(sent(typed, "change").length).toBe(1);
+    }
+  });
+
+  test("WebView2 counts from the first value, also when the page writes in between", () => {
+    inWebView2(() => {
+      const el = field("", 0);
+      el.addEventListener("input", () => { if (el.value === "a") el.value = "A"; });
+      type(el, "a");
+      el.selectionStart = el.selectionEnd = 1;
+      type(el, "b");
+      press(el, "Backspace");
+      act(add("button"), { kind: "tap" });
+      expect([el.value, sent(el, "change").length]).toEqual(["A", 1]);
+    });
+  });
+
   test("a value that the page writes counts in WebView2, and is where WebKit begins again", () => {
     const upper = (el: FakeEl) => el.addEventListener("input", () => { el.value = el.value.toUpperCase(); });
     for (const [run, times] of [[inWebKit, 0], [inWebView2, 1]] as const) {
@@ -262,6 +308,10 @@ describe("room", () => {
     const area = short("abc", 3, 3, "textarea");
     press(area, "Enter");
     expect(area.value).toBe("abc");
+    // An emoji takes the room of two.
+    const emoji = short("", 0);
+    act(emoji, { kind: "fill", value: "ab😀c" });
+    expect(emoji.value).toBe("abc");
     // It means nothing for a number.
     const number = Object.assign(add("input", { type: "number" }, { value: "" }), { maxLength: 1 });
     act(number, { kind: "fill", value: "12" });
@@ -276,11 +326,15 @@ describe("room", () => {
     fields.forEach((el, i) => el.addEventListener("input", () => { if (el.value) fields[i + 1]?.focus(); }));
     act(fields[0]!, { kind: "fill", value: "1234" });
     expect(fields.map((el) => el.value)).toEqual(["1", "2", "34"]);
-    const first = field("", 0);
-    const button = add("button");
-    first.addEventListener("input", () => button.focus());
-    act(first, { kind: "fill", value: "ab" });
-    expect(first.value).toBe("ab");
+    // A button takes no text, nor does a page without a focus.
+    for (const [tag, attrs] of [["button", {}], ["input", { type: "submit", value: "Send" }], ["input", { type: "checkbox" }], ["body", {}]] as const) {
+      const from = field("", 0);
+      const to = tag === "body" ? env.document.body : add(tag, attrs, "value" in attrs ? { value: attrs.value } : {});
+      const before = to.value;
+      from.addEventListener("input", () => { env.document.activeElement = to; });
+      expect(act(from, { kind: "fill", value: "abc" })).toEqual({ ok: true });
+      expect([tag, from.value, to.value]).toEqual([tag, "a", before]);
+    }
   });
 
   test("what was typed in one number is not added to the next", () => {
@@ -365,7 +419,7 @@ describe("numbers", () => {
       const el = numberField(value, attrs as unknown as Record<string, string>);
       press(el, key);
       expect([key, value, el.value]).toEqual([key, value, next]);
-      expect(sent(el, "change").length).toBe(next === value ? 0 : 1);
+      expect([sent(el, "input").length, sent(el, "change").length]).toEqual(next === value ? [0, 0] : [1, 1]);
       if (next !== value) expect(sent(el, "input")[0]?.composed).toBe(true);
     }
   });
