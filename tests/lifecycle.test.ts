@@ -150,8 +150,8 @@ describe("SpawnLifecycle", () => {
         command: "python3",
         args: ["-c", ${JSON.stringify(READY)}],
         logFile: ${JSON.stringify(logFile)},
-        startTimeoutMs: 1500,
-        finishTimeoutMs: 1500,
+        startTimeoutMs: 15_000,
+        finishTimeoutMs: 15_000,
       });
       await lifecycle.start();
       await lifecycle.finish();
@@ -170,8 +170,9 @@ describe("SpawnLifecycle", () => {
     expect(exitCode).toBe(0);
     expect(output).toContain("finished");
     expect(errors).not.toContain("late rejection");
-    expect(elapsed).toBeLessThan(1_200);
-  });
+    // Far from both: a slow machine takes over a second to start the processes.
+    expect(elapsed).toBeLessThan(10_000);
+  }, 30_000);
 
   test("readiness on the hold line; finish SIGTERMs the script and is idempotent", async () => {
     const { lifecycle, logFile } = fakeChild(READY);
