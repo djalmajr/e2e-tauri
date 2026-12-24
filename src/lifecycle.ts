@@ -19,7 +19,8 @@
  * call returns the first outcome.
  *
  * If the runner is interrupted after the spawn, process hooks signal the
- * child (on SIGINT/SIGTERM/exit). They stay until the child's exit is proved.
+ * child (on SIGINT/SIGTERM/exit, and on SIGHUP on Windows). They stay until
+ * the child's exit is proved.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";

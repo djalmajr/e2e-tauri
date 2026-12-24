@@ -12,10 +12,13 @@ import { isPortFree, sleep } from "../src/teardown.ts";
 
 /** What only Windows does. The other files about processes need Unix. */
 
-/** Starts a process of its own, says its PID, and stays. */
+/**
+ * Starts a process of its own, says its PID, and stays. Without `detached`,
+ * Windows would end that process with this one, whatever the engine does.
+ */
 const PARENT = `
   const { spawn } = require("node:child_process");
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
   console.log("child " + child.pid + " ready");
   setInterval(() => {}, 1000);
 `;

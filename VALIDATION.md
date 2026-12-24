@@ -48,6 +48,6 @@ The overall result is the worst of the items, in this order: FAIL, BLOCKED, NOT 
 
 - That what ran was checked: the coverage says what no test uses, by journey (`docs/ux/flows`), and not that a result was right.
 - Windows, by hand: CI runs the example and most unit tests there. Three files of tests need Unix, and `tests/windows.test.ts` stands for them.
-- Windows, not tried: closing the terminal in the middle of a run, and an app on ARM. No test sees that no console window opens.
+- Windows, not tried in a real terminal: Ctrl-C and closing it in the middle of a run. Nor an app on ARM. No test sees that no console window opens.
 - Apps other than the example: large pages, several windows or a dev server on `ports`.
 - Versions of `e2e` or of the plugin other than the ones locked here.
