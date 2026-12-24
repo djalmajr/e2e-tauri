@@ -165,6 +165,23 @@ test("a reset clears the theme and keeps the notes", async ({
   expect(await tauri.invoke("list_notes")).toContain(note);
 });
 
+// An app that saves its state by itself does it until its page is gone.
+test("a reset clears what the old page still saves", async ({ app, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const save = () => { localStorage.setItem("saved", "old"); sessionStorage.setItem("saved", "old"); };
+    setInterval(save, 1);
+    addEventListener("pagehide", save);
+    return "saving";
+  })()`);
+  await expect.poll(() => tauri.evalJs('localStorage.getItem("saved")')).toBe("old");
+
+  await app.clearState();
+
+  expect(
+    await tauri.evalJs('[localStorage.getItem("saved"), sessionStorage.getItem("saved")]'),
+  ).toEqual([null, null]);
+});
+
 test("a disabled field takes no action", async ({ screen, tauri }) => {
   await tauri.invoke("close_workspace");
   await expect(screen.getByRole("status")).toHaveText("No workspace open");

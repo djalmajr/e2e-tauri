@@ -53,16 +53,25 @@ const SITE_SCRIPT = "location.protocol + '//' + location.host";
  * another site, and to one that used it too often. There, going to an address
  * with a `#` in the same page loads nothing, and to any other loads it.
  */
-const reopenScript = (address: string): string =>
-  `(() => { const address = ${JSON.stringify(address)};
+const reopenScript = (address: string, beforeLeaving: string): string =>
+  `(() => { ${beforeLeaving} const address = ${JSON.stringify(address)};
   const loadsNothing = address.includes('#') && location.href.split('#')[0] === address.split('#')[0];
   try { history.replaceState(null, '', address); location.reload(); }
   catch (e) { location.replace(address); if (loadsNothing) location.reload(); }
   return 'reloading'; })()`;
 
-/** Storage wipe run before the reload of `session.reset` and `resetOnStart`. */
-const CLEAR_STORAGE_SCRIPT =
-  "try { localStorage.clear(); } catch (e) {} try { sessionStorage.clear(); } catch (e) {}";
+/**
+ * Storage wipe of `session.reset` and `resetOnStart`. The page keeps running
+ * until the next one arrives, and can save its state again meanwhile or as it
+ * leaves. These events are its last, and listeners added last run last. All
+ * three are needed: Chromium is retiring `unload`.
+ */
+const CLEAR_STORAGE_SCRIPT = `const wipe = () => {
+    try { localStorage.clear(); } catch (e) {}
+    try { sessionStorage.clear(); } catch (e) {}
+  };
+  wipe();
+  for (const last of ['pagehide', 'visibilitychange', 'unload']) addEventListener(last, wipe);`;
 
 export type {
   TauriAfterReadyContext,
@@ -334,7 +343,7 @@ export function tauri(
   let site: unknown;
 
   const reloadAndWait = async (
-    prepareScript: string,
+    beforeLeaving: string,
     bounds: Bounds,
   ): Promise<void> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -342,7 +351,7 @@ export function tauri(
     // completion value, so confirm the mark by reading it back.
     try {
       await askPage(
-        `${prepareScript} window.__e2eTauriPageMark = ${JSON.stringify(token)}; 'marked'`,
+        `window.__e2eTauriPageMark = ${JSON.stringify(token)}; 'marked'`,
         bounds,
       );
     } catch (err) {
@@ -372,7 +381,7 @@ export function tauri(
       );
     }
     try {
-      await evalWithin(reopenScript(openedAt), bounds, 4_500);
+      await evalWithin(reopenScript(openedAt, beforeLeaving), bounds, 4_500);
     } catch {
       // A reload dispatch can interrupt its own script_result round-trip;
       // the written mark and fresh-page poll decide whether it happened.

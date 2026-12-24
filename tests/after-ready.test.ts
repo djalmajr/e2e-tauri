@@ -385,6 +385,63 @@ describe("the address of restart and reset", () => {
   });
 });
 
+describe("the storage a reset clears", () => {
+  const LAST_EVENTS = ["beforeunload", "pagehide", "visibilitychange", "unload"];
+
+  /** What is stored once the old page is gone, if it saves on `event`. */
+  const storedAfter = async (kind: "restart" | "reset", event: string, last = LAST_EVENTS) => {
+    const { port, scripts } = startFakeBridge();
+    const engine = engineWith(port, undefined);
+    await engine.init!(info());
+    const before = scripts.length;
+    await engine.session![kind]!({} as never);
+    const page = new EventTarget();
+    const local = new Map<string, string>();
+    const session = new Map<string, string>();
+    const save = () => [local, session].forEach((storage) => storage.set("tab", "old"));
+    save();
+    page.addEventListener(event, save);
+    for (const script of scripts.slice(before)) {
+      new Function(
+        "window", "history", "location", "localStorage", "sessionStorage", "addEventListener",
+        script,
+      )(
+        page,
+        { replaceState: () => {} },
+        // The page goes on after it asked for the next one.
+        { href: "app://localhost/", reload: () => queueMicrotask(save) },
+        local,
+        session,
+        page.addEventListener.bind(page),
+      );
+      await pause(0);
+      save(); // It also goes on between one request and the next.
+    }
+    for (const type of last) page.dispatchEvent(new Event(type));
+    return [...local.values(), ...session.values()];
+  };
+
+  // Mutation captured: clearing only before the reload, or dropping one event.
+  for (const event of LAST_EVENTS) {
+    test(`reset clears what the old page saves on ${event}`, async () => {
+      expect(await storedAfter("reset", event)).toEqual([]);
+    });
+  }
+
+  // Chromium is retiring `unload`, so the events before it have to be enough.
+  for (const count of [2, 3]) {
+    const last = LAST_EVENTS.slice(0, count);
+    test(`reset clears it when the page ends with ${last.at(-1)}`, async () => {
+      expect(await storedAfter("reset", last.at(-1)!, last)).toEqual([]);
+    });
+  }
+
+  // Mutation captured: clearing on restart too.
+  test("restart keeps it", async () => {
+    expect(await storedAfter("restart", "pagehide")).toEqual(["old", "old"]);
+  });
+});
+
 // Mutation captured: not looking at the run's signal after the last words.
 test("cancelling the run while a late hook has its last words reports CANCELLED", async () => {
   const run = new AbortController();
