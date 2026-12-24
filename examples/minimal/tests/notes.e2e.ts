@@ -468,15 +468,18 @@ test("a tap puts the caret where it is, and two select the word", async ({ scree
 test("a tap in an editor puts the caret, and two select the word", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     document.body.insertAdjacentHTML("beforeend",
-      '<div id="editor" contenteditable role="textbox" aria-label="Editor" style="font: 20px monospace; width: 14ch; white-space: nowrap">aaaa bbbb cccc</div>');
+      '<div id="editor" contenteditable role="textbox" aria-label="Editor" style="font: 20px monospace; width: 14ch; white-space: nowrap">'
+      + '<p data-testid="line">aaaa bb<b>bb</b> cccc</p></div>');
     return "ready";
   })()`);
-  const editor = screen.getByRole("textbox", "Editor");
+  // The paragraph is what is under the pointer, and the editor gets the focus.
+  const line = screen.getByTestId("line");
   const text = () => tauri.evalJs(`document.querySelector("#editor").textContent.replace(/\\u00a0/g, " ")`);
-  await editor.tap();
+  await line.tap();
+  await expect(screen.getByRole("textbox", "Editor")).toBeFocused();
   await tauri.press("X");
   expect(await text()).toMatch(/^aaaa b+Xb+ cccc$/);
-  await editor.doubleTap();
+  await line.doubleTap();
   await tauri.press("Y");
   expect(await text()).toBe("aaaa Y cccc");
 });
