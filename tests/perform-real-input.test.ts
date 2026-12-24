@@ -664,7 +664,7 @@ describe("the pointer", () => {
         isCollapsed: selected === undefined,
         anchorNode: text,
         collapse: (_: unknown, offset: number) => calls.push(`collapse ${offset}`),
-        modify: (...how: string[]) => calls.push(how.join(" ")),
+        setBaseAndExtent: (_: unknown, from: number, __: unknown, to: number) => calls.push(`select ${from} ${to}`),
       });
       doc.caretRangeFromPoint = () => ({ startContainer: node(text), startOffset: 6 });
       try {
@@ -680,9 +680,7 @@ describe("the pointer", () => {
       expect(tap("tap", (text) => text)).toEqual(["collapse 6"]);
       expect(tap("doubleTap", (text) => text).slice(1)).toEqual([
         "collapse 6",
-        "move forward character",
-        "move backward word",
-        "extend forward word",
+        "select 6 10",
       ]);
       const outside = add("p");
       expect(tap("tap", () => outside)).toEqual([]);
