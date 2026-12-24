@@ -6,12 +6,15 @@
  * start time) is still in it. Without that proof nothing is signalled.
  *
  * Known limit: a descendant that creates another group or session escapes.
+ *
+ * Windows has no groups. There the command is ended with what it started, and
+ * what is left by a command that exited on its own is not looked for.
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { settlesWithin, sleep } from "./teardown.ts";
+import { killWindowsTree, settlesWithin, sleep } from "./teardown.ts";
 
 export interface GroupMember {
   readonly pid: number;
@@ -46,6 +49,7 @@ const POLL_MS = 100;
 /** How long `exit` waits for the output to close after the command exits. */
 const OUTPUT_GRACE_MS = 250;
 const PROC_READINGS = 3;
+const ON_WINDOWS = process.platform === "win32";
 
 /**
  * `unlisted`: ours, because the command has not exited, but not listed.
@@ -73,17 +77,14 @@ export class ProcessGroup {
   #terminating: Promise<TerminateOutcome> | null = null;
 
   static async spawn(options: ProcessGroupOptions): Promise<ProcessGroup> {
-    if (process.platform === "win32") {
-      throw new Error(
-        `cannot start ${options.command}: process groups do not exist on Windows`,
-      );
-    }
     let child: ChildProcess;
     try {
       child = spawn(options.command, [...(options.args ?? [])], {
         cwd: options.cwd,
         env: { ...options.env },
-        detached: true,
+        // On Windows it would open a console window.
+        detached: !ON_WINDOWS,
+        windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (cause) {
@@ -104,8 +105,13 @@ export class ProcessGroup {
     options: ProcessGroupOptions,
   ) {
     this.pid = pid;
-    this.#listGroup = options.listGroup ?? listProcessGroup;
-    this.#kill = options.kill ?? ((target, signal) => process.kill(target, signal));
+    // None is ever listed on Windows: the exit of the command ends the group.
+    this.#listGroup = options.listGroup ?? (ON_WINDOWS ? () => [] : listProcessGroup);
+    this.#kill =
+      options.kill ??
+      (ON_WINDOWS
+        ? () => killWindowsTree(pid)
+        : (target, signal) => process.kill(target, signal));
     for (const name of ["stdout", "stderr"] as const) {
       const stream = child[name];
       if (stream === null) continue;

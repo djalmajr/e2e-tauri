@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-26-intel]
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -39,6 +39,8 @@ jobs:
           - os: ubuntu-26.04
             display: xvfb-run -a
           - os: macos-26-intel
+            display: ""
+          - os: windows-latest
             display: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

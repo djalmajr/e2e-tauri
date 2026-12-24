@@ -29,6 +29,7 @@ import {
   addProcessHooks,
   finishBounds,
   formatPorts,
+  killWindowsTree,
   portsStillBound,
   settlesWithin,
   SpawnError,
@@ -158,6 +159,7 @@ export class SpawnLifecycle {
         cwd: opts.cwd,
         env: { ...process.env, ...opts.env },
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       });
     } catch (err) {
       // Some system errors are thrown instead of emitted.
@@ -326,7 +328,8 @@ export class SpawnLifecycle {
   /** Synchronous: also runs from the process `exit` hook. */
   #signalChild(signal: "SIGTERM" | "SIGKILL"): void {
     if (this.#child === null || this.#exitInfo !== null) return;
-    this.#child.kill(signal);
+    if (process.platform === "win32") killWindowsTree(this.#child.pid!);
+    else this.#child.kill(signal);
   }
 
   /**
