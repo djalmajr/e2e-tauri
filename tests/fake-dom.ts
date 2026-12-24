@@ -554,7 +554,10 @@ export class FakeEl {
     doc.activeElement = holder;
     if (prev === this) return;
     if (prev) prev.#webviewSends("blur", "focusout");
-    this.#webviewSends("focus", "focusin");
+    // A page that passed the focus on in between ends the rest.
+    for (const type of ["focus", "focusin"]) {
+      if (doc.activeElement === holder) this.#webviewSends(type);
+    }
   }
 
   /** Browser-like: a control disabled by its fieldset ignores it. */

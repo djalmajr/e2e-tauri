@@ -48,6 +48,6 @@ The overall result is the worst of the items, in this order: FAIL, BLOCKED, NOT 
 
 - That what ran was checked: the coverage says what no test uses, by journey (`docs/ux/flows`), and not that a result was right.
 - Windows, by hand: CI runs the example and most unit tests there. Three files of tests need Unix, and `tests/windows.test.ts` stands for them.
-- Windows: CI does not repeat item 7, which passed on x64 and ARM, in the `app` and `launch` modes, with a real console. No test sees that no console window opens.
+- Windows: CI does not repeat item 7, which passed on x64 and ARM, in the `app` and `launch` modes, with a real console of the classic kind, not Windows Terminal. No test sees that no console window opens.
 - Apps other than the example: large pages, a window other than `main` or a dev server on `ports`.
 - Versions of `e2e` or of the plugin other than the ones locked here.

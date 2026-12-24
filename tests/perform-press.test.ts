@@ -1040,6 +1040,17 @@ describe("focus events the webview leaves out", () => {
       const eventOf = (el: FakeEl, type: string) => el.dispatched.find((event) => event.type === type);
       expect(eventOf(first, "blur")?.relatedTarget).toBe(second);
       expect(eventOf(second, "focusin")?.relatedTarget).toBe(first);
+      // A listener on the document hears only the two that bubble, and one
+      // outside a shadow root only what is composed.
+      const flags = [...first.dispatched, ...second.dispatched]
+        .filter(({ type }) => FOCUS_EVENTS.includes(type))
+        .map(({ type, bubbles, composed }) => [type, bubbles, composed]);
+      expect(flags).toEqual([
+        ["blur", false, true],
+        ["focusout", true, true],
+        ["focus", false, true],
+        ["focusin", true, true],
+      ]);
     });
   }
 
@@ -1048,6 +1059,37 @@ describe("focus events the webview leaves out", () => {
     FakeEl.focusEvents = FOCUS_EVENTS;
     expect(act("n2", { kind: "focus" })).toEqual({ ok: true });
     expect([...sentTo(first), ...sentTo(second)]).toEqual([]);
+  });
+
+  // Mutation captured: sending what the asked element did not hear to the one
+  // the page chose, which the webview had told already.
+  for (const [name, mover, type] of [
+    ["the field that loses it", "first", "blur"],
+    ["the field that gets it", "second", "focus"],
+  ] as const) {
+    test(`a webview that sends them gets none when ${name} passes the focus on`, () => {
+      const fields = twoFields();
+      const third = new FakeEl("input", env.log, { attrs: { type: "text" } });
+      env.document.body.append(third);
+      FakeEl.focusEvents = FOCUS_EVENTS;
+      fields[mover].handlers[type] = () => third.focus();
+      act("n2", { kind: "tap" });
+      expect(env.document.activeElement).toBe(third);
+      expect([fields.first, fields.second, third].flatMap(sentTo)).toEqual([]);
+    });
+  }
+
+  test("a host that passes the focus to a field inside it: the field gets the events", () => {
+    const { first } = twoFields();
+    const host = new FakeEl("div", env.log, { attrs: { tabindex: "0" } }).stamp("n3");
+    const inner = host.appendToShadow(new FakeEl("input", env.log, { attrs: { type: "text" } }));
+    env.document.body.append(host);
+    host.focus = () => inner.focus();
+    FakeEl.focusEvents = [];
+    act("n3", { kind: "focus" });
+    expect(sentTo(first)).toEqual(["blur", "focusout"]);
+    expect(sentTo(host)).toEqual([]);
+    expect(sentTo(inner)).toEqual(["focus", "focusin"]);
   });
 
   test("an element that already has the focus gets none", () => {
