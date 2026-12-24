@@ -7,6 +7,8 @@
  * This runs the real source strings, not a reimplementation.
  */
 
+const rootNodes = new WeakMap<object, ReturnType<FakeEl["getRootNode"]>>();
+
 export class FakeEvent {
   readonly type: string;
   readonly key?: string;
@@ -27,6 +29,9 @@ export class FakeEvent {
   readonly view: unknown;
   readonly composed: boolean;
   readonly detail: number;
+  readonly buttons: number;
+  readonly pointerType: string;
+  readonly isPrimary: boolean;
   defaultPrevented = false;
   constructor(type: string, init: Record<string, unknown> = {}) {
     this.type = type;
@@ -48,6 +53,9 @@ export class FakeEvent {
     this.view = init.view ?? null;
     this.composed = init.composed === true;
     this.detail = typeof init.detail === "number" ? init.detail : 0;
+    this.buttons = Number(init.buttons ?? 0);
+    this.pointerType = String(init.pointerType ?? "");
+    this.isPrimary = init.isPrimary === true;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -620,11 +628,18 @@ export class FakeEl {
     const doc =
       this.ownerDocument ?? (globalThis as unknown as { document: FakeDocumentLike }).document;
     const root = this.#root();
-    return {
+    // The same object each time, as in a page.
+    const known = rootNodes.get(root ?? doc);
+    if (known) return known;
+    const made = {
       host: root?.host,
-      activeElement: (root ?? doc).activeElement,
-      elementFromPoint: (x, y) => elementFromPoint(doc, x, y),
+      get activeElement() {
+        return (root ?? doc).activeElement;
+      },
+      elementFromPoint: (x: number, y: number) => elementFromPoint(doc, x, y),
     };
+    rootNodes.set(root ?? doc, made);
+    return made;
   }
 
   get offsetWidth(): number {
