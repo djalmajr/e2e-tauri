@@ -39,18 +39,26 @@ function act(el: FakeEl, action: Extra): Extra {
   const key = action.kind === "press" ? { parsedKey: parsePressKey(String(action.key)) } : {};
   return evalInFakeDom<Extra>(performScript({ refId, action: action as never, ...key }));
 }
-/** With the defaults of WebView2, or of another engine. */
-function as<T>(own: { userAgent?: string; platform?: string }, run: () => T): T {
+/** With the defaults of WebView2, or of WebKit. */
+function inWebView2<T>(run: () => T): T {
+  const window = globalThis.window as unknown as Extra;
+  window.webkitRequestFileSystem = () => {};
+  try {
+    return run();
+  } finally {
+    delete window.webkitRequestFileSystem;
+  }
+}
+const inWebKit = <T>(run: () => T) => run();
+function on<T>(platform: string, run: () => T): T {
   const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "", platform: "", ...own } });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform } });
   try {
     return run();
   } finally {
     if (real) Object.defineProperty(globalThis, "navigator", real);
   }
 }
-const inWebView2 = <T>(run: () => T) => as({ userAgent: "Mozilla/5.0 Chrome/140.0 Safari/537.36 Edg/140.0" }, run);
-const inWebKit = <T>(run: () => T) => as({ userAgent: "Mozilla/5.0 AppleWebKit/605.1.15" }, run);
 const press = (el: FakeEl, key: string) => act(el, { kind: "press", key });
 const sent = (el: FakeEl, type: string) => el.dispatched.filter((event) => event.type === type) as (FakeEvent & Extra)[];
 const range = (el: FakeEl) => [el.selectionStart, el.selectionEnd];
@@ -484,12 +492,12 @@ describe("the pointer", () => {
     before.focus();
     const el = add("button");
     el.addEventListener("mousedown", (event) => event.preventDefault());
-    as({ platform: "MacIntel" }, () => act(el, { kind: "secondaryTap" }));
+    on("MacIntel", () => act(el, { kind: "secondaryTap" }));
     expect(env.document.activeElement).toBe(before);
     const seen = (type: string) => [sent(el, type)[0]?.button, sent(el, type)[0]?.buttons];
     expect(["pointerdown", "mousedown", "contextmenu", "pointerup", "mouseup"].map(seen)).toEqual([[2, 2], [2, 2], [2, 2], [2, 0], [2, 0]]);
     const late = add("button");
-    as({ platform: "Win32" }, () => act(late, { kind: "secondaryTap" }));
+    on("Win32", () => act(late, { kind: "secondaryTap" }));
     expect(sent(late, "contextmenu")[0]?.buttons).toBe(0);
   });
 
