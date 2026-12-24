@@ -484,6 +484,25 @@ test("a tap in an editor puts the caret, and two select the word", async ({ scre
   expect(await text()).toBe("aaaa Y cccc");
 });
 
+test("a tap puts the caret in an editor of a web component too", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    const host = document.createElement("div");
+    host.id = "component";
+    host.attachShadow({ mode: "open" }).innerHTML =
+      '<div contenteditable role="textbox" aria-label="Inside" style="font: 20px monospace; width: 14ch; white-space: nowrap">aaaa bbbb cccc</div>';
+    document.body.append(host);
+    return "ready";
+  })()`);
+  const editor = screen.getByRole("textbox", "Inside");
+  const text = () => tauri.evalJs(`document.querySelector("#component").shadowRoot.textContent.replace(/\\u00a0/g, " ")`);
+  await editor.tap();
+  await tauri.press("X");
+  expect(await text()).toMatch(/^aaaa b+Xb+ cccc$/);
+  await editor.doubleTap();
+  await tauri.press("Y");
+  expect(await text()).toBe("aaaa Y cccc");
+});
+
 test("a field that was typed in sends change when it is left, or with Enter", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     const box = document.createElement("div");

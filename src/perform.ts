@@ -508,6 +508,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     var chars = Array.from(text);
     for (var i = 0; i < chars.length; i++) {
+      // The page can lock the field, as when a code is complete.
+      if (i > 0 && !isEditable(el)) return true;
       if (!typeChar(el, chars[i])) return false;
       // The keys go where the page puts the focus, as in a code with one field
       // for each digit. Where no text goes, the rest is lost.
@@ -708,9 +710,12 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (next === String(el.value)) return true;
     nativeSet(el, next);
     try { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true, composed: true })); } catch (e) {}
-    // An arrow is a change by itself, whatever the page makes of the value.
+    // An arrow is a change by itself, whatever the page makes of the value. After
+    // typing it ends the same change, which is none when it goes back to the start.
     var edit = globalThis.__e2eTauriEdit;
-    if (edit && edit.el === el) stopEdit(edit);
+    var isTyped = !!edit && edit.el === el;
+    if (isTyped) stopEdit(edit);
+    if (isTyped && next === edit.before) return true;
     el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
     return true;
   }
@@ -1425,11 +1430,15 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (!field || !walkSelfAndAncestors(el, function (cur) { return cur === field; })) return;
     var here = fromTop(field, at);
     var doc = docOf(field);
+    var root = field.getRootNode();
     try {
+      // What is in a shadow root is found only by who names the root.
+      var hit = doc.caretPositionFromPoint ? doc.caretPositionFromPoint(here.x, here.y, root.host ? { shadowRoots: [root] } : {}) : null;
       if (isCEEl(field)) {
-        var range = doc.caretRangeFromPoint ? doc.caretRangeFromPoint(here.x, here.y) : null;
+        var range = root.host ? hit && { startContainer: hit.offsetNode, startOffset: hit.offset }
+          : doc.caretRangeFromPoint ? doc.caretRangeFromPoint(here.x, here.y) : null;
         if (range && field.contains(range.startContainer)) {
-          var selection = doc.defaultView.getSelection();
+          var selection = (root.getSelection ? root : doc.defaultView).getSelection();
           selection.collapse(range.startContainer, range.startOffset);
           // The word can go on in the next piece of text, so the webview finds it.
           var word = count === 2 ? wordAt(String(range.startContainer.data || ''), range.startOffset) : null;
@@ -1444,7 +1453,6 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         return;
       }
       if (!isTextLikeEl(field)) return;
-      var hit = doc.caretPositionFromPoint ? doc.caretPositionFromPoint(here.x, here.y) : null;
       var end = String(field.value).length;
       var position = hit && hit.offsetNode === field ? hit.offset
         : field.tagName === 'TEXTAREA' || inputTypeOf(field) === 'password' ? end : charactersBefore(field, here.x);
