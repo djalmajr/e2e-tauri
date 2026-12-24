@@ -208,7 +208,7 @@ export const READER_SOURCE = `(function (opts) {
   }
   // A list or a table that is only for looks takes the role of its parts too.
   function isPartOfNothing(el, whole) {
-    var owner = closest(el, whole);
+    var owner = el.closest ? el.closest(whole) : null;
     return !!owner && isNothing(explicitRole(owner)) && !keepsItsRole(owner);
   }
   function roleOfHeaderCell(el) {
@@ -307,7 +307,7 @@ export const READER_SOURCE = `(function (opts) {
   function wordsIn(el, doc, walk) {
     if (walk.seen.indexOf(el) >= 0) return '';
     var inside = { seen: walk.seen.concat([el]), hidden: walk.hidden, content: walk.content, referenced: walk.referenced };
-    var silent = !walk.hidden && isInvisible(el, doc);
+    var silent = (!walk.hidden && isInvisible(el, doc)) || isMasked(el, doc);
     var parts = partsOf(el);
     var out = '';
     for (var i = 0; i < parts.length; i++) {
@@ -355,11 +355,13 @@ export const READER_SOURCE = `(function (opts) {
     if (aria) return aria;
     if (tag === 'IMG' || tag === 'AREA') return norm(el.getAttribute('alt')) || norm(el.getAttribute('title'));
     if (tag === 'SVG') { var drawn = childWith(el, 'TITLE'); return drawn ? drawn.textContent : ''; }
-    if (type) return { submit: 'Submit', reset: 'Reset' }[type] || '';
+    if (type) return { submit: 'Submit', reset: 'Reset', image: norm(el.getAttribute('alt')) }[type] || norm(el.getAttribute('title'));
     if (tag === 'TEXTAREA') return '';
     if (walk.content) {
       var role = roleOf(el);
-      if (!ADDS_CONTENT[role] && !NAME_FROM_CONTENT[role]) {
+      // So does the text of an editor, and that of an <address>.
+      var adds = ADDS_CONTENT[role] || NAME_FROM_CONTENT[role] || role === 'textbox' || (tag === 'ADDRESS' && !explicitRole(el));
+      if (!adds) {
         var caption = CAPTIONS[tag] ? childWith(el, CAPTIONS[tag]) : null;
         return caption ? wordsIn(caption, doc, { seen: walk.seen, hidden: walk.hidden, content: false, referenced: walk.referenced }) : norm(el.getAttribute('title'));
       }

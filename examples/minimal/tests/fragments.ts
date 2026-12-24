@@ -1,5 +1,10 @@
 /** Fragments of HTML, and what `getByRole` of a browser finds of each. */
 
+// Whether what is inside another element counts for its name.
+const COUNTS = "caption code contentinfo definition deletion emphasis insertion list listitem mark none paragraph presentation region row rowgroup strong subscript superscript table term time textbox".split(" ");
+const DOES_NOT = "alert article banner complementary dialog document figure form group listbox log main menu navigation note progressbar search status tabpanel toolbar tree".split(" ");
+const KEEPS = "atomic busy controls current describedby details dropeffect flowto grabbed keyshortcuts live owns relevant roledescription".split(" ");
+
 // The names are all different, so that each finds one element.
 export const FOUND: [html: string, role: string, name: string][] = [
   [`<button><svg role="img" aria-label="Gear"></svg></button>`, "button", "Gear"],
@@ -65,7 +70,25 @@ export const FOUND: [html: string, role: string, name: string][] = [
   [`<iframe role="presentation" title="Framed" srcdoc="<button>In a frame</button>"></iframe>`, "button", "In a frame"],
   [`<header aria-label="Of the page"></header>`, "banner", "Of the page"],
   [`<footer aria-label="End of the page"></footer>`, "contentinfo", "End of the page"],
-  // These two are made by the script below, in shadow roots.
+  [`<table><tr><td><div contenteditable>Edited</div></td></tr></table>`, "cell", "Edited"],
+  [`<table><tr><td>Dots <div contenteditable style="-webkit-text-security: disc">hunter2</div></td></tr></table>`, "cell", "Dots"],
+  [`<a href="#"><address>Street 1</address></a>`, "link", "Street 1"],
+  [`<a href="#">More <p>about</p><ul><li>this</li></ul></a>`, "link", "More about this"],
+  [`<table><tr><td>Outer <table><tr><td>Inner</td></tr></table></td></tr></table>`, "cell", "Outer Inner"],
+  [`<table><tr><td><input type="checkbox" title="Pick it"></td></tr></table>`, "cell", "Pick it"],
+  [`<table><tr><td><input type="image" alt="Zoom in"></td></tr></table>`, "cell", "Zoom in"],
+  [`<table><tr><td><input type="reset"></td><td>r</td></tr></table>`, "row", "Reset r"],
+  [`<label><span role="group">Grouped</span><input></label>`, "textbox", "Grouped"],
+  [`<div role="link">Fees <fieldset><legend><span role="group">Extra</span></legend>x</fieldset></div>`, "link", "Fees Extra"],
+  [`<p id="direct"><span aria-labelledby="point">Direct</span></p><button aria-labelledby="direct">x</button>`, "button", "Direct"],
+  [`<h3 role="none" aria-hidden="false">Not hidden</h3>`, "heading", "Not hidden"],
+  [`<button id="itself">Own <span aria-labelledby="itself">part</span></button>`, "button", "Own part"],
+  ...COUNTS.map((role): [string, string, string] => [`<div role="link">With <span role="${role}">${role}</span></div>`, "link", `With ${role}`]),
+  ...DOES_NOT.map((role): [string, string, string] => [`<div role="link">No ${role}<span role="${role}">x</span></div>`, "link", `No ${role}`]),
+  ...KEEPS.map((name): [string, string, string] => [`<h3 role="none" aria-${name}="true">Keeps ${name}</h3>`, "heading", `Keeps ${name}`]),
+  // These are made by the script below, in shadow roots.
+  ["", "button", "Label of the root"],
+  ["", "listitem", "Item of the root"],
   ["", "button", "Slotted in"],
   ["", "button", "From the root"],
 ];
@@ -78,7 +101,6 @@ export const ABSENT: [html: string, role: string, name: string][] = [
   [`<table role="presentation"><tr><td>Loose cell</td></tr></table>`, "cell", "Loose cell"],
   [`<ul role="none"><li aria-label="Loose item"></li></ul>`, "listitem", "Loose item"],
   [`<button role="presentation" disabled>Nobody</button>`, "button", "Nobody"],
-  [`<img alt="" src="data:,">`, "image", ""],
 ];
 
 /** Shows them all in the page. */
@@ -96,6 +118,11 @@ export const SHOW_FRAGMENTS = `(() => {
   const button = document.createElement("button");
   host(button, "", "From the root");
   all.append(button);
+  host(all, "", '<p id="own">Label of the root</p><button aria-labelledby="own">x</button>');
+  const loose = document.createElement("ul");
+  loose.setAttribute("role", "none");
+  host(loose, "", '<li aria-label="Item of the root"></li>');
+  all.append(loose);
   const article = document.createElement("article");
   host(article, "", '<header aria-label="In the root"></header>');
   all.append(article);

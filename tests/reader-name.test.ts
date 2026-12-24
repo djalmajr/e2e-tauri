@@ -76,6 +76,12 @@ describe("names and roles, as a browser gives them", () => {
     ).toEqual(["Trash", "Submit", "Reset", "Find", "Go"]);
   });
 
+  test("a textarea that was emptied adds nothing, whatever it began with", () => {
+    const area = el("textarea", {}, "At first");
+    area.value = "";
+    expect(read(inside(el("button", {}, "Note "), area))).toEqual([["button", "Note"]]);
+  });
+
   test("the first role that exists counts, whatever its case", () => {
     expect(read(el("div", { role: "foo BUTTON" }, "One"), el("h1", { role: "foo" }, "Two"))).toEqual([
       ["button", "One"],
@@ -86,13 +92,14 @@ describe("names and roles, as a browser gives them", () => {
   test("an element that the page made odd does not cost the read", () => {
     const labelled = Object.assign(el("input", { title: "One" }), { labels: [null] });
     const chosen = Object.assign(el("select"), { options: null });
+    const holes = Object.assign(el("select"), { options: [null] });
     const thrown = el("input");
     Object.defineProperty(thrown, "labels", {
       get: () => {
         throw new Error("odd");
       },
     });
-    expect(read(labelled, inside(el("button", {}, "Two "), chosen), thrown, el("button", {}, "Three"))).toEqual([
+    expect(read(labelled, inside(el("button", {}, "Two "), chosen, holes), thrown, el("button", {}, "Three"))).toEqual([
       ["textbox", "One"],
       ["button", "Two"],
       ["textbox", undefined],
