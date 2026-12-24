@@ -18,6 +18,7 @@ Every change to the package, the example or the CI. It adds to the review of the
 - contract: `bun run typecheck`
 - e2e: `bun run build && bun run test:example`
 - mutation: manual: for each rule the change adds, remove the rule in a copy and see a named test fail
+- coverage: manual: `node tools/coverage/coverage.mjs run`, then `report --missing`; for information, and it blocks nothing
 
 ## Items
 
@@ -45,6 +46,7 @@ The overall result is the worst of the items, in this order: FAIL, BLOCKED, NOT 
 
 ## What this does not prove
 
+- That what ran was checked: the coverage says what no test uses, by journey (`docs/ux/flows`), and not that a result was right.
 - Windows, by hand: CI runs the example and most unit tests there. Three files of tests need Unix, and `tests/windows.test.ts` stands for them.
 - Windows on ARM: tried only without an app.
 - Apps other than the example: large pages, several windows or a dev server on `ports`.
