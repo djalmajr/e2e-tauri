@@ -15,12 +15,12 @@ The engine drives the page inside your app's own window, through the WebSocket t
 
 ## Install
 
-The package is not on npm yet. Install it from the [GitHub release](https://github.com/djalmajr/e2e-tauri/releases):
-
 ```sh
 npm install --save-dev --save-exact e2e@0.26.1
-npm install --save-dev @types/node https://github.com/djalmajr/e2e-tauri/releases/download/v0.4.1/e2e-tauri-0.4.1.tgz
+npm install --save-dev @types/node e2e-tauri
 ```
+
+Each version, with what changed, is in the [releases](https://github.com/djalmajr/e2e-tauri/releases).
 
 ## Prepare the app
 
