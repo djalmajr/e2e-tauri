@@ -252,6 +252,7 @@ afterReady: async ({ invoke }) => {
 
 - `app.restart()` opens the page again at its first address and keeps its storage. `app.clearState()` also clears `localStorage` and `sessionStorage`. Neither restarts the Rust side or removes files your app wrote.
 - The `tauri` fixture has `invoke(command, args)`, `evalJs(script)`, `emit(event, payload)`, `press(key)` and `resize(width, height)`.
+- `tauri.resize` sets the size of the window. On macOS the page can be a title bar shorter.
 - `tauri.press("Tab")` sends a key to whatever has the focus. `press` on a locator focuses that element first.
 - `screen.tapAt({ x, y })` taps a point of the page, such as the area around a dialog. It does not scroll.
 - `evalJs` returns the value of a script that is one expression. Wrap one that has a `;` inside, or it may return `null` without an error: `evalJs("(() => { const n = 1; return n; })()")`.
