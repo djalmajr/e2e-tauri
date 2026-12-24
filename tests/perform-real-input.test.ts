@@ -240,8 +240,11 @@ describe("change", () => {
   test("an arrow in a number is a change, whatever the page makes of the value", () => {
     const el = add("input", { type: "range" }, { value: "40" });
     el.addEventListener("input", () => { el.value = "40"; });
+    // A page can listen around the field.
+    const bubbles: boolean[] = [];
+    el.addEventListener("change", (event) => bubbles.push((event as unknown as Event).bubbles));
     press(el, "ArrowRight");
-    expect(sent(el, "change").length).toBe(1);
+    expect(bubbles).toEqual([true]);
     // What was typed before it is in the same change.
     for (const run of [inWebKit, inWebView2]) {
       const typed = add("input", { type: "number" }, { value: "" });
@@ -250,6 +253,94 @@ describe("change", () => {
       run(() => act(add("button"), { kind: "tap" }));
       expect(sent(typed, "change").length).toBe(1);
     }
+  });
+
+  test("an arrow that takes back what was typed is no change", () => {
+    // What counts is where the arrow goes, not what the page puts there.
+    for (const [typed, arrows, page, changes] of [["0", 1, null, []], ["0", 2, null, ["2"]], ["5", 1, null, ["6"]], ["0", 1, "7", []], ["5", 1, "1", ["1"]]] as const) {
+      const el = add("input", { type: "number", value: "1" }, { value: "1" });
+      act(el, { kind: "fill", value: typed });
+      if (page) el.addEventListener("input", () => { el.value = page; });
+      const heard: string[] = [];
+      el.addEventListener("change", () => heard.push(el.value));
+      for (let i = 0; i < arrows; i++) press(el, "ArrowUp");
+      act(add("button"), { kind: "tap" });
+      expect([typed, arrows, page, heard]).toEqual([typed, arrows, page, [...changes]]);
+    }
+    // WebKit starts again from what the page wrote, or from a field with nothing.
+    for (const [run, changes] of [[inWebKit, 1], [inWebView2, 0]] as const) {
+      for (const how of ["written", "emptied"]) {
+        const el = add("input", { type: "number", value: "1" }, { value: "1" });
+        if (how === "written") el.addEventListener("input", () => { if (el.value === "5") el.value = "0"; });
+        run(() => act(el, how === "written" ? { kind: "fill", value: "5" } : { kind: "clear" }));
+        run(() => press(el, "ArrowUp"));
+        expect([how, el.value, sent(el, "change").length]).toEqual([how, "1", changes]);
+      }
+    }
+    // Without typing, there and back are two.
+    const el = add("input", { type: "number", value: "1" }, { value: "1" });
+    press(el, "ArrowUp");
+    press(el, "ArrowDown");
+    expect(sent(el, "change").length).toBe(2);
+    // Nor does it matter what another field, which is gone, had at the start.
+    type(field("2", 1), "a");
+    env.document.activeElement = null;
+    press(el, "ArrowUp");
+    expect([el.value, sent(el, "change").length]).toEqual(["2", 3]);
+  });
+
+  test("a field that the page locks takes nothing more", () => {
+    for (const how of ["disabled", "readOnly"] as const) {
+      const el = field("", 0);
+      el.addEventListener("input", () => { if (el.value.length === 2) (el as unknown as Extra)[how] = true; });
+      expect(act(el, { kind: "fill", value: "abcd" })).toEqual({ ok: true, left: "cd" });
+      expect([how, el.value]).toEqual([how, "ab"]);
+      // Nor does it hear of the keys that are left.
+      expect(sent(el, "keydown").length).toBe(2);
+      const goOn = () => act(el, { kind: "keyboard-type", text: "cd", isRest: true });
+      expect(goOn()).toEqual({ ok: true, left: "cd" });
+      (el as unknown as Extra)[how] = false;
+      expect([goOn(), el.value]).toEqual([{ ok: true }, "abcd"]);
+    }
+    // What is left goes to the focus, which this field does not have.
+    const hidden = field("", 0);
+    hidden.focus = () => {};
+    hidden.addEventListener("input", () => { (hidden as unknown as Extra).readOnly = true; });
+    expect(act(hidden, { kind: "fill", value: "ab" })).toEqual({ ok: true });
+    // It goes only where text goes, and there has to be a field to begin with.
+    const box = add("input", { type: "checkbox" });
+    env.document.activeElement = box;
+    expect(act(box, { kind: "keyboard-type", text: "cd", isRest: true })).toEqual({ ok: true, left: "cd" });
+    env.document.activeElement = env.document.body;
+    expect(act(box, { kind: "keyboard-type", text: "cd" })).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+  });
+
+  test("what is left goes to the field that lost the focus by being disabled, in WebKit", () => {
+    // Where the focus went, whether the field is still in the page, and who gets it.
+    for (const [run, focus, isConnected, value] of [
+      [inWebKit, "nowhere", true, "abcd"],
+      [inWebKit, "nowhere", false, "ab"],
+      [inWebKit, "button", true, "ab"],
+      [inWebView2, "nowhere", true, "ab"],
+    ] as const) {
+      const el = Object.assign(field("", 0), { isConnected });
+      const locked = el as unknown as Extra;
+      el.addEventListener("input", () => { locked.disabled = el.value === "ab"; });
+      run(() => act(el, { kind: "fill", value: "abcd" }));
+      env.document.activeElement = focus === "nowhere" ? env.document.body : add("button");
+      const goOn = () => run(() => act(el, { kind: "keyboard-type", text: "cd", isRest: true }));
+      expect(goOn()).toEqual({ ok: true, left: "cd" });
+      locked.disabled = false;
+      expect(goOn()).toEqual(value === "abcd" ? { ok: true } : { ok: true, left: "cd" });
+      expect([focus, isConnected, el.value]).toEqual([focus, isConnected, value]);
+    }
+  });
+
+  test("a field that is locked when a key goes down does not take it", () => {
+    const el = field("", 0);
+    el.addEventListener("keydown", (e) => { if ((e as unknown as { key: string }).key === "c") (el as unknown as Extra).readOnly = true; });
+    expect(act(el, { kind: "fill", value: "abcd" })).toEqual({ ok: true, left: "d" });
+    expect(el.value).toBe("ab");
   });
 
   test("WebView2 counts from the first value, also when the page writes in between", () => {
@@ -1013,6 +1104,34 @@ describe("the pointer", () => {
       expect(tap("tap", () => outside)).toEqual([]);
     });
 
+    test("in a shadow root the point is asked for with the root", () => {
+      for (const hasOwn of [false, true]) {
+        const host = add("div");
+        const editor = new FakeEl("div", env.log, { isContentEditable: true, attrs: { contenteditable: "" } });
+        host.appendToShadow(editor);
+        const text = editor.append(new FakeEl("span", env.log));
+        Object.assign(text, { data: "alpha beta" });
+        const calls: string[] = [];
+        const selectionOf = (who: string) => () => ({ isCollapsed: true, anchorNode: null, collapse: (node: unknown, offset: number) => calls.push(`${who} ${node === text} ${offset}`) });
+        const root = editor.getRootNode() as unknown as Extra;
+        const view = env.document.defaultView as unknown as Extra;
+        const doc = env.document as unknown as Extra;
+        view.getSelection = selectionOf("window");
+        if (hasOwn) root.getSelection = selectionOf("root");
+        // As in both engines: without the root, only the host is found.
+        doc.caretRangeFromPoint = () => ({ startContainer: host, startOffset: 0 });
+        doc.caretPositionFromPoint = (_: number, __: number, options?: { shadowRoots?: unknown[] }) =>
+          options?.shadowRoots?.[0] === root ? { offsetNode: text, offset: 6 } : { offsetNode: host, offset: 0 };
+        try {
+          act(editor, { kind: "tap" });
+        } finally {
+          for (const key of ["caretRangeFromPoint", "caretPositionFromPoint"]) delete doc[key];
+          delete view.getSelection;
+        }
+        expect(calls).toEqual([hasOwn ? "root true 6" : "window true 6"]);
+      }
+    });
+
     test("what it selects on focus stays in WebView2", () => {
       expect(tap("tap", (text) => text, inWebView2, "alpha")).toEqual([]);
       expect(tap("tap", (text) => text, inWebView2)).toEqual(["collapse 6"]);
@@ -1026,6 +1145,29 @@ describe("the pointer", () => {
     editor.append(paragraph);
     act(paragraph, { kind: "tap" });
     expect(env.document.activeElement).toBe(editor);
+  });
+
+  test("WebKit counts in a text of many lines only after it is written again", () => {
+    const tap = (run: typeof inWebKit, tag: string, text: string) => {
+      const el = add(tag, {}, { value: text });
+      el.selectionStart = el.selectionEnd = text.length;
+      const written: string[] = [];
+      let value = text;
+      Object.defineProperty(el, "value", { get: () => value, set: (next: string) => { written.push(next); value = next; (el as unknown as Extra).scrollTop = 0; } });
+      (el as unknown as Extra).scrollTop = 40;
+      const doc = env.document as unknown as Extra;
+      doc.caretPositionFromPoint = () => ({ offsetNode: el, offset: written.length > 0 ? 8 : 2 });
+      try {
+        run(() => act(el, { kind: "tap" }));
+      } finally {
+        delete doc.caretPositionFromPoint;
+      }
+      expect([value, (el as unknown as Extra).scrollTop, sent(el, "input").length]).toEqual([text, 40, 0]);
+      return [el.selectionStart, written.length];
+    };
+    expect(tap(inWebKit, "textarea", "first\nsecond")).toEqual([8, 2]);
+    expect(tap(inWebKit, "textarea", "only one line")).toEqual([2, 0]);
+    expect(tap(inWebView2, "textarea", "first\nsecond")).toEqual([2, 0]);
   });
 
   test("two taps where there is no word select nothing", () => {

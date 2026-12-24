@@ -177,6 +177,8 @@ const LAST_WORDS_MS = 100;
 const SCROLL_HEARD_MS = 500;
 /** A page can move the target again as it hears of a scroll. */
 const MAX_SCROLLS = 3;
+/** How long a field that the page locked in the middle of the typing can stay so. */
+const UNLOCKED_MS = 250;
 
 const ROOT_REF: NodeRef = { id: "root", revision: "" };
 
@@ -602,6 +604,34 @@ export function tauri(
     }
   };
 
+  /**
+   * A page can lock a field for a moment while it is typed in, as to check each
+   * character. What is left goes in once it is unlocked. One that stays locked,
+   * as when a code is complete, takes nothing more.
+   */
+  const typeRest = async (result: unknown, bounds: Bounds): Promise<void> => {
+    let { left } = result as { left?: string };
+    let wait = within(bounds, UNLOCKED_MS);
+    while (left && Date.now() < wait.deadline) {
+      await cancellable(bounds.signal, () => sleep(10));
+      const payload: PerformPayload = {
+        refId: "root",
+        action: { kind: "keyboard-type", text: left, isRest: true } as never,
+      };
+      const next = await evalBounded(
+        performScript(payload),
+        leftOf(bounds),
+        "ACTION_MAY_HAVE_COMMITTED",
+      );
+      throwIfActionError(next, ROOT_REF);
+      const rest = (next as { left?: string }).left;
+      if (rest !== left) wait = within(bounds, UNLOCKED_MS);
+      left = rest;
+    }
+    // Without time for it, the field may have been about to be unlocked.
+    if (left) leftOf(bounds);
+  };
+
   const runPerform = async (
     payload: PerformPayload,
     ref: NodeRef,
@@ -616,7 +646,7 @@ export function tauri(
         "ACTION_MAY_HAVE_COMMITTED",
       );
       throwIfActionError(result, ref);
-      if (!(result as { scrolled?: boolean }).scrolled) return;
+      if (!(result as { scrolled?: boolean }).scrolled) return typeRest(result, bounds);
       await waitForScroll(bounds);
       budget = leftOf(bounds);
     }
@@ -866,6 +896,7 @@ export function tauri(
     },
     keyboard: {
       async type(text, keyboardOptions, context) {
+        const bounds = boundsOf(context ?? {});
         const payload: PerformPayload = {
           refId: "root",
           action: {
@@ -876,6 +907,7 @@ export function tauri(
         };
         const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
         throwIfActionError(result, ROOT_REF);
+        await typeRest(result, bounds);
       },
       press: pressFocused,
     },
