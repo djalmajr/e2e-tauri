@@ -121,6 +121,174 @@ describe("text", () => {
   });
 });
 
+describe("change", () => {
+  const heard = (el: FakeEl) => {
+    const log: string[] = [];
+    for (const type of ["change", "blur"]) el.addEventListener(type, () => log.push(type));
+    return log;
+  };
+  const type = (el: FakeEl, text: string) => {
+    for (const ch of text) press(el, ch);
+  };
+
+  test("comes when the field is left, before the blur, and once", () => {
+    const el = field("", 0);
+    const next = add("button");
+    const log = heard(el);
+    type(el, "ab");
+    expect(log).toEqual([]);
+    press(el, "Tab");
+    expect(log).toEqual(["change", "blur"]);
+    expect(sent(el, "change")[0]?.bubbles).toBe(true);
+    expect(env.document.activeElement).toBe(next);
+    press(next, "Shift+Tab");
+    press(el, "Tab");
+    expect(log).toEqual(["change", "blur", "blur"]);
+  });
+
+  test("does not come when the text is what it was", () => {
+    const el = field("x", 1);
+    add("button");
+    const log = heard(el);
+    press(el, "a");
+    press(el, "Backspace");
+    press(el, "Tab");
+    expect(log).toEqual(["blur"]);
+  });
+
+  test("comes with fill, clear and a deletion", () => {
+    for (const edit of [{ kind: "fill", value: "new" }, { kind: "clear" }, { kind: "press", key: "Backspace" }]) {
+      const el = field("old", 3);
+      const log = heard(el);
+      act(el, edit);
+      act(add("button"), { kind: "tap" });
+      expect([edit.kind, ...log]).toEqual([edit.kind, "change", "blur"]);
+    }
+  });
+
+  test("comes before Enter submits, with a form or without", () => {
+    const form = add("form");
+    const el = new FakeEl("input", env.log, { value: "" });
+    form.append(el);
+    let submitted = -1;
+    Object.assign(form, { requestSubmit: () => { submitted = sent(el, "change").length; } });
+    type(el, "a");
+    press(el, "Enter");
+    expect(submitted).toBe(1);
+    press(el, "Enter");
+    expect(sent(el, "change").length).toBe(1);
+    const alone = field("", 0);
+    type(alone, "a");
+    press(alone, "Enter");
+    expect(sent(alone, "change").length).toBe(1);
+  });
+
+  test("comes when the page takes the focus away, and not from a field that is gone", () => {
+    const el = field("", 0);
+    el.addEventListener("input", () => el.blur());
+    type(el, "a");
+    expect(sent(el, "change").length).toBe(1);
+    FakeEl.focusEvents = ["blur"];
+    const elsewhere = field("", 0);
+    elsewhere.addEventListener("input", () => elsewhere.blur());
+    type(elsewhere, "a");
+    expect(sent(elsewhere, "change").length).toBe(1);
+
+    const gone = field("", 0);
+    type(gone, "a");
+    const other = field("", 0);
+    type(other, "b");
+    expect([...(gone.listeners.blur ?? []), ...(gone.listeners.focusout ?? [])]).toEqual([]);
+  });
+
+  test("the page can send the focus elsewhere when it hears of it", () => {
+    const el = field("", 0);
+    add("button");
+    const chosen = add("input", { id: "chosen" });
+    el.addEventListener("change", () => chosen.focus());
+    type(el, "a");
+    expect(press(el, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(chosen);
+  });
+
+  test("a value that the page writes counts in WebView2, and is where WebKit begins again", () => {
+    const upper = (el: FakeEl) => el.addEventListener("input", () => { el.value = el.value.toUpperCase(); });
+    for (const [run, times] of [[inWebKit, 0], [inWebView2, 1]] as const) {
+      const el = field("", 0);
+      upper(el);
+      run(() => type(el, "a"));
+      run(() => act(add("button"), { kind: "tap" }));
+      expect(sent(el, "change").length).toBe(times);
+    }
+    const more = field("", 0);
+    more.addEventListener("input", () => { if (more.value === "a") more.value = "A"; });
+    type(more, "a");
+    more.selectionStart = more.selectionEnd = 1;
+    type(more, "b");
+    press(more, "Backspace");
+    act(add("button"), { kind: "tap" });
+    expect([more.value, sent(more, "change").length]).toEqual(["A", 0]);
+  });
+
+  test("a search emptied by Escape has changed", () => {
+    const el = add("input", { type: "search" }, { value: "abc" });
+    inWebView2(() => press(el, "Escape"));
+    inWebView2(() => act(add("button"), { kind: "tap" }));
+    expect(sent(el, "change").length).toBe(1);
+  });
+});
+
+describe("room", () => {
+  test("a field takes no more than its maxlength", () => {
+    const short = (value: string, start: number, end = start, tag = "input", attrs: Record<string, string> = {}) =>
+      Object.assign(field(value, start, end, attrs, tag), { maxLength: 3 });
+    const filled = short("", 0);
+    expect(act(filled, { kind: "fill", value: "abcde" })).toEqual({ ok: true });
+    expect([filled.value, sent(filled, "beforeinput").length, sent(filled, "input").length, sent(filled, "keyup").length]).toEqual(["abc", 5, 3, 5]);
+    const full = short("abc", 3);
+    expect(press(full, "d")).toEqual({ ok: true });
+    expect([full.value, sent(full, "input").length]).toEqual(["abc", 0]);
+    const replaced = short("abc", 1, 2);
+    press(replaced, "d");
+    expect(replaced.value).toBe("adc");
+    const area = short("abc", 3, 3, "textarea");
+    press(area, "Enter");
+    expect(area.value).toBe("abc");
+    // It means nothing for a number.
+    const number = Object.assign(add("input", { type: "number" }, { value: "" }), { maxLength: 1 });
+    act(number, { kind: "fill", value: "12" });
+    expect(number.value).toBe("12");
+    const free = Object.assign(field("abc", 3), { maxLength: -1 });
+    press(free, "d");
+    expect(free.value).toBe("abcd");
+  });
+
+  test("typing goes on in the field the page moves to", () => {
+    const fields = [0, 1, 2].map(() => add("input", { type: "number" }));
+    fields.forEach((el, i) => el.addEventListener("input", () => { if (el.value) fields[i + 1]?.focus(); }));
+    act(fields[0]!, { kind: "fill", value: "1234" });
+    expect(fields.map((el) => el.value)).toEqual(["1", "2", "34"]);
+    const first = field("", 0);
+    const button = add("button");
+    first.addEventListener("input", () => button.focus());
+    act(first, { kind: "fill", value: "ab" });
+    expect(first.value).toBe("ab");
+  });
+
+  test("what was typed in one number is not added to the next", () => {
+    const strict = () => {
+      const el = add("input", { type: "number" });
+      let shown = "";
+      Object.defineProperty(el, "value", { get: () => shown, set: (next: string) => { shown = /^-?\d+$/.test(next) ? next : ""; } });
+      return el;
+    };
+    const [one, two] = [strict(), strict()];
+    one.addEventListener("input", () => two.focus());
+    act(one, { kind: "fill", value: "-5" });
+    expect([one.value, two.value]).toEqual(["", "5"]);
+  });
+});
+
 describe("numbers", () => {
   /** Shows only a complete number, as a browser does. */
   function numberField(value: string, attrs: Record<string, string> = {}, type = "number"): FakeEl {
@@ -198,6 +366,12 @@ describe("numbers", () => {
     const el = field("", 0);
     act(el, { kind: "fill", value: "a" });
     expect([sent(el, "beforeinput")[0]?.composed, sent(el, "input")[0]?.composed]).toEqual([true, true]);
+  });
+
+  test("a value past the last step is not out of the limits", () => {
+    const el = numberField("9.5", { min: "0", max: "10", step: "3" });
+    press(el, "ArrowUp");
+    expect(el.value).toBe("9");
   });
 
   test("only the up and down arrows change a number, and all of them a range", () => {
@@ -437,6 +611,34 @@ describe("Escape", () => {
     expect(open(around, within)).toEqual(["around"]);
   });
 
+  test("a button that closes the outer popover does not hide the inner one", () => {
+    const outer = popover("outer");
+    add("button", { popovertarget: "inner" }, {}, outer);
+    const inner = popover("inner", outer);
+    add("button", { popovertarget: "outer", popovertargetaction: "hide" }, {}, inner);
+    press(add("button"), "Escape");
+    expect(open(outer, inner)).toEqual(["outer"]);
+    // Each one opens the other: one closes all the same.
+    inner.popoverOpen = true;
+    add("button", { popovertarget: "outer" }, {}, inner).parentElement?.children.reverse();
+    press(add("button"), "Escape");
+    expect(open(outer, inner).length).toBe(1);
+  });
+
+  test("closes a dialog that is not modal only when it says so", () => {
+    for (const [closedby, closes] of [["any", 1], ["closerequest", 1], ["none", 0], ["", 0]] as const) {
+      env.document.body.children.length = 0;
+      let closed = 0;
+      const box = add("dialog", closedby ? { closedby } : {}, { open: true, close: () => closed++ });
+      press(add("button", {}, {}, box), "Escape");
+      expect([closedby, closed]).toEqual([closedby, closes]);
+    }
+    let shut = 0;
+    add("dialog", { closedby: "any" }, { open: false, close: () => shut++ });
+    press(add("button"), "Escape");
+    expect(shut).toBe(0);
+  });
+
   test("closes a hint, and leaves what is closed or behind the dialog", () => {
     const hint = popover("hint", env.document.body, "hint");
     const closed = popover("closed");
@@ -632,6 +834,47 @@ describe("the pointer", () => {
     }
   });
 
+  test("what was selected in a field before is not a selection of the page", () => {
+    const el = field("hello", 0, 5);
+    expect(inWebView2(() => at(el, "tap", 3))).toEqual([3, 3]);
+    // And with the focus, what is selected is the person's.
+    const own = field("hello", 0, 5);
+    own.focus();
+    own.addEventListener("mousedown", (event) => event.preventDefault());
+    expect(inWebView2(() => at(own, "tap", 3))).toEqual([0, 5]);
+  });
+
+  test("two taps on a field that selects itself leave it all selected in WebView2", () => {
+    const el = field("hello world", 0);
+    el.addEventListener("focus", () => { el.selectionStart = 0; el.selectionEnd = 11; });
+    expect(inWebView2(() => at(el, "doubleTap", 3))).toEqual([0, 11]);
+  });
+
+  test("the other button gives a component the pointer too", () => {
+    const view = env.document.defaultView as unknown as Extra;
+    const real: Record<string, (this: FakeEl, id: number) => unknown> = { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false };
+    view.Element = { prototype: real };
+    const el = add("div");
+    el.addEventListener("pointerdown", () => real.setPointerCapture!.call(el, 1));
+    try {
+      act(el, { kind: "secondaryTap" });
+      expect(sent(el, "lostpointercapture").length).toBe(1);
+      // One that lets it go by itself is told when it goes up.
+      const kept = add("div");
+      kept.addEventListener("pointerdown", () => real.setPointerCapture!.call(kept, 1));
+      kept.addEventListener("mousedown", () => real.releasePointerCapture!.call(kept, 1));
+      act(kept, { kind: "tap" });
+      expect([sent(kept, "gotpointercapture").length, sent(kept, "lostpointercapture").length]).toEqual([0, 0]);
+    } finally {
+      delete view.Element;
+    }
+  });
+
+  test("a tap between words selects nothing", () => {
+    expect(at(field("a  b", 0), "doubleTap", 2)).toEqual([2, 2]);
+    expect(at(field("", 0), "doubleTap", 0)).toEqual([0, 0]);
+  });
+
   test("a caret that a person moves sends no select event", () => {
     const el = field("hello", 0);
     let heard = 0;
@@ -641,14 +884,19 @@ describe("the pointer", () => {
     expect((el.listeners.select ?? []).length).toBe(before + 1);
     at(el, "tap", 3);
     expect((el.listeners.select ?? []).length).toBe(before + 1);
-    // What waits for the event hides it only while nothing is selected.
+    // What waits for the event hides one, and only while nothing is selected.
     const hide = el.listeners.select!.at(-1)!;
     let stopped = 0;
     const event = { stopImmediatePropagation: () => stopped++ } as unknown as FakeEvent;
     hide(event);
+    expect([stopped, el.listeners.select!.length]).toEqual([1, before]);
     el.selectionEnd = 5;
     hide(event);
     expect(stopped).toBe(1);
+    // An e-mail does not say where its caret is.
+    const mail = add("input", { type: "email" }, { value: "a@b" });
+    press(mail, "ArrowLeft");
+    expect((mail.listeners.select ?? []).length).toBe(0);
   });
 
   describe("in an editor", () => {

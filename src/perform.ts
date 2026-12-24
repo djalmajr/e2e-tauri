@@ -302,11 +302,16 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       if (!isBlink && edit.shown !== String(el.value)) edit.before = String(el.value);
       return;
     }
-    if (edit) edit.el.removeEventListener('blur', edit.leave, true);
+    if (edit) stopEdit(edit);
     edit = { el: el, before: String(el.value), shown: null, leave: function () { sendChange(el); } };
     globalThis.__e2eTauriEdit = edit;
-    // The page can take the focus away by itself.
-    el.addEventListener('blur', edit.leave, true);
+    // The page can take the focus away by itself. WebKitGTK sends no blur.
+    LEAVING.forEach(function (type) { el.addEventListener(type, edit.leave, true); });
+  }
+  var LEAVING = ['blur', 'focusout'];
+  function stopEdit(edit) {
+    globalThis.__e2eTauriEdit = null;
+    LEAVING.forEach(function (type) { edit.el.removeEventListener(type, edit.leave, true); });
   }
   function didEdit(el) {
     globalThis.__e2eTauriEdit.shown = String(el.value);
@@ -316,8 +321,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (!edit || edit.el !== el) return;
     var value = String(el.value);
     var isNew = value !== edit.before && (isBlink || value === edit.shown);
-    globalThis.__e2eTauriEdit = null;
-    el.removeEventListener('blur', edit.leave, true);
+    stopEdit(edit);
     if (isNew) el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
   }
   // Whether the field has room for more, in place of what is selected.
@@ -932,7 +936,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
           moveFocus(tabTarget);
           var landedTab = null;
           try { landedTab = tabTarget.getRootNode().activeElement; } catch (e) { landedTab = null; }
-          if (landedTab !== tabTarget) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
+          if (landedTab !== tabTarget && focusedEl() === el) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
         }
       }
     } else if (selectAll) {
@@ -1123,7 +1127,11 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     };
     var leaving = ['blur', 'focusout'];
     var entering = ['focus', 'focusin'];
-    if (hadFocus) sendChange(prev);
+    if (hadFocus) {
+      sendChange(prev);
+      // The page can choose another place for the focus when it hears of it.
+      if (focusedEl() !== prev) return;
+    }
     each(hadFocus ? prev : null, leaving, 'addEventListener');
     each(target, entering, 'addEventListener');
     try {
