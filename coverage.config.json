@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "roots": { "app": { "path": "." } },
+  "platforms": {
+    "engine": { "title": "engine (Node)", "format": "lcov", "files": ["src/**/*.ts"], "ignore": ["src/reader.ts", "src/perform.ts", "src/frame-box.ts"] },
+    "page": { "title": "scripts in the page", "format": "none", "files": ["src/reader.ts", "src/perform.ts", "src/frame-box.ts"] }
+  },
+  "surfaces": {
+    "opening": {
+      "title": "ways to open the app",
+      "list": { "items": ["app", "launch", "attach"] },
+      "outcomes": ["ok", "refused"],
+      "files": ["src/index.ts", "src/options.ts", "src/bridge.ts", "src/lifecycle.ts", "src/managed-app.ts", "src/process-group.ts", "src/teardown.ts"]
+    },
+    "action": {
+      "title": "actions of a test",
+      "list": { "command": ["node", "tools/list-surfaces.mjs", "action"] },
+      "outcomes": ["ok", "refused"],
+      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/bridge.ts"]
+    },
+    "fixture": {
+      "title": "tauri fixture",
+      "list": { "command": ["node", "tools/list-surfaces.mjs", "fixture"] },
+      "outcomes": ["ok", "refused"],
+      "files": ["src/index.ts", "src/bridge.ts"]
+    }
+  },
+  "notMeasured": [
+    {
+      "platform": "page",
+      "reason": "almost all of it is text that runs inside the page of the app, where the coverage of Bun does not reach; see the actions of a test"
+    }
+  ],
+  "sources": {
+    "unit": {
+      "title": "unit tests",
+      "command": ["bun", "test", "tests", "--coverage", "--coverage-reporter=lcov", "--coverage-dir={dir}"],
+      "inputs": [{ "platform": "engine", "files": "lcov.info" }],
+      "built": false
+    },
+    "example": {
+      "title": "example app",
+      "command": [
+        "sh",
+        "-c",
+        "bun run build && for mode in app launch; do E2E_TAURI_MODE=$mode node_modules/.bin/e2e run --config examples/minimal/e2e.coverage.config.mjs || exit 1; done"
+      ],
+      "surfaces": ["opening", "action", "fixture"],
+      "built": { "engine": ["dist/**/*.js"] }
+    },
+    "explore": {
+      "title": "exploration",
+      "manual": "run --only explore --journey <id> -- <command of the exploration>",
+      "optional": true,
+      "surfaces": ["opening", "action", "fixture"]
+    }
+  },
+  "journeys": { "path": "docs/ux/flows" }
+}

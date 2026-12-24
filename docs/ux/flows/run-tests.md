@@ -1,0 +1,21 @@
+---
+id: run-tests
+name: Run the tests
+goal: open the app, run the tests and leave nothing open
+start: a configured project, with the port free
+result: exit 0, the count of the tests, no app open and the port free
+entry: e2e run
+files: [src/index.ts, src/options.ts, src/bridge.ts, src/lifecycle.ts, src/managed-app.ts, src/process-group.ts, src/teardown.ts]
+surfaces:
+  - opening:app
+  - opening:launch
+  - opening:attach
+---
+
+## Steps (each step is a COMMAND + the exit code and what is seen)
+
+1. `e2e run` with the `app` option → builds and opens the app, runs the tests, exit 0.
+2. `e2e run` with the `launch` option → the same, with the app opened by your command.
+3. `e2e run` in `attach` mode, with the app open → exit 0, and the app stays open.
+4. `e2e run` with the port in use → stops and says so, and does not touch the other app.
+5. Ctrl-C in the middle of a run → the app closes, and the port is free.
