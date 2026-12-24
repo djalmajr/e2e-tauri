@@ -17,9 +17,12 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   silence: { on: boolean };
   /** Where the page is; loading the first address brings it back. */
   site: { current: string };
+  /** The window each script was sent to. */
+  labels: Set<string | undefined>;
 } {
   const events: string[] = [];
   const scripts: string[] = [];
+  const labels = new Set<string | undefined>();
   const silence = { on: false };
   const site = { current: "app://localhost" };
   let pageMark: string | null = null;
@@ -36,15 +39,21 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
         const msg = JSON.parse(String(raw)) as {
           id: string;
           command: string;
-          args?: { script?: string };
+          args?: { script?: string; windowLabel?: string };
         };
         const script = msg.args?.script ?? "";
-        if (msg.command !== "list_windows") scripts.push(script);
+        if (msg.command !== "list_windows") {
+          scripts.push(script);
+          labels.add(msg.args?.windowLabel);
+        }
         if (silence.on) return;
         const reply = (data: unknown) =>
           ws.send(JSON.stringify({ id: msg.id, success: true, data }));
         if (msg.command === "list_windows") {
-          reply([{ label: "main", title: "Sample App (e2e)" }]);
+          reply([
+            { label: "main", title: "Sample App (e2e)" },
+            { label: "settings", title: "Sample App (e2e)" },
+          ]);
           return;
         }
         if (script === "openWorkspace()") {
@@ -90,7 +99,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
       },
     },
   });
-  return { port: server.port as number, events, scripts, silence, site };
+  return { port: server.port as number, events, scripts, silence, site, labels };
 }
 
 afterEach(() => {
@@ -101,7 +110,7 @@ afterEach(() => {
 const engineWith = (
   port: number,
   afterReady?: (page: TauriAfterReadyContext) => Promise<void>,
-  extra: { readyTimeoutMs?: number; resetOnStart?: boolean } = {},
+  extra: { readyTimeoutMs?: number; resetOnStart?: boolean; windowLabel?: string } = {},
 ) =>
   tauri({
     mode: "attach",
@@ -132,6 +141,17 @@ describe("afterReady", () => {
     await engine.session!.reset!({} as never);
     expect(fake.events).toEqual(["open", "reload", "open", "clear", "reload", "open"]);
     await engine.dispose!({} as never);
+  });
+
+  // Mutation captured: leaving `windowLabel` out of the connection.
+  test("start, restart and reset act on the window of `windowLabel`", async () => {
+    const fake = startFakeBridge();
+    const engine = engineWith(fake.port, open, { resetOnStart: true, windowLabel: "settings" });
+    await engine.init!(info());
+    await engine.session!.restart!({} as never);
+    await engine.session!.reset!({} as never);
+    await engine.dispose!({} as never);
+    expect([...fake.labels]).toEqual(["settings"]);
   });
 
   // Mutation captured: running the hook before the resetOnStart reload.

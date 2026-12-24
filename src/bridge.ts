@@ -34,7 +34,11 @@ export class TauriBridgeClient {
   #counter = 0;
   #closed = false;
 
-  private constructor(ws: WebSocket) {
+  private constructor(
+    ws: WebSocket,
+    /** The window every command acts on. */
+    readonly windowLabel: string,
+  ) {
     this.#ws = ws;
     ws.addEventListener("message", (event: MessageEvent) => {
       const raw = typeof event.data === "string" ? event.data : "";
@@ -80,6 +84,7 @@ export class TauriBridgeClient {
     host: string,
     port: number,
     handshakeTimeoutMs: number,
+    windowLabel = "main",
   ): Promise<TauriBridgeClient> {
     const url = `ws://${host}:${port}`;
     const ws = new WebSocket(url);
@@ -113,7 +118,7 @@ export class TauriBridgeClient {
             `cannot connect to bridge at ${url}: ${(err as Error).message}`,
           );
     }
-    const client = new TauriBridgeClient(ws);
+    const client = new TauriBridgeClient(ws, windowLabel);
     try {
       const windows = await client.send(
         "list_windows",
@@ -181,7 +186,7 @@ export class TauriBridgeClient {
   async evalJs(script: string, timeoutMs = 4_500): Promise<unknown> {
     const result = await this.send(
       "execute_js",
-      { script },
+      { script, windowLabel: this.windowLabel },
       timeoutMs,
     );
     if (
@@ -212,6 +217,16 @@ export class TauriBridgeClient {
         `tauri invoke ${command} failed: ${(err as Error).message}`,
       );
     }
+  }
+
+  /** Sets the size of the page, in CSS pixels. */
+  async resize(width: number, height: number): Promise<void> {
+    await this.send("resize_window", {
+      width,
+      height,
+      logical: true,
+      windowId: this.windowLabel,
+    });
   }
 
   async emit(

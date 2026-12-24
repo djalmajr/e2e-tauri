@@ -29,7 +29,7 @@
     {
       "surface": "action",
       "ids": ["hover at a point", "secondaryTap at a point", "keyboard press"],
-      "reason": "the CLI only calls them when a model drives the app, and no locator or screen method does; the unit tests cover them"
+      "reason": "no locator or screen method calls them: the CLI sends the hover and the key only in the steps of a model, and never the secondary tap; the unit tests cover them"
     },
     {
       "platform": "page",

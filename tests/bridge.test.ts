@@ -14,6 +14,7 @@ interface ServerHandle {
   stop: () => void;
   port: number;
   seen: string[];
+  args: Array<Record<string, unknown> | undefined>;
 }
 
 let server: ReturnType<typeof Bun.serve> | null = null;
@@ -21,6 +22,7 @@ let sockets: Array<{ send: (d: string) => void }> = [];
 
 function startFakeBridge(mode: Mode): ServerHandle {
   const seen: string[] = [];
+  const args: ServerHandle["args"] = [];
   server = Bun.serve<{ mode: Mode }>({
     port: 0,
     fetch(req, srv) {
@@ -38,6 +40,7 @@ function startFakeBridge(mode: Mode): ServerHandle {
           args?: { script?: string };
         };
         seen.push(msg.command);
+        args.push(msg.args);
         const m = (ws.data as { mode: Mode }).mode;
         if (m === "fail-send") {
           ws.send(
@@ -77,7 +80,7 @@ function startFakeBridge(mode: Mode): ServerHandle {
           );
           return;
         }
-        if (msg.command === "invoke_tauri") {
+        if (msg.command === "invoke_tauri" || msg.command === "resize_window") {
           ws.send(
             JSON.stringify({ id: msg.id, success: true, data: { ok: true } }),
           );
@@ -97,6 +100,7 @@ function startFakeBridge(mode: Mode): ServerHandle {
     },
     port: server.port as number,
     seen,
+    args,
   };
 }
 
@@ -117,6 +121,20 @@ describe("TauriBridgeClient against a fake bridge (ephemeral port)", () => {
     expect(fake.seen).toContain("execute_js");
     expect(fake.seen).toContain("invoke_tauri");
     client.close();
+  });
+
+  // The plugin picks "main" when no window is named, and each command of its
+  // own names it in another way.
+  test("every command names the window under test", async () => {
+    const fake = startFakeBridge("ok");
+    const client = await TauriBridgeClient.connect("127.0.0.1", fake.port, 2_000, "settings");
+    await client.evalJs("1");
+    await client.invoke("list_notes");
+    await client.resize(620, 540);
+    client.close();
+    expect(fake.args[1]).toEqual({ script: "1", windowLabel: "settings" });
+    expect(fake.args[2]).toMatchObject({ windowLabel: "settings" });
+    expect(fake.args[3]).toEqual({ width: 620, height: 540, logical: true, windowId: "settings" });
   });
 
   test("a failed bridge response rejects with the bridge error text", async () => {
