@@ -516,7 +516,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       // The page can lock the field, as when a code is complete. It can also be
       // for a moment, which no script of the page ends while this one runs.
       if (!isEditable(el)) {
-        if (isFocused) leftToType = chars.slice(i).join('');
+        if (isFocused) {
+          leftToType = chars.slice(i).join('');
+          globalThis.__e2eTauriLocked = el;
+        }
         return true;
       }
       if (!typeChar(el, chars[i])) return false;
@@ -1504,7 +1507,13 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   }
   if (kind === 'keyboard-type') {
     var target = focusedEl();
-    if (action.isRest && !takesText(target)) return { ok: true, left: action.text };
+    if (action.isRest) {
+      // WebKit takes the focus from a field that is disabled, but the keys go to
+      // it again once it is not, unless something else has the focus by then.
+      var locked = globalThis.__e2eTauriLocked;
+      if (!isBlink && locked && locked.isConnected && !takesFocusEvents(target)) target = locked;
+      if (!takesText(target)) return { ok: true, left: action.text };
+    }
     if (!isEditable(target)) return err('NOT_ACTIONABLE', 'keyboard.type: no editable element has focus (activeElement is ' + (target ? target.tagName : 'none') + ')');
     if (!typeText(target, String(action.text || ''), !!action.replace)) return err('UNSUPPORTED_CAPABILITY', 'keyboard.type: text insertion into this contenteditable was refused by the editor (insertText failed)');
     return typed();

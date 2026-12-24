@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 /** `answers`: what the page says is left after each script that types. */
-async function typing(answers: (string | undefined)[], lockedFor?: string) {
+async function typing(answers: (string | undefined)[], lockedFor?: string, refusal?: object) {
   const sent: unknown[] = [];
   const server = Bun.serve({
     port: 0,
@@ -27,8 +27,9 @@ async function typing(answers: (string | undefined)[], lockedFor?: string) {
           reply([{ label: "main", title: "Sample App (e2e)" }]);
         } else if (action) {
           sent.push(JSON.parse(action));
-          const left = answers.length > 0 ? answers.shift() : lockedFor;
-          reply({ ok: true, ...(left ? { left } : {}) });
+          const isLast = answers.length === 0;
+          const left = isLast ? lockedFor : answers.shift();
+          reply(isLast && refusal ? refusal : { ok: true, ...(left ? { left } : {}) });
         } else {
           reply(true);
         }
@@ -43,16 +44,19 @@ async function typing(answers: (string | undefined)[], lockedFor?: string) {
     ready: "true",
   });
   await engine.init!({ signal: new AbortController().signal, log: () => {} } as never);
-  const context = (timeoutMs: number) =>
-    ({ timeoutMs, signal: new AbortController().signal }) as never;
+  const cancel = new AbortController();
+  const context = (timeoutMs: number) => ({ timeoutMs, signal: cancel.signal }) as never;
   return {
     sent,
+    cancel: () => cancel.abort(new Error("stop")),
     fill: (timeoutMs = 5_000) =>
       engine.perform!({ id: "n1", revision: "" }, { kind: "fill", value: "abcd" } as never, context(timeoutMs)),
     type: () => engine.keyboard!.type!("abcd", {} as never, context(5_000)),
   };
 }
 
+const failure = (work: Promise<unknown>) =>
+  work.then(() => "no failure", (e: { code?: string }) => e.code);
 const rest = (text: string) => ({ kind: "keyboard-type", text, isRest: true });
 
 describe("a field that the page locks while it is typed in", () => {
@@ -87,6 +91,25 @@ describe("a field that the page locks while it is typed in", () => {
 
   test("fails the action when there is no time left to wait", async () => {
     const page = await typing([], "cd");
-    expect(await page.fill(100).then(() => "no failure", (e: { code?: string }) => e.code)).toBe("OPERATION_TIMEOUT");
+    expect(await failure(page.fill(100))).toBe("OPERATION_TIMEOUT");
+  });
+
+  test("fails the action when the page refuses what is left", async () => {
+    const refusal = { __e2eError: "UNSUPPORTED_CAPABILITY", message: "refused" };
+    for (const how of ["fill", "type"] as const) {
+      const page = await typing(["cd", "cd"], undefined, refusal);
+      expect(await failure(page[how]())).toBe("UNSUPPORTED_CAPABILITY");
+    }
+  });
+
+  test("gets nothing more after the action is cancelled", async () => {
+    for (const how of ["fill", "type"] as const) {
+      const page = await typing([], "cd");
+      setTimeout(page.cancel, 60);
+      expect(await failure(page[how]())).toBe("CANCELLED");
+      const { length } = page.sent;
+      await Bun.sleep(60);
+      expect(page.sent.length).toBe(length);
+    }
   });
 });

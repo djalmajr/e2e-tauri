@@ -240,8 +240,11 @@ describe("change", () => {
   test("an arrow in a number is a change, whatever the page makes of the value", () => {
     const el = add("input", { type: "range" }, { value: "40" });
     el.addEventListener("input", () => { el.value = "40"; });
+    // A page can listen around the field.
+    const bubbles: boolean[] = [];
+    el.addEventListener("change", (event) => bubbles.push((event as unknown as Event).bubbles));
     press(el, "ArrowRight");
-    expect(sent(el, "change").length).toBe(1);
+    expect(bubbles).toEqual([true]);
     // What was typed before it is in the same change.
     for (const run of [inWebKit, inWebView2]) {
       const typed = add("input", { type: "number" }, { value: "" });
@@ -310,6 +313,27 @@ describe("change", () => {
     expect(act(box, { kind: "keyboard-type", text: "cd", isRest: true })).toEqual({ ok: true, left: "cd" });
     env.document.activeElement = env.document.body;
     expect(act(box, { kind: "keyboard-type", text: "cd" })).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+  });
+
+  test("what is left goes to the field that lost the focus by being disabled, in WebKit", () => {
+    // Where the focus went, whether the field is still in the page, and who gets it.
+    for (const [run, focus, isConnected, value] of [
+      [inWebKit, "nowhere", true, "abcd"],
+      [inWebKit, "nowhere", false, "ab"],
+      [inWebKit, "button", true, "ab"],
+      [inWebView2, "nowhere", true, "ab"],
+    ] as const) {
+      const el = Object.assign(field("", 0), { isConnected });
+      const locked = el as unknown as Extra;
+      el.addEventListener("input", () => { locked.disabled = el.value === "ab"; });
+      run(() => act(el, { kind: "fill", value: "abcd" }));
+      env.document.activeElement = focus === "nowhere" ? env.document.body : add("button");
+      const goOn = () => run(() => act(el, { kind: "keyboard-type", text: "cd", isRest: true }));
+      expect(goOn()).toEqual({ ok: true, left: "cd" });
+      locked.disabled = false;
+      expect(goOn()).toEqual(value === "abcd" ? { ok: true } : { ok: true, left: "cd" });
+      expect([focus, isConnected, el.value]).toEqual([focus, isConnected, value]);
+    }
   });
 
   test("a field that is locked when a key goes down does not take it", () => {
