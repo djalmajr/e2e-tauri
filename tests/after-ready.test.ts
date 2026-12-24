@@ -15,6 +15,8 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   scripts: string[];
   /** Reads sent while true get no answer. */
   silence: { on: boolean };
+  /** How many questions about the windows get no answer after the first. */
+  busy: { questions: number };
   /** Where the page is; loading the first address brings it back. */
   site: { current: string };
   /** The window each script was sent to. */
@@ -24,6 +26,8 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   const scripts: string[] = [];
   const labels = new Set<string | undefined>();
   const silence = { on: false };
+  const busy = { questions: 0 };
+  let greeted = false;
   const site = { current: "app://localhost" };
   let pageMark: string | null = null;
   server = Bun.serve({
@@ -50,6 +54,8 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
         const reply = (data: unknown) =>
           ws.send(JSON.stringify({ id: msg.id, success: true, data }));
         if (msg.command === "list_windows") {
+          if (greeted && busy.questions-- > 0) return;
+          greeted = true;
           reply([
             { label: "main", title: "Sample App (e2e)" },
             { label: "settings", title: "Sample App (e2e)" },
@@ -99,7 +105,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
       },
     },
   });
-  return { port: server.port as number, events, scripts, silence, site, labels };
+  return { port: server.port as number, events, scripts, silence, busy, site, labels };
 }
 
 afterEach(() => {
@@ -141,6 +147,29 @@ describe("afterReady", () => {
     await engine.session!.reset!({} as never);
     expect(fake.events).toEqual(["open", "reload", "open", "clear", "reload", "open"]);
     await engine.dispose!({} as never);
+  });
+
+  // Mutation captured: failing at the first question without an answer.
+  test("waits for an app that is still opening its window", async () => {
+    const fake = startFakeBridge();
+    fake.busy.questions = 1;
+    const engine = engineWith(fake.port, open);
+    await engine.init!(info());
+    expect(fake.events).toEqual(["open"]);
+    await engine.dispose!({} as never);
+  });
+
+  // Mutation captured: asking for ever.
+  test("an app that never opens its window fails within readyTimeoutMs", async () => {
+    const fake = startFakeBridge();
+    fake.busy.questions = Infinity;
+    const engine = engineWith(fake.port, open, { readyTimeoutMs: 600 });
+    const started = Date.now();
+    const error = await Promise.resolve(engine.init!(info())).then(() => null, (err: EngineError) => err);
+    expect(error?.code).toBe("INVALID_STATE");
+    expect(error?.message).toContain("did not say which windows it has within 600ms");
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(fake.events).toEqual([]);
   });
 
   // Mutation captured: leaving `windowLabel` out of the connection.

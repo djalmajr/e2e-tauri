@@ -10,14 +10,6 @@
         "height": 640,
         "focus": false,
         "incognito": true
-      },
-      {
-        "label": "second",
-        "title": "Notes (e2e), second window",
-        "width": 480,
-        "height": 640,
-        "focus": false,
-        "incognito": true
       }
     ]
   }

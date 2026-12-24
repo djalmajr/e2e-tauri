@@ -9,9 +9,11 @@ import { tauri, type TauriEngineOptions } from "e2e-tauri";
 const root = import.meta.dirname;
 // A port of its own, so that the app you run by hand can stay open.
 const bridgePort = 9423;
-// Your project has one window to test, or one target for each. Here the same
-// tests run in either window of tauri.e2e.conf.json.
+// Only for the tests of this package, which run once more in a second window.
+// Your project needs neither this nor tauri.second.conf.json.
 const windowLabel = process.env.E2E_TAURI_WINDOW ?? "main";
+const configuration =
+  windowLabel === "main" ? "tauri.e2e.conf.json" : "tauri.second.conf.json";
 const binary = join(root, "src-tauri/target/debug/e2e-tauri-notes");
 
 /** How the app is opened. A real project needs only one of these. */
@@ -29,7 +31,7 @@ function opening(): Partial<TauriEngineOptions> {
               args: ["build", "--manifest-path", "src-tauri/Cargo.toml"],
               env: {
                 TAURI_CONFIG: readFileSync(
-                  join(root, "src-tauri/tauri.e2e.conf.json"),
+                  join(root, "src-tauri", configuration),
                   "utf8",
                 ),
               },

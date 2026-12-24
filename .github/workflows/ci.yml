@@ -82,10 +82,9 @@ jobs:
         run: ${{ matrix.display }} bun run test:example
         env:
           E2E_TAURI_MODE: launch
-      - name: Test the second window of the app
+      - name: Test the second window of an app with two
         run: ${{ matrix.display }} bun run test:example
         env:
-          E2E_TAURI_MODE: launch
           E2E_TAURI_WINDOW: second
       - name: No app is left open
         if: always() && runner.os == 'Windows'

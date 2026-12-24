@@ -5,6 +5,7 @@
  *
  * As in the CLI, `finish` comes once `start` has settled, whatever it was.
  */
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -24,7 +25,8 @@ type Act =
   | { op: "interrupt"; signal: "SIGINT" | "SIGTERM" }
   | { op: "wait"; ms: number }
   | { op: "quit" }
-  | { op: "end" };
+  /** `again`: one more Ctrl-C, this long after `finish` began. */
+  | { op: "end"; again?: number };
 interface Ending {
   started: string;
   finished: string;
@@ -76,18 +78,26 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-const isAlive = (pid: number) => {
+/** Running, and not a stranger that got the same PID: ours are newer than the run. */
+function isOurs(pid: number, since: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
+    const [state, ...start] = execFileSync("ps", ["-p", String(pid), "-o", "stat=,lstart="], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+    })
+      .trim()
+      .split(/\s+/);
+    return !state!.startsWith("Z") && Date.parse(start.join(" ")) >= since - 1_000;
   } catch {
     return false;
   }
-};
+}
 
 class Run {
   readonly root: string;
   readonly hooks = new EventEmitter();
+  readonly #since = Date.now();
   readonly #abort = new AbortController();
   readonly #port: number;
   #app: ManagedApp | SpawnLifecycle | null = null;
@@ -146,13 +156,15 @@ class Run {
     this.#abort.abort();
   }
 
-  async end(): Promise<Ending> {
+  async end(again?: number): Promise<Ending> {
     const started = await this.#start;
     const abandoned = this.#app === null || started === "ready" ? [] : await this.#left();
+    const interrupted = again === undefined ? null : sleep(again).then(() => this.interrupt("SIGINT"));
     const finished = await (this.#app?.finish({ timeoutMs: 3_000 }) ?? Promise.resolve()).then(
       () => "ok",
       (error: Error) => error.message,
     );
+    await interrupted;
     this.ended = true;
     return {
       started,
@@ -175,19 +187,28 @@ class Run {
     try {
       text = readFileSync(join(this.root, "started"), "utf8");
     } catch {
-      return []; // Nothing got to start.
+      // Nothing got to say that it started.
     }
-    return text
-      .trim()
+    const said = text
       .split("\n")
-      .map((line) => ({ name: line.split(" ")[0]!, pid: Number(line.split(" ")[1]) }))
-      .filter(({ pid }) => isAlive(pid));
+      .slice(0, -1)
+      .map((line) => ({ name: line.split(" ")[0]!, pid: Number(line.split(" ")[1]) }));
+    // Ended too soon to say so, it can still be running.
+    const pid = this.#app?.pid ?? null;
+    if (pid !== null && !said.some((one) => one.pid === pid)) said.push({ name: "command", pid });
+    return said.filter((one) => isOurs(one.pid, this.#since));
   }
 
   async close(): Promise<void> {
     this.abort();
     if (!this.ended) await this.end();
-    for (const { pid } of this.#alive()) process.kill(pid, "SIGKILL");
+    for (const { pid } of this.#alive()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It has just ended.
+      }
+    }
     rmSync(this.root, { recursive: true, force: true });
   }
 }
@@ -195,7 +216,7 @@ class Run {
 const lifecycle = host<Run, Act, Ending | null, Snap>({
   open: async () => new Run(await freePort()),
   act: async (run, action) => {
-    if (action.op === "end") return run.end();
+    if (action.op === "end") return run.end(action.again);
     // A round can draw two, and a run opens one app.
     if (action.op === "start" && !run.started) run.start(action);
     if (action.op === "abort") run.abort();
@@ -219,12 +240,12 @@ const starts: Choice<Act>[] = (["app", "launch"] as const).flatMap((way) =>
     ),
 );
 
-export default test<Act, { cancelled: boolean }, { lifecycle: typeof lifecycle }>({
+export default test<Act, Record<string, never>, { lifecycle: typeof lifecycle }>({
   id: "lifecycle",
   maxSteps: 7,
   concurrency: 2,
   hosts: { lifecycle },
-  state: () => ({ cancelled: false }),
+  state: () => ({}),
   choices(w): Choice<Act>[] {
     const { started, ended } = w.snapshots.lifecycle;
     if (ended) return [];
@@ -235,11 +256,11 @@ export default test<Act, { cancelled: boolean }, { lifecycle: typeof lifecycle }
       choice<Act>({ op: "interrupt", signal: "SIGINT" }, 2),
       choice<Act>({ op: "interrupt", signal: "SIGTERM" }),
       choice<Act>({ op: "quit" }, 2),
-      choice<Act>({ op: "end" }, 6),
+      choice<Act>({ op: "end" }, 4),
+      ...[0, 20, 80].map((again) => choice<Act>({ op: "end", again })),
     ];
   },
   act(w, action) {
-    if (action.op === "abort" || action.op === "interrupt") w.state.cancelled = true;
     w.hosts.lifecycle.send(action);
   },
   reply(_w, sent, reply) {
