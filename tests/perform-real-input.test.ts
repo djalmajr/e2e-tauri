@@ -137,6 +137,7 @@ describe("numbers", () => {
       ["5", { min: "0", max: "10", step: "2" }, "ArrowUp", "6"],
       ["5", { min: "0", max: "10", step: "2" }, "ArrowDown", "4"],
       ["9", { min: "0", max: "10", step: "3" }, "ArrowUp", "9"],
+      ["4", { min: "1", step: "2" }, "ArrowUp", "5"],
       ["0", { min: "0" }, "ArrowDown", "0"],
       ["0.2", { step: "0.1", value: "0.2" }, "ArrowUp", "0.3"],
       ["5", { step: "2", value: "5" }, "ArrowUp", "7"],
@@ -173,6 +174,8 @@ describe("the caret", () => {
       [6, "ArrowUp", 2],
       [9, "ArrowUp", 3],
       [6, "ArrowDown", 12],
+      [9, "ArrowDown", 14],
+      [1, "ArrowDown", 5],
       [2, "ArrowUp", 0],
       [12, "ArrowDown", 14],
       [4, "ArrowLeft", 3],
@@ -214,6 +217,21 @@ describe("keys and focus", () => {
     expect([sent(from, "keyup").length, sent(to, "keyup").length]).toEqual([0, 1]);
   });
 
+  test("Space is a character, and presses a button when it goes up", () => {
+    const text = field("ab", 1);
+    text.addEventListener("keypress", (event) => event.preventDefault());
+    press(text, "Space");
+    expect([text.value, sent(text, "keypress")[0]?.key]).toEqual(["ab", " "]);
+    const button = add("button");
+    button.addEventListener("keypress", (event) => event.preventDefault());
+    press(button, "Space");
+    expect(button.clickCount).toBe(1);
+    const left = add("button");
+    left.addEventListener("keydown", () => text.focus());
+    press(left, "Space");
+    expect([left.clickCount, sent(text, "keyup").length]).toEqual([0, 2]);
+  });
+
   test("events of the keyboard cross a shadow root", () => {
     const el = field("", 0);
     press(el, "a");
@@ -231,7 +249,7 @@ describe("keys and focus", () => {
       return env.document.activeElement as FakeEl;
     };
     const first = add("input", { id: "first" });
-    radio("a1", "a");
+    const notChecked = radio("a1", "a");
     radio("a2", "a", true);
     radio("a3", "a");
     radio("b1", "b");
@@ -242,6 +260,9 @@ describe("keys and focus", () => {
     expect(stops).toEqual(["a2", "b1", "last"]);
     for (let i = 0; i < 3; i++) now = go(now, "Shift+Tab");
     expect(stops.slice(3)).toEqual(["b2", "a2", "first"]);
+    // From one that is not checked, it leaves the group all the same.
+    go(notChecked, "Tab");
+    expect(stops.at(-1)).toBe("b1");
   });
 
   function dialog(attrs: Record<string, string> = {}) {
@@ -315,6 +336,35 @@ describe("the pointer", () => {
     const kept = field("hello world", 0, 11);
     kept.addEventListener("mousedown", (event) => event.preventDefault());
     expect(at(kept, "tap", 4)).toEqual([0, 11]);
+  });
+
+  test("without the browser's answer, the caret comes from the width of the text", () => {
+    const el = new FakeEl("input", env.log, { value: "abcdef", rect: { x: 100, y: 10, width: 60, height: 20 } });
+    env.document.body.append(el);
+    const doc = env.document as unknown as Extra;
+    const real = doc.createElement;
+    // Each character is 10 pixels wide, so the middle, at 130, is after three.
+    doc.createElement = () => ({ getContext: () => ({ measureText: (text: string) => ({ width: text.length * 10 }) }) });
+    try {
+      act(el, { kind: "tap" });
+    } finally {
+      doc.createElement = real;
+    }
+    expect(range(el)).toEqual([3, 3]);
+  });
+
+  test("the caret of a field the page went to is left alone", () => {
+    const other = field("hello", 1);
+    const button = add("button");
+    button.addEventListener("focus", () => other.focus());
+    const doc = env.document as unknown as Extra;
+    doc.caretPositionFromPoint = () => ({ offsetNode: other, offset: 4 });
+    try {
+      act(button, { kind: "tap" });
+    } finally {
+      delete doc.caretPositionFromPoint;
+    }
+    expect(range(other)).toEqual([1, 1]);
   });
 
   test("two taps select the word", () => {

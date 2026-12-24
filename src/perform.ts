@@ -1226,7 +1226,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var text = String(el.value);
     var pen = docOf(el).createElement('canvas').getContext('2d');
     pen.font = st.font || st.fontStyle + ' ' + st.fontWeight + ' ' + st.fontSize + ' ' + st.fontFamily;
-    var left = x - el.getBoundingClientRect().x - parseFloat(st.borderLeftWidth) - parseFloat(st.paddingLeft) + el.scrollLeft;
+    var left = x - el.getBoundingClientRect().x - (parseFloat(st.borderLeftWidth) || 0) - (parseFloat(st.paddingLeft) || 0) + el.scrollLeft;
     for (var i = 0; i < text.length; i++) {
       if (left < (pen.measureText(text.slice(0, i)).width + pen.measureText(text.slice(0, i + 1)).width) / 2) return i;
     }
