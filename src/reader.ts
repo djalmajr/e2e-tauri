@@ -188,15 +188,24 @@ export const READER_SOURCE = `(function (opts) {
   function isNothing(role) { return role === 'presentation' || role === 'none'; }
   function hasText(el, attribute) { return !!norm(el.getAttribute(attribute)); }
   function isNamed(el) { return hasText(el, 'aria-label') || hasText(el, 'aria-labelledby') || hasText(el, 'title'); }
+  var GLOBAL_ARIA = 'atomic busy controls current describedby details dropeffect flowto grabbed hidden keyshortcuts live owns relevant roledescription'.split(' ');
   // What takes the focus, or says something to a screen reader, is there for
   // it whatever 'role="presentation"' says.
   function keepsItsRole(el) {
-    if (hasText(el, 'aria-label') || hasText(el, 'aria-labelledby') || hasText(el, 'aria-describedby')) return true;
+    if (hasText(el, 'aria-label') || hasText(el, 'aria-labelledby')) return true;
+    if (GLOBAL_ARIA.some(function (name) { return el.hasAttribute('aria-' + name); })) return true;
     if (el.hasAttribute('tabindex')) return true;
     if (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return !el.disabled;
     return el.tagName === 'A' && el.hasAttribute('href');
   }
-  function closest(el, selector) { return el.closest ? el.closest(selector) : null; }
+  // Also from inside a shadow root.
+  function closest(el, selector) {
+    for (var cur = el; cur && cur.closest; cur = cur.getRootNode ? cur.getRootNode().host : null) {
+      var found = cur.closest(selector);
+      if (found) return found;
+    }
+    return null;
+  }
   // A list or a table that is only for looks takes the role of its parts too.
   function isPartOfNothing(el, whole) {
     var owner = closest(el, whole);
@@ -286,20 +295,26 @@ export const READER_SOURCE = `(function (opts) {
     try { if (el.shadowRoot) return el.shadowRoot.childNodes; } catch (e) {}
     return el.childNodes;
   }
+  // What else adds its content to the name of what it is in. A group or a menu
+  // does not: a tree item is not named by the items inside it.
+  var ADDS_CONTENT = { caption: 1, code: 1, contentinfo: 1, definition: 1, deletion: 1, emphasis: 1, generic: 1, insertion: 1, list: 1, listitem: 1, mark: 1, none: 1, paragraph: 1, presentation: 1, region: 1, rowgroup: 1, strong: 1, subscript: 1, superscript: 1, table: 1, term: 1, time: 1 };
   // The words in an element, as a screen reader says them: without what is
-  // hidden, and with a space where a line or a box ends. 'seen' holds what is
-  // being named, so that a label does not repeat the field inside it.
-  function wordsIn(el, doc, seen) {
-    if (seen.indexOf(el) >= 0) return '';
-    var around = seen.concat([el]);
-    var silent = isInvisible(el, doc);
+  // hidden, and with a space where a line or a box ends. 'walk' has
+  //   seen: what is being named, so that a label does not repeat its field
+  //   hidden: what names is hidden itself, so its parts count all the same
+  //   content: the name comes from the content, where only some roles count
+  //   referenced: this is what an aria-labelledby points to
+  function wordsIn(el, doc, walk) {
+    if (walk.seen.indexOf(el) >= 0) return '';
+    var inside = { seen: walk.seen.concat([el]), hidden: walk.hidden, content: walk.content, referenced: walk.referenced };
+    var silent = !walk.hidden && isInvisible(el, doc);
     var parts = partsOf(el);
     var out = '';
     for (var i = 0; i < parts.length; i++) {
       var part = parts[i];
       if (part.nodeType === 3) { if (!silent) out += part.textContent; continue; }
-      if (part.nodeType !== 1 || NO_WORDS[part.tagName] || isHidden(part, doc)) continue;
-      var words = around.indexOf(part) >= 0 ? '' : nameOfPart(part, doc, around);
+      if (part.nodeType !== 1 || NO_WORDS[part.tagName] || (!walk.hidden && isHidden(part, doc))) continue;
+      var words = inside.seen.indexOf(part) >= 0 ? '' : nameOfPart(part, doc, inside);
       var st = styleOf(part, doc);
       var apart = part.tagName === 'BR' || !!st && !!st.display && st.display !== 'inline';
       out += apart ? ' ' + words + ' ' : words;
@@ -311,45 +326,67 @@ export const READER_SOURCE = `(function (opts) {
     for (var i = 0; i < kids.length; i++) if (String(kids[i].tagName).toUpperCase() === tag) return kids[i];
     return null;
   }
+  var CAPTIONS = { FIELDSET: 'LEGEND', FIGURE: 'FIGCAPTION', TABLE: 'CAPTION' };
+  // A field that shows dots instead of what is in it.
+  function isMasked(el, doc) {
+    if ((el.getAttribute('type') || '').toLowerCase() === 'password') return true;
+    var st = styleOf(el, doc);
+    return !!st && !!st.webkitTextSecurity && st.webkitTextSecurity !== 'none';
+  }
   // What an element adds to the name of what it is in.
-  function nameOfPart(el, doc, seen) {
+  function nameOfPart(el, doc, walk) {
+    if (!walk.referenced && hasText(el, 'aria-labelledby')) {
+      var pointed = namesByReference(el, doc, walk.seen.concat([el]));
+      if (pointed) return pointed;
+    }
     var tag = String(el.tagName).toUpperCase();
+    var type = tag === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
     // A field says what is in it, unless that is a secret.
-    if (tag === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'password') return norm(el.getAttribute('aria-label'));
-    if (tag === 'TEXTAREA' || tag === 'INPUT' && !/^(checkbox|radio|none)$/.test(roleOfInput(el))) {
+    if ((tag === 'TEXTAREA' || tag === 'INPUT' && !/^(checkbox|radio|none)$/.test(roleOfInput(el))) && !isMasked(el, doc)) {
       if (el.value) return String(el.value);
     }
     if (tag === 'SELECT') {
       var chosen = [];
-      for (var i = 0; i < el.options.length; i++) if (el.options[i].selected) chosen.push(norm(el.options[i].textContent));
+      var options = el.options || [];
+      for (var i = 0; i < options.length; i++) if (options[i] && options[i].selected) chosen.push(norm(options[i].textContent));
       return chosen.join(' ');
     }
     var aria = norm(el.getAttribute('aria-label'));
     if (aria) return aria;
     if (tag === 'IMG' || tag === 'AREA') return norm(el.getAttribute('alt')) || norm(el.getAttribute('title'));
     if (tag === 'SVG') { var drawn = childWith(el, 'TITLE'); return drawn ? drawn.textContent : ''; }
-    var words = wordsIn(el, doc, seen);
+    if (type) return { submit: 'Submit', reset: 'Reset' }[type] || '';
+    if (tag === 'TEXTAREA') return '';
+    if (walk.content) {
+      var role = roleOf(el);
+      if (!ADDS_CONTENT[role] && !NAME_FROM_CONTENT[role]) {
+        var caption = CAPTIONS[tag] ? childWith(el, CAPTIONS[tag]) : null;
+        return caption ? wordsIn(caption, doc, { seen: walk.seen, hidden: walk.hidden, content: false, referenced: walk.referenced }) : norm(el.getAttribute('title'));
+      }
+    }
+    var words = wordsIn(el, doc, walk);
     return norm(words) ? words : norm(el.getAttribute('title'));
   }
   function labelsOf(el, doc) {
-    if (el.labels) return Array.prototype.slice.call(el.labels);
+    if (el.labels) return Array.prototype.slice.call(el.labels).filter(function (one) { return !!one && one.nodeType === 1; });
     var label = el.id ? doc.querySelector('label[for="' + el.id.replace(/"/g, '') + '"]') : null;
     if (!label) label = closest(el, 'label');
     return label ? [label] : [];
   }
-  function namesOf(els, doc, seen) {
-    return norm(els.map(function (one) { return norm(nameOfPart(one, doc, seen)); }).join(' '));
+  // A label can be there only for this, hidden from everybody else.
+  function namesOf(els, doc, seen, referenced) {
+    return norm(els.map(function (one) {
+      return norm(nameOfPart(one, doc, { seen: seen, hidden: isHidden(one, doc) || isInvisible(one, doc), content: false, referenced: referenced }));
+    }).join(' '));
+  }
+  function namesByReference(el, doc, seen) {
+    var root = el.getRootNode ? el.getRootNode() : doc;
+    if (!root.getElementById) root = doc;
+    var refs = norm(el.getAttribute('aria-labelledby')).split(' ').map(function (id) { return id ? root.getElementById(id) : null; });
+    return namesOf(refs.filter(function (ref) { return !!ref; }), doc, seen, true);
   }
   function accName(el, role, doc) {
-    var ids = norm(el.getAttribute('aria-labelledby')).split(' ');
-    var named = [];
-    for (var i = 0; i < ids.length; i++) {
-      var ref = ids[i] ? doc.getElementById(ids[i]) : null;
-      if (!ref) continue;
-      // A label can be there only for this, hidden from everybody else.
-      named.push(norm(isHidden(ref, doc) || isInvisible(ref, doc) ? ref.getAttribute('aria-label') || ref.textContent : nameOfPart(ref, doc, [])));
-    }
-    var joined = norm(named.join(' '));
+    var joined = namesByReference(el, doc, []);
     if (joined) return joined;
     var aria = norm(el.getAttribute('aria-label'));
     if (aria) return aria;
@@ -359,9 +396,10 @@ export const READER_SOURCE = `(function (opts) {
     if (/^(INPUT|TEXTAREA|SELECT|BUTTON|METER|PROGRESS|OUTPUT)$/.test(tag)) found = namesOf(labelsOf(el, doc), doc, [el]);
     if (!found && /^(submit|reset|button)$/.test(type)) found = norm(el.getAttribute('value'));
     if (!found && (tag === 'IMG' || type === 'image')) found = norm(el.getAttribute('alt'));
-    var caption = { FIELDSET: 'LEGEND', FIGURE: 'FIGCAPTION', TABLE: 'CAPTION' }[tag];
+    var caption = CAPTIONS[tag];
+    if (!found && String(tag).toUpperCase() === 'SVG' && childWith(el, 'TITLE')) found = norm(childWith(el, 'TITLE').textContent);
     if (!found && caption && childWith(el, caption)) found = namesOf([childWith(el, caption)], doc, [el]);
-    if (!found && NAME_FROM_CONTENT[role]) found = norm(wordsIn(el, doc, []));
+    if (!found && NAME_FROM_CONTENT[role]) found = norm(wordsIn(el, doc, { seen: [], hidden: false, content: true, referenced: false }));
     if (!found && role !== 'generic' && role !== 'paragraph' && !isNothing(role)) found = norm(el.getAttribute('title'));
     if (!found && type === 'submit' || !found && type === 'image') found = 'Submit';
     if (!found && type === 'reset') found = 'Reset';
@@ -419,10 +457,13 @@ export const READER_SOURCE = `(function (opts) {
       return;
     }
     var role = roleOf(child);
-    var name = accName(child, role, doc);
+    var name = '';
+    // One element that the page made odd does not cost the whole read.
+    try { name = accName(child, role, doc); } catch (e) {}
     var text = directText(child);
     var testId = child.getAttribute('data-testid');
-    var interesting = !!testId || (role !== 'generic' && role !== 'none' && role !== 'presentation') || !!name || !!text;
+    // A frame is read whatever its role says.
+    var interesting = tag === 'IFRAME' || !!testId || (role !== 'generic' && role !== 'none' && role !== 'presentation') || !!name || !!text;
     if (!interesting) { buildInto(child, into, depth + 1, doc, box, frameDepth); return; }
     count++;
     if (count > cap) { truncated = true; return; }

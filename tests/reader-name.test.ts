@@ -83,6 +83,23 @@ describe("names and roles, as a browser gives them", () => {
     ]);
   });
 
+  test("an element that the page made odd does not cost the read", () => {
+    const labelled = Object.assign(el("input", { title: "One" }), { labels: [null] });
+    const chosen = Object.assign(el("select"), { options: null });
+    const thrown = el("input");
+    Object.defineProperty(thrown, "labels", {
+      get: () => {
+        throw new Error("odd");
+      },
+    });
+    expect(read(labelled, inside(el("button", {}, "Two "), chosen), thrown, el("button", {}, "Three"))).toEqual([
+      ["textbox", "One"],
+      ["button", "Two"],
+      ["textbox", undefined],
+      ["button", "Three"],
+    ]);
+  });
+
   test("presentation does not hide what takes the focus or has a name", () => {
     expect(
       read(
