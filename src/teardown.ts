@@ -35,6 +35,8 @@ const FREE_CODES: ReadonlySet<string | undefined> = new Set([
   "EHOSTUNREACH",
 ]);
 
+export const ON_WINDOWS = process.platform === "win32";
+
 export const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -199,6 +201,7 @@ export function yieldSignal(
 ): void {
   (target.off ?? target.removeListener)?.call(target, signal, hook);
   if (target.listenerCount?.(signal) === 0 && target.pid !== undefined) {
-    target.kill?.(target.pid, signal);
+    // Windows cannot send most signals, and ends the process with this one.
+    target.kill?.(target.pid, ON_WINDOWS ? "SIGTERM" : signal);
   }
 }

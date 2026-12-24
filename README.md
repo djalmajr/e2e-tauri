@@ -265,7 +265,7 @@ afterReady: async ({ invoke }) => {
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.
 - Content of an iframe from another origin is not read.
-- On Windows, the app is ended at once, without a chance to save. If it closes on its own before the end, what it left running is not looked for; the run fails if that keeps one of the ports. A command that is a script, such as `npm`, has to go through `cmd`: `command: "cmd", args: ["/c", "npm", "run", "build"]`.
+- On Windows, the app is ended at once, without a chance to save. What a build command, or an app that closed on its own, left running is not looked for, nor is a process whose parent has already ended: the run fails only if that keeps one of the ports. A command that is a script, such as `npm`, has to go through `cmd`: `command: "cmd", args: ["/c", "npm", "run", "build"]`.
 - The documentation of `e2e` asks for WSL on Windows. The tests of this package run there without it.
 - If your app starts a process in a session of its own, `app` cannot end it. The run fails if that process keeps one of the ports.
 

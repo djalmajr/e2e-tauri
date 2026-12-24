@@ -14,7 +14,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { killWindowsTree, settlesWithin, sleep } from "./teardown.ts";
+import { killWindowsTree, ON_WINDOWS, settlesWithin, sleep } from "./teardown.ts";
 
 export interface GroupMember {
   readonly pid: number;
@@ -49,7 +49,6 @@ const POLL_MS = 100;
 /** How long `exit` waits for the output to close after the command exits. */
 const OUTPUT_GRACE_MS = 250;
 const PROC_READINGS = 3;
-const ON_WINDOWS = process.platform === "win32";
 
 /**
  * `unlisted`: ours, because the command has not exited, but not listed.
@@ -82,9 +81,9 @@ export class ProcessGroup {
       child = spawn(options.command, [...(options.args ?? [])], {
         cwd: options.cwd,
         env: { ...options.env },
-        // On Windows it would open a console window.
+        // On Windows it would open a console window. `windowsHide` is not the
+        // way out: it hides the window of the app too.
         detached: !ON_WINDOWS,
-        windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (cause) {
@@ -220,6 +219,8 @@ export class ProcessGroup {
       await settlesWithin(this.exit, OUTPUT_GRACE_MS);
       state = this.#read();
       if (state === "gone") return state;
+      // Windows lists nothing, and a command that has not exited is ours.
+      if (ON_WINDOWS && state === "unlisted") return "survived";
     }
     return state === "live" ? "survived" : "unproven";
   }

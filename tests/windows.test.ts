@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { SpawnLifecycle } from "../src/lifecycle.ts";
 import { ManagedApp, type ManagedAppOptions } from "../src/managed-app.ts";
 import { ProcessGroup } from "../src/process-group.ts";
@@ -104,11 +107,71 @@ describe.skipIf(process.platform !== "win32")("on Windows", () => {
     expect([group.pid, child].map(isAlive)).toEqual([false, false]);
   }, 30_000);
 
-  test("so does the hook that runs when the runner exits", async () => {
+  test("signalNow, for the hooks, ends what the command started too", async () => {
     const { group, child } = await openParent();
     expect(group.signalNow("SIGKILL")).toBe(true);
     expect(await waitFor(() => !isAlive(group.pid) && !isAlive(child))).toBe(true);
   }, 30_000);
+
+  test("a runner that exits in the middle ends the app and what it started", async () => {
+    const dir = tempDir();
+    const module = pathToFileURL(join(import.meta.dir, "../src/managed-app.ts")).href;
+    const runner = `
+      const { ManagedApp } = await import(${JSON.stringify(module)});
+      const managed = new ManagedApp({
+        app: { command: process.execPath, args: ["-e", ${JSON.stringify(APP)}] },
+        projectRoot: ${JSON.stringify(dir)},
+        runDir: ${JSON.stringify(join(dir, "run"))},
+        bridgePort: ${port},
+      });
+      const { pid } = await managed.start();
+      while (!/child \\d+/.test(require("node:fs").readFileSync(managed.logPath, "utf8"))) await Bun.sleep(50);
+      console.log(pid);
+      process.exit(7);
+    `;
+    const child = Bun.spawn({ cmd: [process.execPath, "-e", runner], stdout: "pipe", stderr: "inherit" });
+    expect(await child.exited).toBe(7);
+    const app = Number(await new Response(child.stdout).text());
+    const started = Number(/child (\d+)/.exec(readFileSync(join(dir, "run/run.log"), "utf8"))![1]);
+    pids.push(app, started);
+    expect(await waitFor(() => !isAlive(app) && !isAlive(started))).toBe(true);
+  }, 30_000);
+
+  test("a terminal that closes ends a launch command with what it started", async () => {
+    const processRef = Object.assign(new EventEmitter(), { pid: 1, sent: [] as string[], kill(_pid: number, signal: string) { this.sent.push(signal); } });
+    const lifecycle = new SpawnLifecycle({
+      command: process.execPath,
+      args: ARGS,
+      logFile: join(tempDir(), "run.log"),
+      readyMarker: "ready",
+      processRef,
+    });
+    const { pid, logPath } = await lifecycle.start();
+    const child = await childOf(pid, logPath);
+    processRef.emit("SIGHUP");
+    expect(await waitFor(() => !isAlive(pid) && !isAlive(child))).toBe(true);
+    // The only signal that ends the runner itself there.
+    expect(processRef.sent).toEqual(["SIGTERM"]);
+    await lifecycle.finish().catch(() => {});
+  }, 30_000);
+
+  test("a command that cannot be ended has survived", async () => {
+    const group = await ProcessGroup.spawn({ command: process.execPath, args: ARGS, env, kill: () => {} });
+    pids.push(group.pid);
+    expect(await group.terminate({ termTimeoutMs: 200, killTimeoutMs: 200 })).toBe("survived");
+  }, 30_000);
+
+  test("the window of the app can be seen", async () => {
+    const group = await ProcessGroup.spawn({ command: "charmap", env });
+    pids.push(group.pid);
+    // Zero for a process without a visible window.
+    const handle = () =>
+      Number(execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${group.pid}).MainWindowHandle`], { encoding: "utf8" }));
+    let seen = 0;
+    for (let tries = 0; tries < 10 && seen === 0; tries++) seen = handle();
+    expect(seen).not.toBe(0);
+    expect(await group.terminate({ termTimeoutMs: 5_000, killTimeoutMs: 5_000 })).toBe("gone");
+  }, 60_000);
 
   test("a command that exits on its own is gone, and nothing is ended", async () => {
     const group = await ProcessGroup.spawn({
