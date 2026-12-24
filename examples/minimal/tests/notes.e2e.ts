@@ -1,3 +1,4 @@
+import { ABSENT, FOUND, SHOW_FRAGMENTS } from "./fragments";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, test as base } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
@@ -462,6 +463,16 @@ test("a tap puts the caret where it is, and two select the word", async ({ scree
   await line.doubleTap();
   await tauri.press("Y");
   expect(await tauri.evalJs(`document.querySelector("#line").value`)).toBe("aaaa Y cccc");
+});
+
+test("elements have the name and the role they have in a browser", async ({ screen, tauri }) => {
+  await tauri.evalJs(SHOW_FRAGMENTS);
+  for (const [, role, name] of FOUND) {
+    await expect(screen.getByRole(role as never, name, { exact: true })).toHaveCount(1);
+  }
+  for (const [, role, name] of ABSENT) {
+    await expect(screen.getByRole(role as never, name, { exact: true })).toHaveCount(0);
+  }
 });
 
 // What a real Enter does in a WKWebView, for each focused input and its form.

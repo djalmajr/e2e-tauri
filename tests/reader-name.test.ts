@@ -37,6 +37,93 @@ test("a name from content leaves out what is hidden from screen readers", () => 
   expect(nodes.find(({ role }) => role === "button")?.name).toBe("Salvar tudo");
 });
 
+describe("names and roles, as a browser gives them", () => {
+  const read = (...els: FakeEl[]) => {
+    for (const el of els) env.document.body.append(el);
+    const { nodes } = evalInFakeDom<{ nodes: { role?: string; name?: string }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+    return nodes.map(({ role, name }) => [role, name]);
+  };
+  const el = (tag: string, attrs: Record<string, string> = {}, text = "") => {
+    const made = new FakeEl(tag, env.log, { attrs });
+    if (text !== "") made.appendText(text);
+    return made;
+  };
+  const inside = (parent: FakeEl, ...parts: FakeEl[]) => {
+    for (const part of parts) parent.append(part);
+    return parent;
+  };
+
+  test("a password is never part of a name", () => {
+    const field = el("input", { type: "password" });
+    field.value = "hunter2";
+    const named = el("input", { type: "password", "aria-label": "Secret" });
+    named.value = "hunter2";
+    expect(read(inside(el("button", {}, "Show "), field), inside(el("button", {}, "Hide "), named))).toEqual([
+      ["button", "Show"],
+      ["button", "Hide Secret"],
+    ]);
+  });
+
+  test("a button takes the name of the image in it, and buttons of forms have one", () => {
+    expect(
+      read(
+        inside(el("button"), el("img", { alt: "Trash" })),
+        el("input", { type: "submit" }),
+        el("input", { type: "reset" }),
+        el("input", { type: "image", alt: "Find" }),
+        el("input", { type: "submit", value: "Go" }),
+      ).map(([, name]) => name),
+    ).toEqual(["Trash", "Submit", "Reset", "Find", "Go"]);
+  });
+
+  test("a textarea that was emptied adds nothing, whatever it began with", () => {
+    const area = el("textarea", {}, "At first");
+    area.value = "";
+    expect(read(inside(el("button", {}, "Note "), area))).toEqual([["button", "Note"]]);
+  });
+
+  test("the first role that exists counts, whatever its case", () => {
+    expect(read(el("div", { role: "foo BUTTON" }, "One"), el("h1", { role: "foo" }, "Two"))).toEqual([
+      ["button", "One"],
+      ["heading", "Two"],
+    ]);
+  });
+
+  test("an element that the page made odd does not cost the read", () => {
+    const labelled = Object.assign(el("input", { title: "One" }), { labels: [null] });
+    const chosen = Object.assign(el("select"), { options: null });
+    const holes = Object.assign(el("select"), { options: [null] });
+    const thrown = el("input");
+    Object.defineProperty(thrown, "labels", {
+      get: () => {
+        throw new Error("odd");
+      },
+    });
+    expect(read(labelled, inside(el("button", {}, "Two "), chosen, holes), thrown, el("button", {}, "Three"))).toEqual([
+      ["textbox", "One"],
+      ["button", "Two"],
+      ["textbox", undefined],
+      ["button", "Three"],
+    ]);
+  });
+
+  test("presentation does not hide what takes the focus or has a name", () => {
+    expect(
+      read(
+        el("button", { role: "presentation" }, "One"),
+        el("h1", { role: "none", "aria-label": "Two" }),
+        el("h1", { role: "none", tabindex: "0" }, "Three"),
+        el("h1", { role: "none" }, "Four"),
+      ),
+    ).toEqual([
+      ["button", "One"],
+      ["heading", "Two"],
+      ["heading", "Three"],
+      ["none", undefined],
+    ]);
+  });
+});
+
 test("elements have the role HTML gives them", () => {
   const roles = {
     output: "status",
