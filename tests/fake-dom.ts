@@ -291,6 +291,8 @@ export class FakeEl {
   padding = 0;
   /** A dialog opened with `showModal()`. */
   modal = false;
+  /** An element opened with `showPopover()`. */
+  popoverOpen = false;
   /** The boxes of an element broken over several lines; one box by default. */
   clientRects: Array<{ x: number; y: number; width: number; height: number }> | undefined;
   readonly dispatched: FakeEvent[] = [];
@@ -544,6 +546,7 @@ export class FakeEl {
 
   matches(selector: string): boolean {
     if (selector === ":modal") return this.modal;
+    if (selector === ":popover-open") return this.popoverOpen;
     if (selector !== ":disabled") throw new Error(`not modeled: ${selector}`);
     return this.disabled || this.closest("fieldset")?.disabled === true;
   }

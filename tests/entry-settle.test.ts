@@ -161,6 +161,26 @@ describe("entry transitions are not read as hidden", () => {
     expect(names).toContain("Always Visible");
   });
 
+  for (const state of ["popoverOpen", "modal"] as const) {
+    test(`what is in the top layer (${state}) is read inside an opacity-0 element`, () => {
+      const wrap = env.document.body.append(new FakeEl("div", env.log, { opacity: "0" }));
+      wrap.append(menuItem("Unseen"));
+      const layer = wrap.append(new FakeEl("div", env.log)).append(new FakeEl("div", env.log));
+      layer[state] = true;
+      layer.append(menuItem("Open"));
+      layer.append(new FakeEl("div", env.log, { opacity: "0" })).append(menuItem("Unseen inside"));
+      wrap.append(menuItem("Unseen after"));
+      env.document.body.append(menuItem("Always Visible"));
+      expect(readNames()).toEqual(["Open", "Always Visible"]);
+
+      layer[state] = false;
+      expect(readNames()).toEqual(["Always Visible"]);
+      layer[state] = true;
+      env.document.documentElement.opacity = "0";
+      expect(readNames()).toEqual(["Open"]);
+    });
+  }
+
   test("a transform-only transition on an opacity-0 element stays hidden", () => {
     const wrap = new FakeEl("div", env.log, {
       opacity: "0",
