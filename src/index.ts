@@ -60,9 +60,23 @@ const reopenScript = (address: string): string =>
   catch (e) { location.replace(address); if (loadsNothing) location.reload(); }
   return 'reloading'; })()`;
 
-/** Storage wipe run before the reload of `session.reset` and `resetOnStart`. */
-const CLEAR_STORAGE_SCRIPT =
-  "try { localStorage.clear(); } catch (e) {} try { sessionStorage.clear(); } catch (e) {}";
+/**
+ * Storage wipe of `session.reset` and `resetOnStart`, sent with the page's mark.
+ * The page keeps running until the next one arrives, and can save its state
+ * again meanwhile or as it leaves. These events are its last, and listeners
+ * added last run last. All three are needed: Chromium is retiring `unload`.
+ * If this reload fails, the mark of the next one ends the wipe.
+ */
+const CLEAR_STORAGE_SCRIPT = `(() => {
+    const mark = window.__e2eTauriPageMark;
+    const wipe = () => {
+      if (window.__e2eTauriPageMark !== mark) return;
+      try { localStorage.clear(); } catch (e) {}
+      try { sessionStorage.clear(); } catch (e) {}
+    };
+    wipe();
+    for (const last of ['pagehide', 'visibilitychange', 'unload']) addEventListener(last, wipe);
+  })();`;
 
 export type {
   TauriAfterReadyContext,
@@ -334,7 +348,7 @@ export function tauri(
   let site: unknown;
 
   const reloadAndWait = async (
-    prepareScript: string,
+    afterMark: string,
     bounds: Bounds,
   ): Promise<void> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -342,7 +356,7 @@ export function tauri(
     // completion value, so confirm the mark by reading it back.
     try {
       await askPage(
-        `${prepareScript} window.__e2eTauriPageMark = ${JSON.stringify(token)}; 'marked'`,
+        `window.__e2eTauriPageMark = ${JSON.stringify(token)}; ${afterMark} 'marked'`,
         bounds,
       );
     } catch (err) {

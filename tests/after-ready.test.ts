@@ -385,6 +385,96 @@ describe("the address of restart and reset", () => {
   });
 });
 
+describe("the storage a reset clears", () => {
+  const LAST_EVENTS = ["beforeunload", "pagehide", "visibilitychange", "unload"];
+
+  /** A page that saves its state all the time, and once more on `event`. */
+  const savingPage = (event: string) => {
+    const page = new EventTarget();
+    const storages = [new Map<string, string>(), new Map<string, string>()] as const;
+    const save = () => storages.forEach((storage) => storage.set("tab", "old"));
+    save();
+    page.addEventListener(event, save);
+    return {
+      stored: () => storages.flatMap((storage) => [...storage.values()]),
+      save,
+      run: (script: string) =>
+        new Function(
+          "window", "history", "location", "localStorage", "sessionStorage", "addEventListener",
+          script,
+        )(
+          page,
+          { replaceState: () => {} },
+          { href: "app://localhost/", reload: () => {} },
+          ...storages,
+          page.addEventListener.bind(page),
+        ),
+      leave: (last = LAST_EVENTS) => {
+        for (const type of last) page.dispatchEvent(new Event(type));
+      },
+    };
+  };
+
+  /** What `restart` or `reset` runs in the page until the next one arrives. */
+  const scriptsOf = async (...kinds: Array<"restart" | "reset">) => {
+    const { port, scripts } = startFakeBridge();
+    const engine = engineWith(port, undefined);
+    await engine.init!(info());
+    const before = scripts.length;
+    for (const kind of kinds) await engine.session![kind]!({} as never);
+    return scripts.slice(before);
+  };
+
+  const storedAfter = async (kind: "restart" | "reset", event: string, last = LAST_EVENTS) => {
+    const page = savingPage(event);
+    for (const script of await scriptsOf(kind)) {
+      page.run(script);
+      page.save(); // The page goes on, also after it asked for the next one.
+    }
+    page.leave(last);
+    return page.stored();
+  };
+
+  // Mutation captured: clearing only before the reload, or dropping one event.
+  for (const event of LAST_EVENTS) {
+    test(`reset clears what the old page saves on ${event}`, async () => {
+      expect(await storedAfter("reset", event)).toEqual([]);
+    });
+  }
+
+  // Chromium is retiring `unload`, so the events before it have to be enough.
+  for (const count of [2, 3]) {
+    const last = LAST_EVENTS.slice(0, count);
+    test(`reset clears it when the page ends with ${last.at(-1)}`, async () => {
+      expect(await storedAfter("reset", last.at(-1)!, last)).toEqual([]);
+    });
+  }
+
+  // Mutation captured: clearing on restart too.
+  test("restart keeps it", async () => {
+    expect(await storedAfter("restart", "pagehide")).toEqual(["old", "old"]);
+  });
+
+  // Mutation captured: a wipe that outlives a reset whose reload failed.
+  test("restart keeps it after a reset that loaded nothing", async () => {
+    const page = savingPage("pagehide");
+    for (const script of await scriptsOf("reset", "restart")) page.run(script);
+    page.save();
+    page.leave();
+    expect(page.stored()).toEqual(["old", "old"]);
+  });
+
+  // Mutation captured: wiping only in the reload, whose answer nobody checks.
+  test("the storage is clear before the mark is read back", async () => {
+    const page = savingPage("pagehide");
+    const scripts = await scriptsOf("reset");
+    const readBack = scripts.indexOf("window.__e2eTauriPageMark || null");
+    expect(readBack).toBeGreaterThan(0);
+    for (const script of scripts.slice(0, readBack)) page.run(script);
+    expect(page.stored()).toEqual([]);
+  });
+});
+
 // Mutation captured: not looking at the run's signal after the last words.
 test("cancelling the run while a late hook has its last words reports CANCELLED", async () => {
   const run = new AbortController();
