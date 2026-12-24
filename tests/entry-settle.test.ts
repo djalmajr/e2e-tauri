@@ -195,15 +195,16 @@ describe("entry transitions are not read as hidden", () => {
     expect(readNames()).toEqual(["Open"]);
   });
 
-  for (const opacity of ["0", "1"]) {
-    test(`a read cut deep in an element of opacity ${opacity} is ${opacity === "0" ? "complete" : "incomplete"}`, () => {
-      let el = env.document.body.append(new FakeEl("div", env.log, { opacity }));
-      for (let depth = 0; depth < 60; depth++) el = el.append(new FakeEl("div", env.log));
-      el.append(menuItem("Deep"));
+  for (const [opacities, truncated] of [[["0"], false], [["1"], true], [["1", "0"], true]] as const) {
+    test(`a read cut deep in elements of opacity ${opacities.join(" and ")} is ${truncated ? "incomplete" : "complete"}`, () => {
+      for (const opacity of opacities) {
+        let el = env.document.body.append(new FakeEl("div", env.log, { opacity }));
+        for (let depth = 0; depth < 60; depth++) el = el.append(new FakeEl("div", env.log));
+        el.append(menuItem("Deep"));
+      }
       env.document.body.append(menuItem("Always Visible"));
       expect(readNames()).toEqual(["Always Visible"]);
-      const { truncated } = evalInFakeDom<{ truncated: boolean }>(`${READER_SOURCE}({nodeCap: 800})`);
-      expect(truncated).toBe(opacity === "1");
+      expect(evalInFakeDom<object>(`${READER_SOURCE}({nodeCap: 800})`)).toMatchObject({ truncated });
     });
   }
 
