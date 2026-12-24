@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SpawnLifecycle } from "../src/lifecycle.ts";
+import { ManagedApp, type ManagedAppOptions } from "../src/managed-app.ts";
 import { ProcessGroup } from "../src/process-group.ts";
-import { sleep } from "../src/teardown.ts";
+import { isPortFree, sleep } from "../src/teardown.ts";
 
 /** What only Windows does. The other files about processes need Unix. */
 
@@ -16,6 +17,13 @@ const PARENT = `
   setInterval(() => {}, 1000);
 `;
 const ARGS = ["-e", PARENT];
+const port = 9431;
+/** The same, answering on the port as the bridge of an app does. */
+const APP = `
+  require("node:net").createServer().listen(${port}, "127.0.0.1", () =>
+    console.log("[MCP][WS_SERVER][INFO] WebSocket server listening on: 127.0.0.1:${port}"));
+  ${PARENT}
+`;
 
 const env = Object.fromEntries(
   Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
@@ -37,10 +45,41 @@ async function waitFor(done: () => boolean, timeoutMs = 10_000): Promise<boolean
 }
 
 const pids: number[] = [];
+const dirs: string[] = [];
 
 afterEach(() => {
   for (const pid of pids.splice(0)) if (isAlive(pid)) process.kill(pid);
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "tauri-windows-"));
+  dirs.push(dir);
+  return dir;
+}
+
+function manage(app: Pick<ManagedAppOptions["app"], "build">): ManagedApp {
+  const projectRoot = tempDir();
+  return new ManagedApp({
+    app: { command: process.execPath, args: ["-e", APP], ...app },
+    projectRoot,
+    runDir: join(projectRoot, "run"),
+    bridgePort: port,
+    startTimeoutMs: 15_000,
+    finishTimeoutMs: 5_000,
+  });
+}
+
+/** The PID that a process running PARENT wrote to the log. Both must be alive. */
+async function childOf(pid: number | undefined, logPath: string): Promise<number> {
+  const found = () => (existsSync(logPath) ? /child (\d+)/.exec(readFileSync(logPath, "utf8")) : null);
+  await waitFor(() => found() !== null);
+  const child = Number(found()?.[1]);
+  const both = pid === undefined ? [child] : [pid, child];
+  pids.push(...both);
+  expect(both.map(isAlive)).toEqual(both.map(() => true));
+  return child;
+}
 
 async function openParent(): Promise<{ group: ProcessGroup; child: number }> {
   let output = "";
@@ -83,25 +122,46 @@ describe.skipIf(process.platform !== "win32")("on Windows", () => {
   }, 30_000);
 
   test("a launch command is ended with what it started", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tauri-windows-"));
-    try {
-      const lifecycle = new SpawnLifecycle({
-        command: process.execPath,
-        args: ARGS,
-        logFile: join(dir, "run.log"),
-        readyMarker: "ready",
-        startTimeoutMs: 10_000,
-        finishTimeoutMs: 5_000,
-      });
-      const { pid, logPath } = await lifecycle.start();
-      pids.push(pid);
-      await waitFor(() => /child \d+/.test(readFileSync(logPath, "utf8")));
-      const child = Number(/child (\d+)/.exec(readFileSync(logPath, "utf8"))![1]);
-      pids.push(child);
-      await lifecycle.finish();
-      expect(await waitFor(() => !isAlive(pid) && !isAlive(child))).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const lifecycle = new SpawnLifecycle({
+      command: process.execPath,
+      args: ARGS,
+      logFile: join(tempDir(), "run.log"),
+      readyMarker: "ready",
+      startTimeoutMs: 10_000,
+      finishTimeoutMs: 5_000,
+    });
+    const { pid, logPath } = await lifecycle.start();
+    const child = await childOf(pid, logPath);
+    await lifecycle.finish();
+    expect(await waitFor(() => !isAlive(pid) && !isAlive(child))).toBe(true);
+  }, 30_000);
+
+  test("the app opens after its build, and finish ends it with what it started", async () => {
+    const managed = manage({ build: [{ command: process.execPath, args: ["-e", "console.log('built')"] }] });
+    const { pid, logPath } = await managed.start();
+    const child = await childOf(pid, logPath);
+    expect(readFileSync(logPath, "utf8")).toStartWith("built");
+    expect(await isPortFree("127.0.0.1", port)).toBe(false);
+    await managed.finish();
+    expect([pid, child].map(isAlive)).toEqual([false, false]);
+    expect(await isPortFree("127.0.0.1", port)).toBe(true);
+  }, 30_000);
+
+  test("a script such as npm runs through cmd", async () => {
+    const managed = manage({ build: [{ command: "cmd", args: ["/c", "npm", "--version"] }] });
+    const { pid, logPath } = await managed.start();
+    await childOf(pid, logPath);
+    expect(readFileSync(logPath, "utf8")).toMatch(/^\d+\.\d+\.\d+/);
+    await managed.finish();
+  }, 30_000);
+
+  test("a start cancelled during the build ends the build with what it started", async () => {
+    const managed = manage({ build: [{ command: process.execPath, args: ARGS }] });
+    const cancel = new AbortController();
+    const started = managed.start(cancel.signal).catch((error: Error) => error.message);
+    const child = await childOf(undefined, managed.logPath);
+    cancel.abort();
+    expect(await started).toContain("cancelled while running build[0]");
+    expect(await waitFor(() => !isAlive(child))).toBe(true);
   }, 30_000);
 });

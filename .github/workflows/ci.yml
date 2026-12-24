@@ -28,7 +28,8 @@ jobs:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun run test
+      # Three files start processes in ways that only Unix has.
+      - run: bun run ${{ runner.os == 'Windows' && 'test:windows' || 'test' }}
       - run: bun run build
 
   example:
@@ -75,8 +76,12 @@ jobs:
         run: ${{ matrix.display }} bun run test:example
         env:
           E2E_TAURI_MODE: launch
+      - name: No app is left open
+        if: always() && runner.os == 'Windows'
+        run: if (Get-Process e2e-tauri-notes -ErrorAction SilentlyContinue) { throw "the app is still open" }
       - name: Show the end of each run.log
         if: failure()
+        shell: bash
         run: |
           if [ -d examples/minimal/.tmp/e2e-tauri ]; then
             find examples/minimal/.tmp/e2e-tauri -name run.log -exec tail -n 100 {} +

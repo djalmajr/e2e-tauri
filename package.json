@@ -17,6 +17,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "bun test tests",
+    "test:windows": "bun test tests --path-ignore-patterns=\"**/{process-group,managed-app,lifecycle}.test.ts\"",
     "test:example": "e2e run --config examples/minimal/e2e.config.ts",
     "typecheck": "tsc --noEmit",
     "typecheck:example": "tsc -p examples/minimal"

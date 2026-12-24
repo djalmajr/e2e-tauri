@@ -24,7 +24,7 @@ Every change to the package, the example or the CI. It adds to the review of the
 1. (required) `bun run typecheck` passes.
 2. (required) `bun run test` passes, and no process it started is left.
 3. (required) `bun run build && bun run typecheck:example` passes.
-4. (required) `bun run test:example` passes on macOS and Linux, and port 9423 is free afterwards. CI runs it in the `app` and `launch` modes.
+4. (required) `bun run test:example` passes on macOS, Linux and Windows, and port 9423 is free afterwards. CI runs it in the `app` and `launch` modes.
 5. (required) Each rule the change adds has a test that fails without it.
 6. When `resetOnStart` or the connection changes: the example passes with `E2E_TAURI_MODE=attach`, on an app whose dark theme was on before the run. Only this mode proves `resetOnStart`: the others open an incognito window that has nothing to clear.
 7. When opening or closing the app changes: interrupt a run with Ctrl-C, and close the terminal of another. The app closes and port 9423 is free both times.
@@ -45,6 +45,7 @@ The overall result is the worst of the items, in this order: FAIL, BLOCKED, NOT 
 
 ## What this does not prove
 
-- Windows: nothing runs there.
+- Windows, by hand: CI runs the example and most unit tests there. Three files of tests need Unix, and `tests/windows.test.ts` stands for them.
+- Windows on ARM: tried only without an app.
 - Apps other than the example: large pages, several windows or a dev server on `ports`.
 - Versions of `e2e` or of the plugin other than the ones locked here.
