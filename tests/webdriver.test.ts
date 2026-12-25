@@ -97,6 +97,7 @@ describe("a script sent to the page", () => {
     expect(await client.evalJs("1 + 1; ")).toBe(2);
     expect(await client.evalJs("({ a: [1, null] }) // why")).toEqual({ a: [1, null] });
     expect(await client.evalJs("Promise.resolve('later')")).toBe("later");
+    expect(await client.evalJs("({ then: (done) => done(9) })")).toBe(9); // A library's own kind.
     expect(await client.evalJs("const n = 1; n")).toBeNull();
     expect(await client.evalJs("undefined")).toBeNull();
     client.close();

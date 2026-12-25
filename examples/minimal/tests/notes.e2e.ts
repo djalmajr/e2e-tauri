@@ -107,6 +107,18 @@ test("scripts sent together each get their own answer", async ({ tauri }) => {
   expect(answers.map((answer) => (answer as [number])[0])).toEqual(numbers);
 });
 
+test("a script that sends its own page away gives its answer first", async ({ tauri }) => {
+  for (let times = 1; times <= 5; times++) {
+    const answer = await tauri.evalJs(`(() => {
+      const times = Number(sessionStorage.getItem("times")) + 1;
+      sessionStorage.setItem("times", times);
+      location.reload();
+      return times;
+    })()`);
+    expect(answer).toBe(times);
+  }
+});
+
 // On macOS, WebKit often loses this answer, and the plugin sends the script again.
 test("a script that loads the page again before it answers happens once", async ({ tauri }) => {
   const answer = await tauri
