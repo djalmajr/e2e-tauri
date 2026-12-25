@@ -120,7 +120,7 @@ app.run(|_, _| {});
 
 ### The bridge instead
 
-An app that cannot move to Tauri 2.13 can use [`tauri-plugin-mcp-bridge`](https://crates.io/crates/tauri-plugin-mcp-bridge) 0.13. The engine tries WebDriver first and the bridge next, so nothing changes in the configuration or in the tests. In place of steps 1 and 2:
+An app that cannot move to Tauri 2.13 can use [`tauri-plugin-mcp-bridge`](https://crates.io/crates/tauri-plugin-mcp-bridge) 0.13. The engine tries WebDriver first and the bridge next, so nothing changes in the configuration or in the tests. In step 4, read `TAURI_MCP_BRIDGE_PORT` instead of `TAURI_WEBDRIVER_PORT`. In place of steps 1 and 2:
 
 - Add `tauri-plugin-mcp-bridge = "0.13"` to `[dependencies]`, and register it:
 
@@ -295,7 +295,7 @@ afterReady: async ({ invoke }) => {
 
 - **"port … is already in use":** a test app is still open, or another program uses the port. Close it, or set another `bridgePort`.
 - **"title is … expected …":** the app was built without `tauri.e2e.conf.json`, or your code changes the title when it starts.
-- **"window.title not allowed":** the window has no `"core:default"` in the permissions of its capability file.
+- **"window.… not allowed":** the window has no `"core:default"` in the permissions of its capability file.
 - **"the bridge listens on 0.0.0.0":** set `.bind_address("127.0.0.1")`.
 - **"not ready within …":** a build or the app's start took too long, and the message says which. Read `run.log`. If it was waiting for an app that is open, the plugin is not registered or uses another port.
 - **On Linux without a desktop, such as in CI, the app takes many seconds to open each window:** Tauri asks the system for its theme, and nothing answers. Run the tests with `dbus-run-session -- xvfb-run -a npx e2e run`.

@@ -455,7 +455,7 @@ ${UP}${HOLD}`,
 describe("a WebDriver server", () => {
   test("that answers is readiness, with nothing printed", async () => {
     const { prepare, finish } = openEngine(
-      python("app", `time.sleep(0.5)\n${WEBDRIVER}open("up", "w").close()\n${HOLD}`),
+      python("app", `time.sleep(0.5)\nopen("up", "w").close()\n${WEBDRIVER}${HOLD}`),
     );
     await prepare();
     expect(existsSync(join(root, "up"))).toBe(true);
@@ -470,6 +470,26 @@ describe("a WebDriver server", () => {
     const outcome = await Promise.resolve(prepare()).then(() => null, (err: Error) => err);
     await finish();
     expect(outcome).toBeNull();
+  }, 20_000);
+
+  test("may come a moment after the bridge says it is on another port", async () => {
+    const { prepare, finish } = openEngine(
+      python("app", `print(line("127.0.0.1", int(os.environ["TAURI_WEBDRIVER_PORT"]) + 1), flush=True)\ntime.sleep(1)\n${WEBDRIVER}${HOLD}`),
+    );
+    const outcome = await Promise.resolve(prepare()).then(() => null, (err: Error) => err);
+    await finish();
+    expect(outcome).toBeNull();
+  }, 20_000);
+
+  test("does not hide a bridge that opens to the network later", async () => {
+    const { logs, prepare, finish } = openEngine(
+      python("app", `${WEBDRIVER}time.sleep(1)\nprint(line("0.0.0.0", port + 1), flush=True)\nopen("said", "w").close()\n${HOLD}`),
+    );
+    await prepare();
+    expect(await waitUntil(() => existsSync(join(root, "said")))).toBe(true);
+    await waitUntil(() => logs.length > 1, 2_000);
+    await finish();
+    expect(logs.join("\n")).toContain('bind_address("127.0.0.1")');
   }, 20_000);
 
   test("does not excuse a bridge open to the network", async () => {

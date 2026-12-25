@@ -135,6 +135,7 @@ describe("a script sent to the page", () => {
     for (const { port } of [said, mute]) {
       const client = await connect(port);
       expect(await refusal(client.evalJs("1", 100))).toBeInstanceOf(BridgeTimeoutError);
+      expect(await refusal(client.invoke("save", {}, 100))).toBeInstanceOf(BridgeTimeoutError);
       client.close();
     }
   });
@@ -158,24 +159,29 @@ describe("a script sent to the page", () => {
     while (asked.length < 2) await Bun.sleep(5);
     client.close();
     expect(client.closed).toBe(true);
-    expect((await waiting)).toBeInstanceOf(BridgeError);
+    const error = await waiting;
+    expect(error).toBeInstanceOf(BridgeError);
+    expect(error).not.toBeInstanceOf(BridgeTimeoutError);
+    expect(error.message).toContain("abort");
     expect((await refusal(client.evalJs("2"))).message).toContain("closed");
     expect(asked.length).toBe(2);
   });
 });
 
-describe("a script the plugin runs twice", () => {
+describe("a script the plugin sends twice", () => {
+  const TAP = "window.taps = (window.taps || 0) + 1";
   for (const [name, script, outcome] of [
-    ["that answers", "(() => { window.taps = (window.taps || 0) + 1; return window.taps; })()", { json: "1" }],
-    ["that fails", "(() => { window.taps = (window.taps || 0) + 1; throw new Error('no'); })()", { failed: "no" }],
+    ["that answers", TAP, { json: "1" }],
+    ["that fails", `(() => { ${TAP}; throw new Error('no'); })()`, { failed: "no" }],
   ] as const) {
     test(`${name} has its effect once, and gives the same outcome`, async () => {
       const { window, ask } = page();
-      const text = pageScript(script, "one");
+      expect(await ask(pageScript(script, "one", null))).toEqual({ ok: true, value: { page: "one" } });
+      const text = pageScript(script, "two", "one");
       expect(await ask(text)).toEqual({ ok: true, value: outcome });
       expect(await ask(text)).toEqual({ ok: true, value: outcome });
       expect(window.taps).toBe(1);
-      await ask(pageScript(script, "two"));
+      await ask(pageScript(script, "three", "one"));
       expect(window.taps).toBe(2);
     });
   }
@@ -183,28 +189,88 @@ describe("a script the plugin runs twice", () => {
   test("each script the client sends is one of its own", async () => {
     const { port, window } = startServer();
     const client = await connect(port);
-    for (let sent = 0; sent < 2; sent++) await client.evalJs("window.taps = (window.taps || 0) + 1");
+    for (let sent = 0; sent < 2; sent++) await client.evalJs(TAP);
     client.close();
     expect(window.taps).toBe(2);
   });
 
-  test("the page keeps the last outcomes, not all", async () => {
+  test("the page keeps the last outcomes, and any script still running", async () => {
     const { window, ask } = page();
-    for (let id = 0; id < 60; id++) await ask(pageScript("1", String(id)));
-    expect((window.__e2eTauriRuns as Map<string, unknown>).size).toBe(50);
+    await ask(pageScript("1", "first", null));
+    const slow = pageScript(`(${TAP}, new Promise((done) => (window.end = done)))`, "slow", "first");
+    const waiting = ask(slow);
+    for (let id = 0; id < 250; id++) await ask(pageScript("1", String(id), "first"));
+    const again = ask(slow);
+    (window.end as (value: string) => void)("over");
+    const outcome = { ok: true, value: { json: '"over"' } };
+    expect(await Promise.all([waiting, again])).toEqual([outcome, outcome]);
+    expect(window.taps).toBe(1);
+    expect((window.__e2eTauriPage as { runs: Map<string, unknown> }).runs.size).toBe(200);
   });
 
   test("the script sees the names of the page, not those of the guard", async () => {
     const { ask } = page();
-    const names = "[typeof id, typeof run, typeof runs, typeof script, typeof say]";
-    expect(await ask(pageScript(names, "one"))).toEqual({
+    await ask(pageScript("1", "one", null));
+    const names = "[typeof id, typeof run, typeof page, typeof knownPage, typeof script, typeof say]";
+    expect(await ask(pageScript(names, "two", "one"))).toEqual({
       ok: true,
-      value: { json: JSON.stringify(Array(5).fill("undefined")) },
+      value: { json: JSON.stringify(Array(6).fill("undefined")) },
     });
   });
 
   test("a body keeps the comment at its end away from what follows", () => {
     expect(asyncBody("1 // one")).toBe("return (1 // one\n);");
+  });
+
+  /** A server whose page loads again: what it gives to the script `TAP` is up to `load`. */
+  const reloading = async (load: (body: any, next: ReturnType<typeof page>) => Answer) => {
+    const next = page();
+    let loaded = false;
+    const server = startServer((what, body) => {
+      if (what !== "POST /wdio/eval") return undefined;
+      if (!loaded && !body.script.includes(TAP)) return undefined;
+      if (loaded) return answerOf(next, body);
+      loaded = true;
+      return load(body, next);
+    });
+    const client = await connect(server.port);
+    await client.evalJs("1");
+    return { client, next, before: server };
+  };
+  const answerOf = async ({ ask }: ReturnType<typeof page>, body: any) =>
+    Response.json({ value: ((await ask(body.script)) as { value: unknown }).value });
+
+  test("does not run in the page that loads before the first answer", async () => {
+    // What the plugin does on macOS: the answer is lost, and it tries again.
+    const { client, next, before } = await reloading(async (body, page) => {
+      new Function("window", "done", `(function () { ${body.script} }).apply(null, [done]);`)(before.window, () => {});
+      await Bun.sleep(750);
+      return answerOf(page, body);
+    });
+    const error = await refusal(client.evalJs(TAP));
+    expect(error).toBeInstanceOf(BridgeTimeoutError); // It may have happened, and it did.
+    expect({ before: before.window.taps, next: next.window.taps }).toEqual({ before: 1, next: undefined });
+    // What is sent from now on is for the new page.
+    expect(await client.evalJs(TAP)).toBe(1);
+    client.close();
+  });
+
+  test("runs in a page that has just loaded, when it is the first to see it", async () => {
+    const { client, next, before } = await reloading((body, page) => answerOf(page, body));
+    expect(await client.evalJs(TAP)).toBe(1);
+    client.close();
+    expect({ before: before.window.taps, next: next.window.taps }).toEqual({ before: undefined, next: 1 });
+  });
+
+  test("gives up on a page that keeps loading, within its time", async () => {
+    const { port, asked } = startServer((what) =>
+      what === "POST /wdio/eval" ? Response.json({ value: { page: crypto.randomUUID() } }) : undefined,
+    );
+    const client = await connect(port);
+    expect(await refusal(client.evalJs("1", 300))).toBeInstanceOf(BridgeTimeoutError);
+    client.close();
+    // The real server takes no time below zero.
+    expect(asked.slice(1).filter(({ body }) => body.timeout_ms <= 0)).toEqual([]);
   });
 });
 

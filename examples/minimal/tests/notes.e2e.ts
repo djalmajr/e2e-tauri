@@ -107,6 +107,20 @@ test("scripts sent together each get their own answer", async ({ tauri }) => {
   expect(answers.map((answer) => (answer as [number])[0])).toEqual(numbers);
 });
 
+// On macOS, WebKit often loses this answer, and the plugin sends the script again.
+test("a script that loads the page again before it answers happens once", async ({ app, tauri }) => {
+  const answer = await tauri
+    .evalJs(`(async () => {
+      sessionStorage.setItem("times", Number(sessionStorage.getItem("times")) + 1);
+      location.reload();
+      await new Promise(() => {});
+    })()`)
+    .then(() => "answered", () => "none");
+  expect(answer).toBe("none");
+  expect(await tauri.evalJs('sessionStorage.getItem("times")')).toBe("1");
+  await app.clearState(); // The page that loaded has no workspace open.
+});
+
 // The page can be a title bar shorter than the size asked for, so what counts is
 // how much it changes.
 test("resize changes the window, and the page follows", async ({ tauri }) => {

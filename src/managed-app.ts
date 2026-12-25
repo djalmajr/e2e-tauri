@@ -78,6 +78,9 @@ const BUILD_LEFTOVERS = { termTimeoutMs: 5_000, killTimeoutMs: 2_000 };
 const CONFIRM_POLL_MS = 100;
 /** For an app that is still opening, and so may be slow to answer. */
 const ANSWER_MS = 1_000;
+/** For WebDriver to answer in an app whose bridge is on another port. */
+const OTHER_PORT_MS = 2_000;
+const LOOPBACK = "127.0.0.1";
 const BRIDGE_LINE = /WebSocket server listening on: (.+):(\d+)$/;
 
 /** Rejects once the start is out of time or cancelled. */
@@ -238,34 +241,37 @@ export class ManagedApp {
     line: Promise<LifecyclePort>,
     until: Until,
   ): Promise<void> {
-    let bridge: LifecyclePort | undefined;
-    void line.then((address) => (bridge = address));
+    const { bridgePort } = this.#options;
+    const seen: { bridge?: LifecyclePort; at: number } = { at: 0 };
+    void line.then((bridge) => {
+      Object.assign(seen, { bridge, at: performance.now() });
+      if (this.#ready && bridge.host !== LOOPBACK) this.#warn(openBridge(bridge));
+    });
     while (group.exited === null) {
-      const up = await until(this.#answers(bridge));
+      const { bridge } = seen;
+      const up =
+        bridge?.port === bridgePort
+          ? (await until(probePort(bridge))) === "open"
+          : await until(answersWebDriver(LOOPBACK, bridgePort, ANSWER_MS));
+      // Also with WebDriver up, and when the line came during the question.
+      if (seen.bridge !== undefined && seen.bridge.host !== LOOPBACK) {
+        throw new SpawnError(openBridge(seen.bridge));
+      }
       if (up && group.exited === null) return;
+      // In an app with both plugins, the bridge can be the first to speak.
+      if (
+        bridge !== undefined &&
+        bridge.port !== bridgePort &&
+        performance.now() - seen.at > OTHER_PORT_MS
+      ) {
+        throw new SpawnError(
+          `the bridge listens on ${formatPorts([bridge])}, not on port ${bridgePort}, where no WebDriver server answers: the app must pass ${BRIDGE_PORT_VARIABLE} to the bridge's base_port`,
+        );
+      }
       await until(settlesWithin(group.exit, CONFIRM_POLL_MS));
     }
     throw new SpawnError(
       `the app exited before its WebDriver server or bridge was up (${describeExit(await group.exit)})`,
-    );
-  }
-
-  /** Whether the app can be driven. A bridge that says it is wrong is refused. */
-  async #answers(bridge: LifecyclePort | undefined): Promise<boolean> {
-    const { bridgePort } = this.#options;
-    const askWebDriver = () => answersWebDriver("127.0.0.1", bridgePort, ANSWER_MS);
-    if (bridge === undefined) return askWebDriver();
-    const address = formatPorts([bridge]);
-    if (bridge.host !== "127.0.0.1") {
-      throw new SpawnError(
-        `the bridge listens on ${address}: it runs JavaScript for whoever connects, so the app must use bind_address("127.0.0.1")`,
-      );
-    }
-    if (bridge.port === bridgePort) return (await probePort(bridge)) === "open";
-    // In an app with both plugins, the bridge leaves a port in use for the next.
-    if (await askWebDriver()) return true;
-    throw new SpawnError(
-      `the bridge listens on ${address}, not on port ${bridgePort}: the app must pass ${BRIDGE_PORT_VARIABLE} to the plugin's base_port`,
     );
   }
 
@@ -375,8 +381,7 @@ export class ManagedApp {
     const ownExit = this.#group?.exited ?? null;
     if (ownExit !== null && this.#interrupted !== this.#group) {
       const warning = `tauri spawn finish: the app (pid ${pid}) had already exited on its own (${describeExit(ownExit)}); log: ${this.logPath}`;
-      this.#write(`\n${warning}\n`);
-      this.#options.onWarning?.(warning);
+      this.#warn(warning);
     }
     const outcome = await this.#terminate({
       termTimeoutMs: bounds.termMs,
@@ -393,6 +398,11 @@ export class ManagedApp {
       );
     }
     this.#release();
+  }
+
+  #warn(message: string): void {
+    this.#write(`\n${message}\n`);
+    this.#options.onWarning?.(message);
   }
 
   #write(text: string, keep = true): void {
@@ -419,6 +429,10 @@ export class ManagedApp {
     this.#removeHooks?.();
     this.#removeHooks = null;
   }
+}
+
+function openBridge(bridge: LifecyclePort): string {
+  return `the bridge listens on ${formatPorts([bridge])}: it runs JavaScript for whoever connects, so the app must use bind_address("127.0.0.1")`;
 }
 
 function describeExit({ code, signal }: ProcessExit): string {
