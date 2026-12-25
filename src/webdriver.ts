@@ -95,7 +95,7 @@ export class WebDriverClient implements PageClient {
     if (this.closed) throw new BridgeError("bridge client is closed");
     const limit = AbortSignal.timeout(timeoutMs);
     let response: Response;
-    let answer: { value?: unknown; error?: string };
+    let text: string;
     try {
       response = await fetch(this.#base + path, {
         method,
@@ -104,12 +104,19 @@ export class WebDriverClient implements PageClient {
           ? {}
           : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
       });
-      answer = (await response.json()) as typeof answer;
+      text = await response.text();
     } catch (err) {
       if (limit.aborted) {
         throw new BridgeTimeoutError(`webdriver timeout after ${timeoutMs}ms waiting for ${path}`);
       }
       throw new BridgeError(`webdriver ${path} failed: ${(err as Error).message}`);
+    }
+    let answer: { value?: unknown; error?: string };
+    try {
+      answer = JSON.parse(text) as typeof answer;
+    } catch {
+      // A request the server cannot read is refused in plain text.
+      throw new BridgeError(`webdriver ${path} answered ${response.status}: ${text}`);
     }
     if (response.ok) return answer.value;
     const value = answer.value as { error?: string; message?: string } | undefined;
@@ -200,7 +207,8 @@ export class WebDriverClient implements PageClient {
   /**
    * The endpoint takes the size of the whole window. The difference is what
    * Tauri says it is, as for the bridge: on macOS the page can be a title bar
-   * shorter than the inner size.
+   * shorter than the inner size. Without a window manager, as in Xvfb, the
+   * outer size can be the smaller one: then there is no frame.
    */
   async resize(width: number, height: number): Promise<void> {
     const session = await this.#inSession();
@@ -216,7 +224,10 @@ export class WebDriverClient implements PageClient {
     await this.#ask(
       "POST",
       `${session}/window/rect`,
-      { width: width + outer.width - inner.width, height: height + outer.height - inner.height },
+      {
+        width: width + Math.max(0, outer.width - inner.width),
+        height: height + Math.max(0, outer.height - inner.height),
+      },
       10_000,
     );
   }

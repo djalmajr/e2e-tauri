@@ -105,6 +105,18 @@ for (const [round, transport] of (["bridge", "webdriver", "webdriver", "bridge"]
     say("undefined, null, nested", await outcome(page.evalJs("[undefined, null, { a: [1.5, true] }]")));
     say("accents", await outcome(page.evalJs('"ação 🎄"')));
     say("focus", await outcome(page.evalJs("[document.hasFocus(), document.visibilityState]")));
+    const sizes = `(async () => {
+      const ask = (what) => window.__TAURI_INTERNALS__.invoke("plugin:window|" + what, { label: "main" });
+      const of = ({ width, height }) => width + "x" + height;
+      return "outer " + of(await ask("outer_size")) + ", inner " + of(await ask("inner_size"))
+        + ", scale " + (await ask("scale_factor")) + ", page " + innerWidth + "x" + innerHeight;
+    })()`;
+    say("sizes", await outcome(page.evalJs(sizes)));
+    for (const [width, height] of [[620, 540], [480, 640]] as const) {
+      say(`resize to ${width}x${height}`, await outcome(page.resize(width, height)));
+      await sleep(1_000);
+      say("sizes", await outcome(page.evalJs(sizes)));
+    }
     if (page instanceof WebDriverClient) {
       const png = Buffer.from(await page.screenshot(), "base64");
       const file = join(out, `${process.platform}-${process.arch}.png`);
