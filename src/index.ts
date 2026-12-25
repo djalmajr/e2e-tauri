@@ -13,7 +13,8 @@ import type {
   OperationContext,
   SemanticNode,
 } from "e2e/engine";
-import { BridgeTimeoutError, TauriBridgeClient } from "./bridge.ts";
+import { BridgeTimeoutError } from "./bridge.ts";
+import { connectPage } from "./connect.ts";
 import {
   assertE2eWindow,
   resolveTauriOptions,
@@ -23,6 +24,7 @@ import { SpawnLifecycle } from "./lifecycle.ts";
 import { ManagedApp } from "./managed-app.ts";
 import type { BridgeWindowInfo } from "./options.ts";
 import { localPorts } from "./teardown.ts";
+import type { PageClient } from "./webdriver.ts";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -93,7 +95,7 @@ export {
   resolveTauriOptions,
 } from "./options.ts";
 
-/** The fixture this engine contributes: non-UI steps over the bridge. */
+/** The fixture this engine contributes: non-UI steps in the app. */
 export interface TauriFixture {
   evalJs(script: string): Promise<unknown>;
   invoke(
@@ -200,15 +202,15 @@ export function tauri(
   options: TauriEngineOptions,
 ): EngineHandle<TauriFixtures, "tauri"> {
   const resolved = resolveTauriOptions(options);
-  let client: TauriBridgeClient | null = null;
+  let client: PageClient | null = null;
   let lifecycle: SpawnLifecycle | ManagedApp | null = null;
   let warn: (line: string) => void = () => {};
 
-  const requireClient = (): TauriBridgeClient => {
+  const requireClient = (): PageClient => {
     if (client === null || client.closed) {
       throw new EngineError(
         "INVALID_STATE",
-        "tauri engine is not initialized (no bridge connection); init must run first",
+        "tauri engine is not initialized (no connection to the app); init must run first",
         { retryable: false },
       );
     }
@@ -234,27 +236,27 @@ export function tauri(
       if (err instanceof EngineError) throw err;
       const message = (err as Error).message;
       // Structured signal only: BridgeTimeoutError is raised solely by
-      // this client's own timer. A page/bridge error that merely says
+      // the client, when the time is over. A page error that merely says
       // "timeout" is an ENGINE_FAILURE, never a timeout.
       if (err instanceof BridgeTimeoutError) {
         if (timeoutCode === "OPERATION_TIMEOUT") {
           throw new EngineError(
             "OPERATION_TIMEOUT",
-            `tauri bridge read timed out after ${timeoutMs}ms: ${message}`,
+            `tauri page read timed out after ${timeoutMs}ms: ${message}`,
             { retryable: false, cause: err },
           );
         }
         if (timeoutCode === "ACTION_MAY_HAVE_COMMITTED") {
           throw new EngineError(
             "ACTION_MAY_HAVE_COMMITTED",
-            `tauri bridge execute_js timed out; the action may already have reached the app: ${message}`,
+            `tauri page script timed out; the action may already have reached the app: ${message}`,
             { retryable: false, cause: err },
           );
         }
       }
       throw new EngineError(
         "ENGINE_FAILURE",
-        `tauri bridge execute_js failed: ${message}`,
+        `tauri page script failed: ${message}`,
         { retryable: false, cause: err },
       );
     }
@@ -289,7 +291,7 @@ export function tauri(
   };
 
   /**
-   * The answer to a read. One request is cut at 4.5 s, the plugin's limit,
+   * The answer to a read. One request is cut at 4.5 s, the bridge's limit,
    * which a busy page can exceed. A read changes nothing, so it is sent again
    * while the operation has time.
    */
@@ -352,7 +354,7 @@ export function tauri(
     bounds: Bounds,
   ): Promise<void> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    // The plugin's execute_js does not reliably return the script's
+    // The bridge's execute_js does not reliably return the script's
     // completion value, so confirm the mark by reading it back.
     try {
       await askPage(
@@ -699,8 +701,8 @@ export function tauri(
     workers: 1,
     validateApp(_app, info) {
       // No app URL/command is consumed in either mode: spawn mode starts
-      // the configured launch command or app itself; attach mode only reads a
-      // bridge belonging to an externally held instance.
+      // the configured launch command or app itself; attach mode only reads an
+      // app someone else holds open.
       void info;
     },
     async init(info) {
@@ -708,11 +710,11 @@ export function tauri(
       client = null;
       const deadline = Date.now() + resolved.readyTimeoutMs;
       let lastError = "";
-      let connected: TauriBridgeClient | null = null;
+      let connected: PageClient | null = null;
       while (Date.now() < deadline) {
         throwIfCancelled(info.signal);
         try {
-          connected = await TauriBridgeClient.connect(
+          connected = await connectPage(
             resolved.bridgeHost,
             resolved.bridgePort,
             Math.min(2_000, Math.max(250, deadline - Date.now())),
@@ -727,7 +729,7 @@ export function tauri(
       if (connected === null) {
         throw new EngineError(
           "INVALID_STATE",
-          `tauri engine: cannot connect to the bridge at ${resolved.bridgeHost}:${resolved.bridgePort} within ${resolved.readyTimeoutMs}ms (${lastError}); is the isolated e2e instance running? ${
+          `tauri engine: cannot connect to the app at ${resolved.bridgeHost}:${resolved.bridgePort} within ${resolved.readyTimeoutMs}ms (${lastError}); is the isolated e2e instance running? ${
             resolved.mode === "spawn"
               ? `Spawn mode starts it in prepare (log: ${lifecycle?.logPath ?? "not started"}); a prepare failure is reported before any test runs.`
               : "Attach mode never starts the app: start it before the run."
@@ -735,11 +737,11 @@ export function tauri(
           { retryable: false },
         );
       }
-      const bridge = connected;
-      // Identity guard first: the bridge is assigned to `client` only
+      const page = connected;
+      // Identity guard first: the connection is assigned to `client` only
       // after the handshake title proves it is the e2e instance.
       try {
-        // A newly opened bridge can answer before Tauri has created its
+        // A newly opened app can answer before Tauri has created its
         // window, or while it still opens it: then nothing answers for
         // seconds. Retry these two cases; a wrong title is refused
         // immediately.
@@ -748,7 +750,7 @@ export function tauri(
           let windows: BridgeWindowInfo[];
           try {
             windows = await cancellable(info.signal, () =>
-              bridge.listWindows(
+              page.listWindows(
                 Math.min(2_000, Math.max(250, identityDeadline - Date.now())),
               ),
             );
@@ -788,7 +790,7 @@ export function tauri(
         throw err;
       }
       info.log(
-        `tauri bridge connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")`,
+        `tauri ${connected.name} connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")`,
       );
     },
     async dispose() {

@@ -68,7 +68,7 @@ export interface TauriEngineOptions {
   readonly windowLabel?: string;
   readonly readyTimeoutMs?: number;
   readonly nodeCap?: number;
-  /** Title that proves the bridge belongs to the isolated e2e instance. */
+  /** Title that proves the app is the isolated e2e instance. */
   readonly expectedTitle: string;
   /**
    * JavaScript expression that is truthy when the page is ready. It is
@@ -132,9 +132,16 @@ const COMMAND_KEYS = ["command", "args", "cwd", "env"] as const;
 const LAUNCH_KEYS = [...COMMAND_KEYS, "readyMarker", "ports"] as const;
 const APP_KEYS = [...COMMAND_KEYS, "build", "ports"] as const;
 
-/** Variable the app reads to give the plugin its port. */
+/** Variable the app reads to give `tauri-plugin-mcp-bridge` its port. */
 export const BRIDGE_PORT_VARIABLE = "TAURI_MCP_BRIDGE_PORT";
-export const BRIDGE_PORT_REFUSAL = `must not set ${BRIDGE_PORT_VARIABLE}: the engine sets it from tauri({ bridgePort })`;
+/** What gives the test app its port. The first is what the WebDriver plugin reads. */
+export const PORT_VARIABLES = ["TAURI_WEBDRIVER_PORT", BRIDGE_PORT_VARIABLE] as const;
+
+/** Why `env` is refused, or `undefined`: the port has one place, `bridgePort`. */
+export function portVariableRefusal(env: object): string | undefined {
+  const name = PORT_VARIABLES.find((variable) => Object.hasOwn(env, variable));
+  return name && `must not set ${name}: the engine sets it from tauri({ bridgePort })`;
+}
 
 function isPort(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 65535;
@@ -235,11 +242,9 @@ function resolveApp(
     // A function is checked when it runs, in `prepare`.
     envOf === undefined ? app?.env : undefined,
   );
-  if (command.env !== undefined && Object.hasOwn(command.env, BRIDGE_PORT_VARIABLE)) {
-    throw new ConfigurationError(
-      "INVALID_CONFIG",
-      `tauri({ app.env }) ${BRIDGE_PORT_REFUSAL}`,
-    );
+  const refusal = portVariableRefusal(command.env ?? {});
+  if (refusal !== undefined) {
+    throw new ConfigurationError("INVALID_CONFIG", `tauri({ app.env }) ${refusal}`);
   }
   const { build } = app;
   if (build !== undefined && !Array.isArray(build)) {
@@ -417,7 +422,7 @@ export function assertE2eWindow(
   if (win === undefined) {
     throw new EngineError(
       "INVALID_STATE",
-      `tauri engine: no window labelled "${windowLabel}" on the bridge (got ${windows
+      `tauri engine: no window labelled "${windowLabel}" in the app (got ${windows
         .map((w) => String(w.label))
         .join(", ") || "none"}); is the isolated e2e instance running?`,
       { retryable: false },

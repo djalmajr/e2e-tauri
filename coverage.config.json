@@ -10,19 +10,19 @@
       "title": "ways to open the app",
       "list": { "items": ["app", "launch", "attach"] },
       "outcomes": ["ok", "refused"],
-      "files": ["src/index.ts", "src/options.ts", "src/bridge.ts", "src/lifecycle.ts", "src/managed-app.ts", "src/process-group.ts", "src/teardown.ts"]
+      "files": ["src/index.ts", "src/options.ts", "src/connect.ts", "src/webdriver.ts", "src/bridge.ts", "src/lifecycle.ts", "src/managed-app.ts", "src/process-group.ts", "src/teardown.ts"]
     },
     "action": {
       "title": "actions of a test",
       "list": { "command": ["node", "tools/list-surfaces.mjs", "action"] },
       "outcomes": ["ok", "refused"],
-      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/bridge.ts"]
+      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/connect.ts", "src/webdriver.ts", "src/bridge.ts"]
     },
     "fixture": {
       "title": "tauri fixture",
       "list": { "command": ["node", "tools/list-surfaces.mjs", "fixture"] },
       "outcomes": ["ok", "refused"],
-      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/bridge.ts"]
+      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/connect.ts", "src/webdriver.ts", "src/bridge.ts"]
     }
   },
   "notMeasured": [
@@ -48,7 +48,7 @@
       "command": [
         "sh",
         "-c",
-        "bun run build && for mode in app launch; do E2E_TAURI_MODE=$mode node_modules/.bin/e2e run --config examples/minimal/e2e.coverage.config.mjs || exit 1; done"
+        "bun run build && for run in app:webdriver launch:webdriver app:bridge; do E2E_TAURI_MODE=${run%:*} E2E_TAURI_PLUGIN=${run#*:} node_modules/.bin/e2e run --config examples/minimal/e2e.coverage.config.mjs || exit 1; done"
       ],
       "surfaces": ["opening", "action", "fixture"],
       "built": { "engine": ["dist/**/*.js"] }

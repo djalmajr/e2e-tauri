@@ -5,7 +5,7 @@ goal: read what the app shows and act on it, or call its Rust side
 start: a project where `e2e run` passes
 result: the test passes, and the effect is seen in the app
 entry: a file in tests/
-files: [src/index.ts, src/perform.ts, src/reader.ts, src/frame-box.ts, src/bridge.ts]
+files: [src/index.ts, src/perform.ts, src/reader.ts, src/frame-box.ts, src/connect.ts, src/webdriver.ts, src/bridge.ts]
 surfaces:
   - action:tap
   - action:doubleTap

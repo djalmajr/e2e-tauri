@@ -91,8 +91,9 @@ fn list_notes(app: AppHandle, workspace: State<'_, Workspace>) -> Result<Vec<Str
     Ok(read_notes(&app)?.remove(name).unwrap_or_default())
 }
 
-/// The bridge runs JavaScript for whoever connects to it: debug builds only,
-/// and only for this machine. The e2e run gives it a port of its own.
+/// The other plugin the engine can use, for the tests of this package: your app
+/// needs only one. It runs JavaScript for whoever connects to it: debug builds
+/// only, and only for this machine. The e2e run gives it a port of its own.
 #[cfg(debug_assertions)]
 fn mcp_bridge() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let port = match std::env::var("TAURI_MCP_BRIDGE_PORT") {
@@ -108,9 +109,9 @@ fn mcp_bridge() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 /// The engine sets this port for the app it opens.
-#[cfg(all(debug_assertions, target_os = "macos"))]
+#[cfg(debug_assertions)]
 fn in_e2e_run() -> bool {
-    std::env::var_os("TAURI_MCP_BRIDGE_PORT").is_some()
+    std::env::var_os("TAURI_WEBDRIVER_PORT").is_some()
 }
 
 /// Leaves a thin line of the window in the bottom right corner of the screen,
@@ -148,8 +149,12 @@ fn main() {
             add_note,
             list_notes,
         ]);
+    // Without TAURI_WEBDRIVER_PORT, the first of them opens no port.
     #[cfg(debug_assertions)]
-    let builder = builder.plugin(mcp_bridge());
+    let builder = match std::env::var("E2E_TAURI_PLUGIN").as_deref() {
+        Ok("bridge") => builder.plugin(mcp_bridge()),
+        _ => builder.plugin(tauri_plugin_wdio_webdriver::init()),
+    };
     // macOS activates every app it opens, whatever `focus` says. A test run must
     // not take the keyboard from whoever is using the computer.
     #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -171,5 +176,11 @@ fn main() {
     if in_e2e_run() {
         app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
     }
-    app.run(|_, _| {});
+    app.run(|_, _event| {
+        // For the `launch` way: the command says when the app is up.
+        #[cfg(debug_assertions)]
+        if in_e2e_run() && matches!(_event, tauri::RunEvent::Ready) {
+            println!("E2E_TAURI_READY");
+        }
+    });
 }

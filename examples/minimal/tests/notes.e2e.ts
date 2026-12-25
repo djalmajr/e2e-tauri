@@ -63,6 +63,11 @@ test("focus, typing and clear reach a field as a person's keys do", async ({ scr
   await expect(field).toBeFocused();
   // WebKit repeats the event of the very first focus after the app opens.
   await expect(screen.getByText(/^(focus\. ?)+$/)).toBeVisible();
+  // Behind other windows, only WebView2 over WebDriver sees itself as in front.
+  if (process.platform === "win32" && process.env.E2E_TAURI_PLUGIN !== "bridge") {
+    const inFront = 'document.hasFocus() && document.querySelector("#text").matches(":focus")';
+    expect(await tauri.evalJs(inFront)).toBe(true);
+  }
 
   await field.pressSequentially("Hi");
   await expect(field).toHaveValue("Hi");
@@ -92,6 +97,14 @@ test("the page follows an event sent by the test", async ({ screen, tauri }) => 
   await tauri.emit("workspace-changed", { name: "Travel", notes: ["Pack a coat"] });
   await expect(screen.getByRole("status")).toHaveText("Workspace: Travel");
   await expect(screen.getByRole("list", "Notes").getByRole("listitem")).toHaveText("Pack a coat");
+});
+
+test("scripts sent together each get their own answer", async ({ tauri }) => {
+  const numbers = Array.from({ length: 200 }, (_, n) => n);
+  const answers = await Promise.all(
+    numbers.map((n) => tauri.evalJs(`Promise.resolve([${n}, "x".repeat(1_000)])`)),
+  );
+  expect(answers.map((answer) => (answer as [number])[0])).toEqual(numbers);
 });
 
 // The page can be a title bar shorter than the size asked for, so what counts is

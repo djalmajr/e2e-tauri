@@ -29,6 +29,8 @@ export class BridgeError extends Error {}
 export class BridgeTimeoutError extends BridgeError {}
 
 export class TauriBridgeClient {
+  /** For messages. */
+  readonly name: string = "bridge";
   readonly #ws: WebSocket;
   readonly #pending = new Map<string, PendingRequest>();
   #counter = 0;

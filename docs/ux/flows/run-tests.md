@@ -5,7 +5,7 @@ goal: open the app, run the tests and leave nothing open
 start: a configured project, with the port free
 result: exit 0, the count of the tests, no app open and the port free
 entry: e2e run
-files: [src/index.ts, src/options.ts, src/bridge.ts, src/lifecycle.ts, src/managed-app.ts, src/process-group.ts, src/teardown.ts]
+files: [src/index.ts, src/options.ts, src/connect.ts, src/webdriver.ts, src/bridge.ts, src/lifecycle.ts, src/managed-app.ts, src/process-group.ts, src/teardown.ts]
 surfaces:
   - opening:app
   - opening:launch

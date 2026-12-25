@@ -17,8 +17,11 @@ import { ManagedApp } from "../src/managed-app.ts";
 import { isPortFree } from "../src/teardown.ts";
 
 type Way = "app" | "launch";
-/** What the command does wrong, if anything. */
-type Manner = "good" | "deaf" | "parent" | "quitter" | "mute";
+/**
+ * What the command does wrong, if anything. "webdriver" is as good as "good":
+ * it prints nothing and answers as the WebDriver plugin does.
+ */
+type Manner = "good" | "webdriver" | "deaf" | "parent" | "quitter" | "mute";
 type Act =
   | { op: "start"; way: Way; manner: Manner; builds: number }
   | { op: "abort" }
@@ -50,6 +53,15 @@ import os, signal, socket, subprocess, sys, time
 def started(name, pid):
     with open("started", "a") as f:
         f.write(f"{name} {pid}\\n")
+def answer():
+    server.settimeout(0.01)
+    try:
+        client, _ = server.accept()
+        client.recv(1000)
+        client.sendall(b'HTTP/1.1 200 OK\\r\\ncontent-length: 24\\r\\nconnection: close\\r\\n\\r\\n{"value":{"ready":true}}')
+        client.close()
+    except OSError:
+        pass
 `;
 const command = (manner: Manner) => `${PRELUDE}
 ${manner === "deaf" ? "signal.signal(signal.SIGTERM, signal.SIG_IGN)" : ""}
@@ -60,9 +72,9 @@ server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 server.bind(("127.0.0.1", port))
 server.listen()
-${manner === "mute" ? "" : 'print(f"WebSocket server listening on: 127.0.0.1:{port}", flush=True)'}
+${manner === "mute" || manner === "webdriver" ? "" : 'print(f"WebSocket server listening on: 127.0.0.1:{port}", flush=True)'}
 ${manner === "quitter" ? "sys.exit(4)" : ""}
-while not os.path.exists("quit"): time.sleep(0.01)
+while not os.path.exists("quit"): ${manner === "webdriver" ? "answer()" : "time.sleep(0.01)"}
 sys.exit(9)
 `;
 const BUILD = `${PRELUDE}
@@ -238,9 +250,9 @@ const lifecycle = host<Run, Act, Ending | null, Snap>({
 });
 
 const starts: Choice<Act>[] = (["app", "launch"] as const).flatMap((way) =>
-  (["good", "deaf", "parent", "quitter", "mute"] as const)
-    // A launch command ends what it started: that is its part.
-    .filter((manner) => way === "app" || manner !== "parent")
+  (["good", "webdriver", "deaf", "parent", "quitter", "mute"] as const)
+    // A launch command ends what it started, and prints its marker: that is its part.
+    .filter((manner) => way === "app" || (manner !== "parent" && manner !== "webdriver"))
     .flatMap((manner) =>
       (way === "app" ? [0, 1, 2] : [0]).map((builds) =>
         choice<Act>({ op: "start", way, manner, builds }),

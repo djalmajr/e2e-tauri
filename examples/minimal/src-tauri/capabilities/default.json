@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the windows may call. Only the e2e app has the second one",
+  "description": "What the windows may call. Only the e2e app has the second one. The bridge needs the last permission, and WebDriver none",
   "windows": ["main", "second"],
   "permissions": ["core:default", "mcp-bridge:default"]
 }

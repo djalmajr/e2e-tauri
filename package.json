@@ -1,8 +1,8 @@
 {
   "name": "e2e-tauri",
   "version": "0.6.1",
-  "description": "Independent engine that lets the e2e CLI drive a real Tauri 2 app through tauri-plugin-mcp-bridge",
-  "keywords": ["e2e", "e2e-testing", "tauri", "tauri-plugin-mcp-bridge", "testing"],
+  "description": "Independent engine that lets the e2e CLI drive a real Tauri 2 app through the WebDriver plugin of WebdriverIO",
+  "keywords": ["e2e", "e2e-testing", "tauri", "tauri-plugin-wdio-webdriver", "testing", "webdriver"],
   "homepage": "https://github.com/djalmajr/e2e-tauri#readme",
   "bugs": "https://github.com/djalmajr/e2e-tauri/issues",
   "repository": {

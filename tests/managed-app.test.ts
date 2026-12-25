@@ -68,6 +68,20 @@ server.listen()
 const UP = `${LISTEN}
 print(line("127.0.0.1", port), flush=True)
 `;
+/** Answers as the WebDriver plugin does, and prints nothing. */
+const WEBDRIVER = `
+import http.server, threading
+class Status(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"value":{"ready":false,"message":"waiting for webview initialization"}}')
+    def log_message(self, *args):
+        pass
+port = int(os.environ["TAURI_WEBDRIVER_PORT"])
+server = http.server.HTTPServer(("127.0.0.1", port), Status)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+`;
 const HOLD = "time.sleep(60)\n";
 const IGNORE_TERM = "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n";
 const CHILD = `
@@ -228,15 +242,16 @@ describe("an app opened by the engine", () => {
     expect(logs).toHaveLength(1); // A clean end has nothing to report.
   }, 20_000);
 
-  test("env: process, run, then command; the bridge port is for the app alone", async () => {
+  test("env: process, run, then command; the port is for the app alone", async () => {
     const show = `
 with open("env-" + str(len(os.listdir("."))), "w") as f:
-    f.write(" ".join(str(os.environ.get(k)) for k in ["PG_A", "PG_B", "PG_C", "TAURI_MCP_BRIDGE_PORT"]))
+    f.write(" ".join(str(os.environ.get(k)) for k in ["PG_A", "PG_B", "PG_C", "TAURI_WEBDRIVER_PORT", "TAURI_MCP_BRIDGE_PORT"]))
 `;
     Object.assign(process.env, {
       PG_A: "process",
       PG_B: "process",
       PG_C: "process",
+      TAURI_WEBDRIVER_PORT: "1",
       TAURI_MCP_BRIDGE_PORT: "1",
     });
     try {
@@ -248,14 +263,14 @@ with open("env-" + str(len(os.listdir("."))), "w") as f:
       await prepare(undefined, { PG_B: "run", PG_C: "run" });
       await finish();
     } finally {
-      for (const key of ["PG_A", "PG_B", "PG_C", "TAURI_MCP_BRIDGE_PORT"]) {
+      for (const key of ["PG_A", "PG_B", "PG_C", "TAURI_WEBDRIVER_PORT", "TAURI_MCP_BRIDGE_PORT"]) {
         delete process.env[key];
       }
     }
     const files = readdirSync(root).filter((name) => name.startsWith("env-")).sort();
     expect(files.map((name) => readFileSync(join(root, name), "utf8"))).toEqual([
-      "process run build None",
-      `process run app ${bridgePort}`,
+      "process run build None None",
+      `process run app ${bridgePort} ${bridgePort}`,
     ]);
   }, 20_000);
 
@@ -437,6 +452,34 @@ ${UP}${HOLD}`,
   }, 20_000);
 });
 
+describe("a WebDriver server", () => {
+  test("that answers is readiness, with nothing printed", async () => {
+    const { prepare, finish } = openEngine(
+      python("app", `time.sleep(0.5)\n${WEBDRIVER}open("up", "w").close()\n${HOLD}`),
+    );
+    await prepare();
+    expect(existsSync(join(root, "up"))).toBe(true);
+    await finish();
+  }, 20_000);
+
+  // The bridge leaves a port in use for the next one that is free.
+  test("is enough in an app whose bridge went to another port", async () => {
+    const { prepare, finish } = openEngine(
+      python("app", `print(line("127.0.0.1", int(os.environ["TAURI_WEBDRIVER_PORT"]) + 1), flush=True)\n${WEBDRIVER}${HOLD}`),
+    );
+    const outcome = await Promise.resolve(prepare()).then(() => null, (err: Error) => err);
+    await finish();
+    expect(outcome).toBeNull();
+  }, 20_000);
+
+  test("does not excuse a bridge open to the network", async () => {
+    const { prepare } = openEngine(
+      python("app", `print(line("0.0.0.0", int(os.environ["TAURI_WEBDRIVER_PORT"]) + 1), flush=True)\ntime.sleep(1)\n${WEBDRIVER}${HOLD}`),
+    );
+    expect((await failure(prepare())).message).toContain('bind_address("127.0.0.1")');
+  }, 20_000);
+});
+
 describe("the bridge line", () => {
   test("another host is refused, with the fix", async () => {
     const { prepare } = openEngine(
@@ -526,6 +569,7 @@ describe("a start that does not complete", () => {
     const { prepare, finish } = openEngine(python("app", CHILD + HOLD), 1_500);
     const error = await failure(prepare());
     expect(error.code).toBe("INVALID_STATE");
+    expect(error.message).toContain(`WebDriver on 127.0.0.1:${bridgePort}`);
     expect(error.message).toContain(`listening on: 127.0.0.1:${bridgePort}`);
     expect(startedNames()).toEqual(["app", "child"]);
     expect(startedEntries().filter(({ pid }) => running(pid))).toEqual([]);
@@ -576,6 +620,7 @@ describe("a start that does not complete", () => {
     ["returns a number value", () => ({ A: 1 }), /must return a record of strings/],
     ["returns nothing", () => undefined, /must return a record of strings/],
     ["sets the bridge port", () => ({ TAURI_MCP_BRIDGE_PORT: "1" }), /TAURI_MCP_BRIDGE_PORT.*bridgePort/],
+    ["sets the WebDriver port", () => ({ TAURI_WEBDRIVER_PORT: "1" }), /TAURI_WEBDRIVER_PORT.*bridgePort/],
   ] as const) {
     test(`an env function that ${name} is refused before anything runs`, async () => {
       const { prepare } = openEngine({

@@ -89,6 +89,15 @@ jobs:
         run: ${{ matrix.session }} ${{ matrix.display }} bun run test:example
         env:
           E2E_TAURI_WINDOW: second
+      # The same, in an app that has the other plugin.
+      - name: Test both windows over the bridge
+        shell: bash
+        run: |
+          for window in main second; do
+            E2E_TAURI_WINDOW=$window ${{ matrix.session }} ${{ matrix.display }} bun run test:example
+          done
+        env:
+          E2E_TAURI_PLUGIN: bridge
       - name: No app is left open
         if: always() && runner.os == 'Windows'
         run: if (Get-Process e2e-tauri-notes -ErrorAction SilentlyContinue) { throw "the app is still open" }

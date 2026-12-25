@@ -2,7 +2,8 @@
  * Spawn-mode lifecycle for an app the engine opens itself.
  *
  * `start` refuses ports already in use, runs the build commands, opens the
- * app and waits for the line the bridge plugin prints once it listens. Every
+ * app and waits until its WebDriver server answers, or for the line the bridge
+ * plugin prints once it listens. Every
  * command runs in its own `ProcessGroup`, the only thing here that signals,
  * so a stranger's process is never touched. A failed or cancelled start
  * terminates the group it had open.
@@ -18,10 +19,12 @@
  */
 import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { answersWebDriver } from "./connect.ts";
 import {
-  BRIDGE_PORT_REFUSAL,
   BRIDGE_PORT_VARIABLE,
   isStringRecord,
+  PORT_VARIABLES,
+  portVariableRefusal,
   type TauriAppOptions,
   type TauriCommand,
 } from "./options.ts";
@@ -73,6 +76,8 @@ export interface ManagedAppOptions
 /** For what a build command leaves running, such as a compiler's helper. */
 const BUILD_LEFTOVERS = { termTimeoutMs: 5_000, killTimeoutMs: 2_000 };
 const CONFIRM_POLL_MS = 100;
+/** For an app that is still opening, and so may be slow to answer. */
+const ANSWER_MS = 1_000;
 const BRIDGE_LINE = /WebSocket server listening on: (.+):(\d+)$/;
 
 /** Rejects once the start is out of time or cancelled. */
@@ -123,7 +128,7 @@ export class ManagedApp {
   }
 
   /**
-   * Build, open the app and wait for its bridge. A failure carries its
+   * Build, open the app and wait until it can be driven. A failure carries its
    * reason, the log path and the output tail, and leaves nothing running or
    * says what is. A repeated call returns the first outcome.
    */
@@ -187,7 +192,7 @@ export class ManagedApp {
     this.#log = openSync(this.logPath, "w");
     const appEnv = resolveAppEnv(app, { dataDir, bridgePort });
     const inherited = definedEntries({ ...process.env, ...this.#options.env });
-    delete inherited[BRIDGE_PORT_VARIABLE]; // For the app alone.
+    for (const name of PORT_VARIABLES) delete inherited[name]; // For the app alone.
 
     await until(this.#refuseBusyPorts());
     for (const [index, command] of (app.build ?? []).entries()) {
@@ -209,50 +214,58 @@ export class ManagedApp {
     this.#step = "checking the ports";
     await until(this.#refuseBusyPorts());
     const expected = `WebSocket server listening on: 127.0.0.1:${bridgePort}`;
-    this.#step = `waiting for the app to print ${JSON.stringify(expected)}`;
+    this.#step = `waiting for the app to answer WebDriver on 127.0.0.1:${bridgePort}, or to print ${JSON.stringify(expected)}`;
     const line = Promise.withResolvers<LifecyclePort>();
     const group = await this.#spawn(
       `app ${JSON.stringify(app.command)}`,
       app,
       projectRoot,
-      { ...inherited, ...appEnv, [BRIDGE_PORT_VARIABLE]: String(bridgePort) },
+      {
+        ...inherited,
+        ...appEnv,
+        ...Object.fromEntries(PORT_VARIABLES.map((name) => [name, String(bridgePort)])),
+      },
       watchBridgeLine(line.resolve),
     );
     this.#appPid = group.pid;
-    await this.#waitForBridge(group, line.promise, until);
+    await this.#waitForServer(group, line.promise, until);
     this.#ready = true;
     return group.pid;
   }
 
-  async #waitForBridge(
+  async #waitForServer(
     group: ProcessGroup,
     line: Promise<LifecyclePort>,
     until: Until,
   ): Promise<void> {
-    const { bridgePort } = this.#options;
-    const bridge = await until(
-      Promise.race([line, group.exit.then(() => null)]),
-    );
-    if (bridge !== null) {
-      const address = formatPorts([bridge]);
-      if (bridge.port !== bridgePort) {
-        throw new SpawnError(
-          `the bridge listens on ${address}, not on port ${bridgePort}: the app must pass ${BRIDGE_PORT_VARIABLE} to the plugin's base_port`,
-        );
-      }
-      if (bridge.host !== "127.0.0.1") {
-        throw new SpawnError(
-          `the bridge listens on ${address}: it runs JavaScript for whoever connects, so the app must use bind_address("127.0.0.1")`,
-        );
-      }
-      while (group.exited === null) {
-        const probe = await until(probePort(bridge));
-        if (probe === "open" && group.exited === null) return;
-        await until(settlesWithin(group.exit, CONFIRM_POLL_MS));
-      }
+    let bridge: LifecyclePort | undefined;
+    void line.then((address) => (bridge = address));
+    while (group.exited === null) {
+      const up = await until(this.#answers(bridge));
+      if (up && group.exited === null) return;
+      await until(settlesWithin(group.exit, CONFIRM_POLL_MS));
     }
     throw new SpawnError(
-      `the app exited before its bridge was up (${describeExit(await group.exit)})`,
+      `the app exited before its WebDriver server or bridge was up (${describeExit(await group.exit)})`,
+    );
+  }
+
+  /** Whether the app can be driven. A bridge that says it is wrong is refused. */
+  async #answers(bridge: LifecyclePort | undefined): Promise<boolean> {
+    const { bridgePort } = this.#options;
+    const askWebDriver = () => answersWebDriver("127.0.0.1", bridgePort, ANSWER_MS);
+    if (bridge === undefined) return askWebDriver();
+    const address = formatPorts([bridge]);
+    if (bridge.host !== "127.0.0.1") {
+      throw new SpawnError(
+        `the bridge listens on ${address}: it runs JavaScript for whoever connects, so the app must use bind_address("127.0.0.1")`,
+      );
+    }
+    if (bridge.port === bridgePort) return (await probePort(bridge)) === "open";
+    // In an app with both plugins, the bridge leaves a port in use for the next.
+    if (await askWebDriver()) return true;
+    throw new SpawnError(
+      `the bridge listens on ${address}, not on port ${bridgePort}: the app must pass ${BRIDGE_PORT_VARIABLE} to the plugin's base_port`,
     );
   }
 
@@ -450,9 +463,8 @@ function resolveAppEnv(
   ) {
     throw new SpawnError("tauri({ app.env }) must return a record of strings");
   }
-  if (Object.hasOwn(result, BRIDGE_PORT_VARIABLE)) {
-    throw new SpawnError(`tauri({ app.env }) ${BRIDGE_PORT_REFUSAL}`);
-  }
+  const refusal = portVariableRefusal(result);
+  if (refusal !== undefined) throw new SpawnError(`tauri({ app.env }) ${refusal}`);
   return { ...result };
 }
 
