@@ -5,7 +5,7 @@ goal: know what to fix without reading the code of the package
 start: a run that failed
 result: the message names the cause, and says where to look
 entry: the output of `e2e run`
-files: [src/index.ts, src/options.ts, src/bridge.ts, src/lifecycle.ts, src/managed-app.ts, README.md]
+files: [src/index.ts, src/options.ts, src/connect.ts, src/webdriver.ts, src/bridge.ts, src/lifecycle.ts, src/managed-app.ts, README.md]
 surfaces:
   - opening:app
   - opening:launch

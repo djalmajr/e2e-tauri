@@ -55,10 +55,10 @@ function opening(): Partial<TauriEngineOptions> {
         startTimeoutMs: 60_000,
         launch: {
           command: binary,
-          readyMarker: `WebSocket server listening on: 127.0.0.1:${bridgePort}`,
           env: {
             NOTES_DATA_DIR: mkdtempSync(join(temporary, "data-")),
-            TAURI_MCP_BRIDGE_PORT: String(bridgePort),
+            TAURI_WEBDRIVER_PORT: String(bridgePort),
+            TAURI_MCP_BRIDGE_PORT: String(bridgePort), // Only for the bridge.
           },
         },
       };
@@ -75,6 +75,9 @@ function opening(): Partial<TauriEngineOptions> {
 
 export default {
   projectId: "e2e-tauri-example",
+  // In CI the default is 1, and a failure that passes on the second try would
+  // go unseen here.
+  retries: 0,
   targets: [
     {
       name: "notes",

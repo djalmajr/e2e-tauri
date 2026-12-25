@@ -63,6 +63,11 @@ test("focus, typing and clear reach a field as a person's keys do", async ({ scr
   await expect(field).toBeFocused();
   // WebKit repeats the event of the very first focus after the app opens.
   await expect(screen.getByText(/^(focus\. ?)+$/)).toBeVisible();
+  // Behind other windows, only WebView2 over WebDriver sees itself as in front.
+  if (process.platform === "win32" && process.env.E2E_TAURI_PLUGIN !== "bridge") {
+    const inFront = 'document.hasFocus() && document.querySelector("#text").matches(":focus")';
+    expect(await tauri.evalJs(inFront)).toBe(true);
+  }
 
   await field.pressSequentially("Hi");
   await expect(field).toHaveValue("Hi");
@@ -92,6 +97,42 @@ test("the page follows an event sent by the test", async ({ screen, tauri }) => 
   await tauri.emit("workspace-changed", { name: "Travel", notes: ["Pack a coat"] });
   await expect(screen.getByRole("status")).toHaveText("Workspace: Travel");
   await expect(screen.getByRole("list", "Notes").getByRole("listitem")).toHaveText("Pack a coat");
+});
+
+test("scripts sent together each get their own answer", async ({ tauri }) => {
+  const numbers = Array.from({ length: 200 }, (_, n) => n);
+  const answers = await Promise.all(
+    numbers.map((n) => tauri.evalJs(`Promise.resolve([${n}, "x".repeat(1_000)])`)),
+  );
+  expect(answers.map((answer) => (answer as [number])[0])).toEqual(numbers);
+});
+
+test("a script that sends its own page away gives its answer first", async ({ tauri }) => {
+  // Over the bridge, only macOS takes the answer from the script itself. In the
+  // others it is a command of the page, which can be lost with it.
+  if (process.env.E2E_TAURI_PLUGIN === "bridge" && process.platform !== "darwin") return;
+  for (let times = 1; times <= 5; times++) {
+    const answer = await tauri.evalJs(`(() => {
+      const times = Number(sessionStorage.getItem("times")) + 1;
+      sessionStorage.setItem("times", times);
+      location.reload();
+      return times;
+    })()`);
+    expect(answer).toBe(times);
+  }
+});
+
+// On macOS, WebKit often loses this answer, and the plugin sends the script again.
+test("a script that loads the page again before it answers happens once", async ({ tauri }) => {
+  const answer = await tauri
+    .evalJs(`(async () => {
+      sessionStorage.setItem("times", Number(sessionStorage.getItem("times")) + 1);
+      location.reload();
+      await new Promise(() => {});
+    })()`)
+    .then(() => "answered", () => "none");
+  expect(answer).toBe("none");
+  expect(await tauri.evalJs('sessionStorage.getItem("times")')).toBe("1");
 });
 
 // The page can be a title bar shorter than the size asked for, so what counts is
@@ -180,6 +221,15 @@ test("a reset clears what the old page still saves", async ({ app, tauri }) => {
   expect(
     await tauri.evalJs('[localStorage.getItem("saved"), sessionStorage.getItem("saved")]'),
   ).toEqual([null, null]);
+});
+
+// As when a test ends with its page still loading: the next one starts so.
+test("a reset works while the page loads again by itself", async ({ app, screen, tauri }) => {
+  for (let times = 0; times < 6; times++) {
+    await tauri.evalJs("(setTimeout(() => location.reload(), 0), 1)");
+    await app.clearState();
+    await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
+  }
 });
 
 test("a disabled field takes no action", async ({ screen, tauri }) => {

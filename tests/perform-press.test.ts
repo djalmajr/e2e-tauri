@@ -904,6 +904,8 @@ describe("pointer position (executed in-page source)", () => {
       expect(btn.scrollIntoViewCalls).toEqual([{ block: "nearest", behavior: "instant" }]);
       expect(env.log).toEqual([]);
       expect(heard()).toBe(false);
+      Object.assign(env.document, { visibilityState: "hidden" });
+      expect(heard()).toBe("hidden");
       for (const frame of env.frames) frame();
       expect(heard()).toBe(true);
 

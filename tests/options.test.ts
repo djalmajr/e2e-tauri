@@ -168,6 +168,7 @@ describe("resolveTauriOptions", () => {
       ["build env", { ...app, build: [{ command: "x", env: () => ({}) }] }, /app\.build\[0\]\.env/],
       ["a build key", { ...app, build: [{ command: "x", ports: [1] }] }, /ports/],
       ["the bridge port variable", { ...app, env: { TAURI_MCP_BRIDGE_PORT: "1" } }, /TAURI_MCP_BRIDGE_PORT.*bridgePort/],
+      ["the WebDriver port variable", { ...app, env: { TAURI_WEBDRIVER_PORT: "1" } }, /TAURI_WEBDRIVER_PORT.*bridgePort/],
     ] as const) {
       test(`refuses ${name}`, () => {
         const error = codeOf({ ...base, app: value });

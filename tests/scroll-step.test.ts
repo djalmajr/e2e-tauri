@@ -17,7 +17,7 @@ afterEach(() => {
  * touched. `onAsk` answers "did you hear of it?".
  */
 async function pageThatScrolls(
-  onAsk: (times: number) => boolean | "silence",
+  onAsk: (times: number) => boolean | "hidden" | "silence",
   { scrolls = 1, answersActions = true } = {},
 ) {
   const steps: string[] = [];
@@ -93,20 +93,50 @@ test("it scrolls again when the page moved the target, but not forever", async (
 });
 
 test("the wait is taken from the time of the action", async () => {
-  const { steps, hover } = await pageThatScrolls(() => false, { answersActions: false });
+  const { steps, hover } = await pageThatScrolls(() => "hidden", { answersActions: false });
   const started = performance.now();
-  // Half a second to wait for a frame, and the rest for an action without answer.
+  // Half a second of a hidden page, and the rest for an action without answer.
   expect(await failure(hover(1_500))).toBe("ACTION_MAY_HAVE_COMMITTED");
   expect(performance.now() - started).toBeLessThan(1_900);
   expect(steps).toEqual(["scrolled", "acted"]);
 });
 
-test("a page that draws no frame does not stop it", async () => {
-  const { steps, hover } = await pageThatScrolls(() => false);
+// Mutation captured: acting after half a second, before the scroll that closes a menu.
+test("it waits for the frame of a page that shows, also when it is late", async () => {
   const started = performance.now();
+  const { steps, hover } = await pageThatScrolls(() => performance.now() - started > 1_500);
   await hover(10_000);
-  expect(steps).toEqual(["scrolled", "acted"]);
-  expect(performance.now() - started).toBeLessThan(3_000);
+  expect(steps).toEqual(["scrolled", "heard", "acted"]);
+});
+
+test("a page that draws no frame does not stop it", async () => {
+  // Mutation captured: a hidden page that is waited for as one that shows.
+  for (const [answer, atMost] of [["hidden", 1_500], [false, 4_500]] as const) {
+    const { steps, hover } = await pageThatScrolls(() => answer);
+    const started = performance.now();
+    await hover(10_000);
+    expect(steps).toEqual(["scrolled", "acted"]);
+    expect(performance.now() - started).toBeLessThan(atMost);
+    server?.stop(true);
+  }
+});
+
+// Mutation captured: keeping the short time of a hidden page once it shows.
+test("a page that shows again gets the time of one that shows", async () => {
+  const started = performance.now();
+  const since = () => performance.now() - started;
+  const { steps, hover } = await pageThatScrolls(() => since() > 1_500 || (since() < 300 && "hidden"));
+  await hover(10_000);
+  expect(steps).toEqual(["scrolled", "heard", "acted"]);
+});
+
+// Mutation captured: counting from when the action began, and not from when it hid.
+test("a page that hides later still gets its time", async () => {
+  const started = performance.now();
+  const since = () => performance.now() - started;
+  const { steps, hover } = await pageThatScrolls(() => since() > 1_100 || (since() > 800 && "hidden"));
+  await hover(10_000);
+  expect(steps).toEqual(["scrolled", "heard", "acted"]);
 });
 
 test("it does not act once its time is up", async () => {

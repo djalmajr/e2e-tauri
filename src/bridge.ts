@@ -29,17 +29,18 @@ export class BridgeError extends Error {}
 export class BridgeTimeoutError extends BridgeError {}
 
 export class TauriBridgeClient {
+  /** For messages. */
+  readonly name: string = "bridge";
+  /** The window every command acts on. */
+  readonly windowLabel: string;
   readonly #ws: WebSocket;
   readonly #pending = new Map<string, PendingRequest>();
   #counter = 0;
   #closed = false;
 
-  private constructor(
-    ws: WebSocket,
-    /** The window every command acts on. */
-    readonly windowLabel: string,
-  ) {
+  private constructor(ws: WebSocket, windowLabel: string) {
     this.#ws = ws;
+    this.windowLabel = windowLabel;
     ws.addEventListener("message", (event: MessageEvent) => {
       const raw = typeof event.data === "string" ? event.data : "";
       let parsed: {

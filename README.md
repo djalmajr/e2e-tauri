@@ -2,13 +2,13 @@
 
 Test your real Tauri 2 app with the [`e2e`](https://e2e.com) CLI.
 
-This is an independent project. It is not made or endorsed by the authors of `e2e`, Tauri or `tauri-plugin-mcp-bridge`.
+This is an independent project. It is not made or endorsed by the authors of `e2e`, Tauri, WebdriverIO or `tauri-plugin-mcp-bridge`.
 
-The engine drives the page inside your app's own window, through the WebSocket that [`tauri-plugin-mcp-bridge`](https://crates.io/crates/tauri-plugin-mcp-bridge) opens in debug builds. Your tests use the same locators and assertions as any other `e2e` target, and can also call your Rust commands.
+The engine drives the page inside your app's own window, through the WebDriver server that [`tauri-plugin-wdio-webdriver`](https://crates.io/crates/tauri-plugin-wdio-webdriver), from the WebdriverIO project, opens in debug builds. Your tests use the same locators and assertions as any other `e2e` target, and can also call your Rust commands.
 
 ## Requirements
 
-- Tauri 2, with `tauri-plugin-mcp-bridge` 0.13
+- Tauri 2.13 or newer, with `tauri-plugin-wdio-webdriver` 2. With an older Tauri 2, use [the bridge instead](#the-bridge-instead)
 - `e2e` 0.26.1, exactly: the engine interface still changes between versions
 - Node.js 22.22.3 or newer on 22, or 24.8 or newer
 - macOS, Linux or Windows. On Windows, see [its limits](#limits).
@@ -24,32 +24,22 @@ Each version, with what changed, is in the [releases](https://github.com/djalmaj
 
 ## Prepare the app
 
-**1. Register the plugin in debug builds only.** Add `tauri-plugin-mcp-bridge = "0.13"` to `[dependencies]` in `src-tauri/Cargo.toml`. Whoever connects to the bridge can run JavaScript in your app, so keep it out of releases and on this machine:
+**1. Register the plugin in debug builds only.** Add `tauri-plugin-wdio-webdriver = "2"` to `[dependencies]` in `src-tauri/Cargo.toml`, and in `main`:
 
 ```rust
 #[cfg(debug_assertions)]
-let builder = {
-    let port = std::env::var("TAURI_MCP_BRIDGE_PORT")
-        .ok()
-        .and_then(|port| port.parse().ok())
-        .unwrap_or(9223);
-    builder.plugin(
-        tauri_plugin_mcp_bridge::Builder::new()
-            .bind_address("127.0.0.1")
-            .base_port(port)
-            .build(),
-    )
-};
+let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
 ```
 
-The plugin listens on every network interface unless you set `bind_address`. With the `app` option, the engine refuses to test an app that does.
+It opens a port only when `TAURI_WEBDRIVER_PORT` is set, which the engine does for the app it opens, and only for this machine. Whoever connects can run JavaScript in your app, so keep it out of releases.
 
-**2. Allow it.** Add `"mcp-bridge:default"` to the permissions in your capability file, and set `"withGlobalTauri": true` under `app` in `tauri.conf.json`.
+**2. Allow what the engine asks.** The title and the size of the window come through the page, so the capability file of each window you test needs `"core:default"` in its permissions. A new Tauri project already has it.
 
 **3. Give the test build its own identity,** in a `tauri.e2e.conf.json` that is merged over the normal file:
 
 ```json
 {
+  "productName": "My App (e2e)",
   "identifier": "com.example.my-app.e2e",
   "build": { "devUrl": null },
   "app": {
@@ -60,6 +50,7 @@ The plugin listens on every network interface unless you set `bind_address`. Wit
 }
 ```
 
+- **A name and an identifier of its own** let the test app live beside the one you have installed, without touching its data. What your code names by itself is still shared, such as a link scheme, a global shortcut or a saved password. If the app updates itself, give the test build other `plugins.updater.endpoints`, or it can fetch the official version.
 - The **title** is how the engine recognises the test app. It refuses any other window, so a test run cannot drive the app you have open.
 - **`incognito`** keeps the page's storage apart. On macOS, an app that is not in a bundle keeps `localStorage` in a folder named after its executable, so without this a reset in a test would also clear your own app's data. On Linux and Windows the `identifier` already keeps it apart. If your app has more than one window, leave `incognito` out on Linux: with it in any of them, the second window stays blank.
 - **`devUrl: null`** puts the built page inside the test app. Without it, a debug build loads the page from your dev server, which is not running.
@@ -71,7 +62,7 @@ The plugin listens on every network interface unless you set `bind_address`. Wit
 ```rust
 #[cfg(all(debug_assertions, target_os = "macos"))]
 fn in_e2e_run() -> bool {
-    std::env::var_os("TAURI_MCP_BRIDGE_PORT").is_some()
+    std::env::var_os("TAURI_WEBDRIVER_PORT").is_some()
 }
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -128,6 +119,35 @@ app.run(|_, _| {});
 - Keep the screen unlocked during the run. With it locked, macOS stops drawing wherever the window is.
 - Tauri keeps one `setup` function. If you have one, add the `if` to it.
 - To watch a run, leave this step out, or make `in_e2e_run` return `false`.
+
+### The bridge instead
+
+An app that cannot move to Tauri 2.13 can use [`tauri-plugin-mcp-bridge`](https://crates.io/crates/tauri-plugin-mcp-bridge) 0.13. The engine tries WebDriver first and the bridge next, so nothing changes in the configuration or in the tests. In step 4, read `TAURI_MCP_BRIDGE_PORT` instead of `TAURI_WEBDRIVER_PORT`. In place of steps 1 and 2:
+
+- Add `tauri-plugin-mcp-bridge = "0.13"` to `[dependencies]`, and register it:
+
+  ```rust
+  #[cfg(debug_assertions)]
+  let builder = {
+      let port = std::env::var("TAURI_MCP_BRIDGE_PORT")
+          .ok()
+          .and_then(|port| port.parse().ok())
+          .unwrap_or(9223);
+      builder.plugin(
+          tauri_plugin_mcp_bridge::Builder::new()
+              .bind_address("127.0.0.1")
+              .base_port(port)
+              .build(),
+      )
+  };
+  ```
+
+  The plugin listens on every network interface unless you set `bind_address`. With the `app` option, the engine refuses to test an app that does.
+- Add `"mcp-bridge:default"` to the permissions in your capability file, and set `"withGlobalTauri": true` under `app` in `tauri.conf.json`.
+
+What is different over the bridge: after a script that gives no answer, the next one can wait up to 5 seconds. On Linux and Windows, the answer of a script or an action that sends its own page away can be lost, which fails the test although it happened. On Windows, a page behind other windows does not see itself as focused.
+
+If your app has the bridge for something else, such as an AI assistant, and WebDriver for the tests, register the bridge only when `TAURI_WEBDRIVER_PORT` is not set. In a test run, both would want the same port.
 
 ## Configure
 
@@ -196,10 +216,10 @@ Then run `npx e2e run`. [`examples/minimal`](examples/minimal) is a complete app
 
 ### `app`
 
-The engine refuses ports that are already in use, runs the `build` commands in order, opens the app, waits for its bridge and ends it after the run, together with every process it started.
+The engine refuses ports that are already in use, runs the `build` commands in order, opens the app, waits until it answers and ends it after the run, together with every process it started.
 
 - `env` can be an object, or a function that receives `dataDir`, an empty folder created for this run, and `bridgePort`.
-- `TAURI_MCP_BRIDGE_PORT` is set for you. Change the port with `bridgePort`.
+- `TAURI_WEBDRIVER_PORT` is set for you, and `TAURI_MCP_BRIDGE_PORT` for the bridge. Change the port with `bridgePort`.
 - `ports` lists other local ports the app uses, such as a dev server. They must be free before and after the run.
 - The output of the builds and of the app goes to `.tmp/e2e-tauri/<time>/run.log`. The `e2e` CLI writes to `.e2e/`. Add both folders to your `.gitignore`, and to what your linter ignores.
 
@@ -210,14 +230,14 @@ launch: {
   command: "bash",
   args: ["scripts/open-app.sh"],
   readyMarker: "app is up",
-  env: { TAURI_MCP_BRIDGE_PORT: "9323" },
+  env: { TAURI_WEBDRIVER_PORT: "9323" },
   ports: [5173],
 }
 ```
 
 Your command must print `readyMarker` (`E2E_TAURI_READY` by default) once the app is up, stay running, and close the app when it receives SIGTERM. On Windows there is no SIGTERM: the engine ends the command and what it started. It must also refuse a port in use: here the engine only checks the ports at the end, and fails the run if one is still taken.
 
-The engine does not prepare the app for you here. Open it with `TAURI_MCP_BRIDGE_PORT` equal to `bridgePort`, as above, and build it with `TAURI_CONFIG` set to the content of `tauri.e2e.conf.json`.
+The engine does not prepare the app for you here. Open it with `TAURI_WEBDRIVER_PORT` equal to `bridgePort`, as above (`TAURI_MCP_BRIDGE_PORT` for the bridge), and build it with `TAURI_CONFIG` set to the content of `tauri.e2e.conf.json`.
 
 ### `attach`
 
@@ -232,9 +252,9 @@ The engine connects to an app that is already open on `bridgePort`, and never st
 | `afterReady` | none | Function that runs on every fresh page: at the start and after each restart or reset. It receives `evalJs`, `invoke` and `signal` |
 | `app`, `launch` | one is required, except in `attach` | How the app is opened |
 | `mode` | `"spawn"` | `"attach"` to use an app that is already open |
-| `bridgePort` | `9323` | Port of the test app. 9223, the plugin's default, is refused: it belongs to the app you run by hand |
-| `bridgeHost` | `"127.0.0.1"` | Host of the bridge. `app` accepts only the default |
-| `windowLabel` | `"main"` | Label of the window to test. Its capability file needs `"mcp-bridge:default"` too |
+| `bridgePort` | `9323` | Port of the test app, over WebDriver or the bridge. 9223, the bridge's default, is refused: it belongs to the app you run by hand |
+| `bridgeHost` | `"127.0.0.1"` | Host of the test app. `app` accepts only the default |
+| `windowLabel` | `"main"` | Label of the window to test. Its capability file needs the permission of [step 2](#prepare-the-app) too |
 | `resetOnStart` | `false` | Clear the page's storage before the first test |
 | `startTimeoutMs` | `600000` | Time for the builds and the start |
 | `readyTimeoutMs` | `30000` | Time to connect, for the page to be ready, and for `afterReady`. After a reload, the page gets at most 30 seconds |
@@ -263,7 +283,7 @@ afterReady: async ({ invoke }) => {
 - One window per target, and one worker: tests share the app and run one after another.
 - Actions are events sent to the page, not system input. Keys whose effect cannot be reproduced faithfully are refused with `UNSUPPORTED_CAPABILITY` instead of doing something else.
 - `hover` and taps send pointer events but do not turn on CSS `:hover`, so what only a `:hover` rule shows stays hidden.
-- On macOS and Windows, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
+- On macOS, and on Windows over the bridge, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
 - A tap gives a button or a checkbox the focus on macOS too, where a person's click takes the focus from the field and does not give it to them.
 - The name of an element leaves out what only CSS writes, with `::before` or `::after`.
 - Screenshots, video, native menus, dialogs and the title bar are out of reach.
@@ -277,8 +297,10 @@ afterReady: async ({ invoke }) => {
 
 - **"port … is already in use":** a test app is still open, or another program uses the port. Close it, or set another `bridgePort`.
 - **"title is … expected …":** the app was built without `tauri.e2e.conf.json`, or your code changes the title when it starts.
+- **"window.… not allowed":** the window has no `"core:default"` in the permissions of its capability file.
 - **"the bridge listens on 0.0.0.0":** set `.bind_address("127.0.0.1")`.
-- **"not ready within …":** a build or the app's start took too long. Read `run.log`.
+- **"not ready within …":** a build or the app's start took too long, and the message says which. Read `run.log`. If it was waiting for an app that is open, the plugin is not registered or uses another port.
+- **"setTypeOfService EINVAL" on macOS:** a fault of some versions of Node, such as 24.20, that can end the run while the app opens or closes, mostly over the bridge. Node 24.22.3 has the fix.
 - **On Linux without a desktop, such as in CI, the app takes many seconds to open each window:** Tauri asks the system for its theme, and nothing answers. Run the tests with `dbus-run-session -- xvfb-run -a npx e2e run`.
 - **"ready expression never became true":** try the expression in the app's web inspector. An empty window usually means that `devUrl` is still set.
 

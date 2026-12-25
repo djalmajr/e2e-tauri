@@ -22,6 +22,7 @@ type Mode =
   | "mark-fails"
   | "mark-not-written"
   | "mark-ok-never-fresh"
+  | "page-comes-by-itself"
   | "late-window"
   | "never-window"
   | "evaluates"
@@ -40,10 +41,10 @@ const READER_MARKER = "__e2eTauriNextId";
 
 function startFakeBridge(mode: Mode): {
   port: number;
-  state: { windowCalls: number; textCalls: number; events: string[] };
+  state: { windowCalls: number; textCalls: number; marks: number; probes: number; wiped: number; events: string[] };
 } {
   let pageMark: string | null = null;
-  const state = { windowCalls: 0, textCalls: 0, events: [] as string[] };
+  const state = { windowCalls: 0, textCalls: 0, marks: 0, probes: 0, wiped: 0, events: [] as string[] };
   // A busy page leaves the first request of each kind without an answer.
   const ignored = new Set<string>();
   const ignores = (kind: string) =>
@@ -118,12 +119,18 @@ function startFakeBridge(mode: Mode): {
             }
             return;
           }
-          if (script.includes("localStorage.clear()")) {
+          const reloads = script.includes("location.reload");
+          if (script.includes("localStorage.clear()") && !reloads) {
             state.events.push("clear");
           }
-          if (script.includes("location.reload")) {
+          if (reloads) {
             state.events.push("reload");
-            if (mode !== "mark-ok-never-fresh") pageMark = null;
+            if (script.includes("localStorage.clear()")) state.wiped += 1;
+            // The page that came by itself keeps answering for a moment.
+            if (mode === "page-comes-by-itself") {
+              pageMark = /__e2eTauriPageMark = "([^"]+)"/.exec(script)?.[1] ?? null;
+              setTimeout(() => (pageMark = null), 500);
+            } else if (mode !== "mark-ok-never-fresh") pageMark = null;
           }
           if (script.includes(READER_MARKER)) {
             if (ignores("reader")) return;
@@ -150,7 +157,7 @@ function startFakeBridge(mode: Mode): {
             });
             return;
           }
-          if (script.includes("window.__e2eTauriPageMark =")) {
+          if (script.includes("window.__e2eTauriPageMark =") && !reloads) {
             if (ignores("mark")) return;
             if (mode === "mark-fails") {
               fail("mark write failed");
@@ -159,8 +166,10 @@ function startFakeBridge(mode: Mode): {
             const match = /__e2eTauriPageMark = "([^"]+)"/.exec(script);
             // mark-not-written: the write reports success but does not
             // persist; the read-back probe must catch it.
-            pageMark =
-              mode === "mark-not-written" ? null : (match?.[1] ?? null);
+            state.marks += 1;
+            const lost =
+              mode === "mark-not-written" || (mode === "page-comes-by-itself" && state.marks < 3);
+            pageMark = lost ? null : (match?.[1] ?? null);
             reply("marked");
             return;
           }
@@ -171,6 +180,7 @@ function startFakeBridge(mode: Mode): {
           if (script.includes("mark: window.__e2eTauriPageMark")) {
             // mark-ok-never-fresh: the old page keeps answering with
             // the mark the (undispatched) reload was supposed to clear.
+            state.probes += 1;
             reply({ ready: true, mark: pageMark });
             return;
           }
@@ -531,6 +541,41 @@ describe("reload freshness requires the mark", () => {
     expect((err as EngineError).code).toBe("INVALID_STATE");
     expect((err as Error).message).toContain("reload mark was not written");
     await engine.dispose!({} as never).catch(() => {});
+  });
+
+  // A test can end as its page loads again. The next one starts with a reset.
+  test("a page that comes by itself is marked in its turn, and is not the fresh one", async () => {
+    const fake = startFakeBridge("page-comes-by-itself");
+    const engine = tauri({
+      bridgePort: fake.port,
+      readyTimeoutMs: 5_000,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready: "document.readyState === 'complete'",
+    });
+    await engine.init!(info);
+    await engine.session!.restart!({} as never);
+    await engine.dispose!({} as never).catch(() => {});
+    expect(fake.state.marks).toBe(3);
+    // One each 200 ms, and the page that came answers for 500 ms.
+    expect(fake.state.probes).toBeGreaterThanOrEqual(3);
+    expect(fake.state.wiped).toBe(0);
+  });
+
+  test("a reset clears what the page that comes by itself has saved", async () => {
+    const fake = startFakeBridge("page-comes-by-itself");
+    const engine = tauri({
+      bridgePort: fake.port,
+      readyTimeoutMs: 5_000,
+      mode: "attach",
+      expectedTitle: "Sample App (e2e)",
+      ready: "document.readyState === 'complete'",
+    });
+    await engine.init!(info);
+    await engine.session!.reset!({} as never);
+    await engine.dispose!({} as never).catch(() => {});
+    // The page that was marked is not always the one that loads again.
+    expect(fake.state.wiped).toBeGreaterThanOrEqual(1);
   });
 
   test("with the mark written but no reload, restart times out as INVALID_STATE", async () => {
