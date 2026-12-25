@@ -357,10 +357,17 @@ export function tauri(
   let openedAt = "";
   let site: unknown;
 
-  const reloadAndWait = async (
-    afterMark: string,
-    bounds: Bounds,
-  ): Promise<void> => {
+  /**
+   * The old page can send itself elsewhere after it was asked to load again, and
+   * its own load wins. From there, it is asked once more. An app that always
+   * goes from its first address to another stays where it goes.
+   */
+  const reloadAndWait = async (afterMark: string, bounds: Bounds): Promise<void> => {
+    await reloadOnce(afterMark, bounds);
+    if ((await whereabouts(OPENED_AT_SCRIPT, bounds)) !== openedAt) await reloadOnce(afterMark, bounds);
+  };
+
+  const reloadOnce = async (afterMark: string, bounds: Bounds): Promise<void> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const mark = `window.__e2eTauriPageMark = ${JSON.stringify(token)}; ${afterMark}`;
     const marking = within(bounds, MARK_MS);
@@ -420,12 +427,15 @@ export function tauri(
     }
   };
 
-  /** Storage belongs to a site, so a page of another one goes back first. */
+  /**
+   * Storage belongs to a site, so a page of another one goes back first. One
+   * that goes there meanwhile, as to sign in, keeps what is not of the app.
+   */
   const clearAndReload = async (bounds: Bounds): Promise<void> => {
     if ((await whereabouts(SITE_SCRIPT, bounds)) !== site) {
       await reloadAndWait("", bounds);
     }
-    await reloadAndWait(CLEAR_STORAGE_SCRIPT, bounds);
+    await reloadAndWait(`if (${SITE_SCRIPT} === ${JSON.stringify(site)}) ${CLEAR_STORAGE_SCRIPT}`, bounds);
   };
 
   const waitForReady = async (

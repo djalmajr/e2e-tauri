@@ -270,7 +270,7 @@ afterReady: async ({ invoke }) => {
 
 ## In a test
 
-- `app.restart()` opens the page again at its first address and keeps its storage. `app.clearState()` also clears `localStorage` and `sessionStorage`, with what the old page saves as it leaves. Neither restarts the Rust side or removes files your app wrote.
+- `app.restart()` opens the page again at its first address and keeps its storage. `app.clearState()` also clears `localStorage` and `sessionStorage`, with what the old page saves as it leaves. What another site keeps stays, and so does the app's own storage if the app always leaves for another site as it opens, as to sign in. Neither restarts the Rust side or removes files your app wrote.
 - The `tauri` fixture has `invoke(command, args)`, `evalJs(script)`, `emit(event, payload)`, `press(key)` and `resize(width, height)`.
 - `tauri.emit` reaches every window of the app, as `app.emit` in Rust does.
 - `tauri.resize` sets the size of the window. On macOS the page can be a title bar shorter.

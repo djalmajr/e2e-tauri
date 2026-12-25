@@ -92,7 +92,7 @@ function startFakeBridge(mode: Mode): {
           return;
         }
         const respond = () => {
-          if (script.includes("getEntriesByType") || script.includes("location.host")) {
+          if (script.includes("getEntriesByType") || script === "location.protocol + '//' + location.host") {
             reply("app://localhost/");
             return;
           }
