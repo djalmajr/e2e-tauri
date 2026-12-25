@@ -427,12 +427,15 @@ export function tauri(
     }
   };
 
-  /** Storage belongs to a site, so a page of another one goes back first. */
+  /**
+   * Storage belongs to a site, so a page of another one goes back first. One
+   * that goes there meanwhile, as to sign in, keeps what is not of the app.
+   */
   const clearAndReload = async (bounds: Bounds): Promise<void> => {
     if ((await whereabouts(SITE_SCRIPT, bounds)) !== site) {
       await reloadAndWait("", bounds);
     }
-    await reloadAndWait(CLEAR_STORAGE_SCRIPT, bounds);
+    await reloadAndWait(`if (${SITE_SCRIPT} === ${JSON.stringify(site)}) ${CLEAR_STORAGE_SCRIPT}`, bounds);
   };
 
   const waitForReady = async (

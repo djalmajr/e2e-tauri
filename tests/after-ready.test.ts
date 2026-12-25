@@ -419,7 +419,7 @@ describe("the storage a reset clears", () => {
   const LAST_EVENTS = ["beforeunload", "pagehide", "visibilitychange", "unload"];
 
   /** A page that saves its state all the time, and once more on `event`. */
-  const savingPage = (event: string) => {
+  const savingPage = (event: string, protocol = "app:", host = "localhost") => {
     const page = new EventTarget();
     const storages = [new Map<string, string>(), new Map<string, string>()] as const;
     const save = () => storages.forEach((storage) => storage.set("tab", "old"));
@@ -435,7 +435,7 @@ describe("the storage a reset clears", () => {
         )(
           page,
           { replaceState: () => {} },
-          { href: "app://localhost/", reload: () => {} },
+          { href: `${protocol}//${host}/`, protocol, host, reload: () => {} },
           ...storages,
           page.addEventListener.bind(page),
         ),
@@ -480,6 +480,14 @@ describe("the storage a reset clears", () => {
     });
   }
 
+  // Mutation captured: clearing whatever page comes, as one to sign in.
+  test("reset keeps what a page of another site saved", async () => {
+    const page = savingPage("pagehide", "https:", "example.com");
+    for (const script of await scriptsOf("reset")) page.run(script);
+    page.leave();
+    expect(page.stored()).toEqual(["old", "old"]);
+  });
+
   // Mutation captured: clearing on restart too.
   test("restart keeps it", async () => {
     expect(await storedAfter("restart", "pagehide")).toEqual(["old", "old"]);
@@ -522,6 +530,19 @@ test("cancelling the run while a late hook has its last words reports CANCELLED"
 });
 
 describe("cancellation and budget of restart and reset", () => {
+  // Mutation captured: a second load without the time limit of the operation.
+  test("a second load, of a page opened elsewhere, ends with the operation", async () => {
+    const fake = startFakeBridge();
+    const engine = await readyEngine(fake, async () => {});
+    fake.elsewhere.push("app://localhost/later");
+    const startedAt = performance.now();
+    const done = engine.session!.reset!(operation(new AbortController().signal, 1_500)).catch((e: unknown) => e);
+    while (fake.events.filter((event) => event === "reload").length < 2) await pause(5);
+    fake.silence.on = true;
+    expect(((await done) as EngineError).code).toBe("INVALID_STATE");
+    expect(performance.now() - startedAt).toBeLessThan(2_500);
+  });
+
   for (const kind of ["restart", "reset"] as const) {
     // Mutation captured: not passing the operation's signal to the hook.
     test(`cancelling ${kind} during afterReady is CANCELLED and stops the page calls`, async () => {
