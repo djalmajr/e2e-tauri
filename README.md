@@ -39,6 +39,7 @@ It opens a port only when `TAURI_WEBDRIVER_PORT` is set, which the engine does f
 
 ```json
 {
+  "productName": "My App (e2e)",
   "identifier": "com.example.my-app.e2e",
   "build": { "devUrl": null },
   "app": {
@@ -49,6 +50,7 @@ It opens a port only when `TAURI_WEBDRIVER_PORT` is set, which the engine does f
 }
 ```
 
+- **A name and an identifier of its own** let the test app live beside the one you have installed, without touching its data. What your code names by itself is still shared, such as a link scheme, a global shortcut or a saved password. If the app updates itself, give the test build other `plugins.updater.endpoints`, or it can fetch the official version.
 - The **title** is how the engine recognises the test app. It refuses any other window, so a test run cannot drive the app you have open.
 - **`incognito`** keeps the page's storage apart. On macOS, an app that is not in a bundle keeps `localStorage` in a folder named after its executable, so without this a reset in a test would also clear your own app's data. On Linux and Windows the `identifier` already keeps it apart. If your app has more than one window, leave `incognito` out on Linux: with it in any of them, the second window stays blank.
 - **`devUrl: null`** puts the built page inside the test app. Without it, a debug build loads the page from your dev server, which is not running.
