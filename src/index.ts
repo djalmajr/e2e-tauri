@@ -367,7 +367,7 @@ export function tauri(
       if (Date.now() >= marking.deadline) {
         throw new EngineError(
           "INVALID_STATE",
-          `tauri engine: reload mark was not written (read back ${JSON.stringify(readBack)}), refusing to treat the current page as fresh after reload`,
+          `tauri engine: reload mark was not written (read back ${JSON.stringify(readBack)}), refusing to treat the current page as fresh after reload. The page may be loading again by itself`,
           { retryable: false },
         );
       }

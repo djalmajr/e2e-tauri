@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createServer, type Socket } from "node:net";
 import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridge.ts";
 import { connectPage } from "../src/connect.ts";
 import { tauri } from "../src/index.ts";
@@ -184,6 +185,53 @@ test("the client does not use fetch", async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+describe("an answer of the server", () => {
+  /** A server that writes the answer to a script by itself, byte by byte. */
+  const raw = async (answer: (socket: Socket) => void) => {
+    const server = createServer((socket) => {
+      socket.on("error", () => {});
+      socket.on("data", (request) => {
+        if (!String(request).startsWith("GET /status")) return answer(socket);
+        const body = '{"value":{"ready":true}}';
+        socket.end(`HTTP/1.1 200 OK\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`);
+      });
+    });
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+    servers.push({ stop: () => server.close() });
+    return connect((server.address() as { port: number }).port);
+  };
+  const body = Buffer.from(JSON.stringify({ value: { json: JSON.stringify("São João ✓") } }));
+  const head = `HTTP/1.1 200 OK\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n`;
+
+  test("keeps a character that comes in two parts", async () => {
+    const inside = body.indexOf(Buffer.from("ã")) + 1;
+    const client = await raw(async (socket) => {
+      socket.write(Buffer.concat([Buffer.from(head), body.subarray(0, inside)]));
+      await Bun.sleep(30);
+      socket.end(body.subarray(inside));
+    });
+    expect(await client.evalJs("1")).toBe("São João ✓");
+    client.close();
+  });
+
+  test("that stops halfway, or comes in another protocol, is an error at once", async () => {
+    const half = Buffer.concat([Buffer.from(head), body.subarray(0, 10)]);
+    const other = "HTTP/1.1 101 Switching Protocols\r\nupgrade: other\r\nconnection: upgrade\r\n\r\n";
+    for (const answer of [
+      (socket: Socket) => void socket.write(half, () => setTimeout(() => socket.destroy(), 30)),
+      (socket: Socket) => void socket.write(other),
+    ]) {
+      const client = await raw(answer);
+      const from = performance.now();
+      const error = await refusal(client.evalJs("1", 3_000));
+      expect(performance.now() - from).toBeLessThan(1_500);
+      expect(error).toBeInstanceOf(BridgeError);
+      expect(error).not.toBeInstanceOf(BridgeTimeoutError);
+      client.close();
+    }
+  });
 });
 
 describe("a script the plugin sends twice", () => {

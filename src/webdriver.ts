@@ -115,6 +115,11 @@ function send(
           : { "content-type": "application/json", "content-length": Buffer.byteLength(content) },
     });
     sent.on("error", reject);
+    // Without this, nothing would say that such an answer is none.
+    sent.on("upgrade", (_response, socket) => {
+      socket.destroy();
+      reject(new Error("it answered in another protocol"));
+    });
     sent.on("response", async (response) => {
       try {
         const parts: Buffer[] = [];
