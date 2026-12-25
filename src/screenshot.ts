@@ -21,11 +21,40 @@ const PAGE_SOURCE = `
   };
   const nothing = () => ({ secret: [], roots: [] });
   const opacityOf = (el) => el.ownerDocument.defaultView.getComputedStyle(el).opacity;
+  const showAgain = ({ el, css, styled }) => {
+    const old = document.createElement('i').style;
+    old.cssText = css;
+    const ours = (name, value) =>
+      el.style.getPropertyValue(name) === value && el.style.getPropertyPriority(name) === 'important';
+    const giveBack = (name) => {
+      const value = old.getPropertyValue(name);
+      if (value) el.style.setProperty(name, value, old.getPropertyPriority(name));
+    };
+    if (ours('opacity', '0')) {
+      el.style.removeProperty('opacity');
+      giveBack('opacity');
+    }
+    // Read in between, or a transition of the app would start from here. The
+    // frame it was in can be gone.
+    if (el.ownerDocument.defaultView) opacityOf(el);
+    if (ours('transition-property', 'none')) {
+      el.style.removeProperty('transition');
+      ['transition', ...[...old].filter((name) => name.startsWith('transition-'))].forEach(giveBack);
+    }
+    // Read first: WebKit does not remove an attribute it has yet to write.
+    if (!styled && !el.getAttribute('style')) el.removeAttribute('style');
+  };
 `;
 
 /** Hides them and gives how many there are, once the page has drawn it. */
 export const HIDE_SCRIPT = `(async () => {
   ${PAGE_SOURCE}
+  // Of a run that ended in the middle, in an app that stayed open.
+  const left = window.__e2eTauriHidden;
+  if (left) {
+    left.watcher.disconnect();
+    left.hidden.forEach(showAgain);
+  }
   const { secret, roots } = look(document, nothing());
   const hidden = secret.map((el) => {
     const before = { el, css: el.style.cssText, styled: el.hasAttribute('style') };
@@ -76,30 +105,6 @@ export const SHOW_SCRIPT = `(() => {
       return target.localName === 'input' && [String(oldValue).toLowerCase(), target.type].includes('password');
     }
     return known.has(target) && !String(oldValue).includes('opacity: 0 !important');
-  };
-
-  const showAgain = ({ el, css, styled }) => {
-    const old = document.createElement('i').style;
-    old.cssText = css;
-    const ours = (name, value) =>
-      el.style.getPropertyValue(name) === value && el.style.getPropertyPriority(name) === 'important';
-    const giveBack = (name) => {
-      const value = old.getPropertyValue(name);
-      if (value) el.style.setProperty(name, value, old.getPropertyPriority(name));
-    };
-    if (ours('opacity', '0')) {
-      el.style.removeProperty('opacity');
-      giveBack('opacity');
-    }
-    // Read in between, or a transition of the app would start from here. The
-    // frame it was in can be gone.
-    if (el.ownerDocument.defaultView) opacityOf(el);
-    if (ours('transition-property', 'none')) {
-      el.style.removeProperty('transition');
-      ['transition', ...[...old].filter((name) => name.startsWith('transition-'))].forEach(giveBack);
-    }
-    // Read first: WebKit does not remove an attribute it has yet to write.
-    if (!styled && !el.getAttribute('style')) el.removeAttribute('style');
   };
 
   try {

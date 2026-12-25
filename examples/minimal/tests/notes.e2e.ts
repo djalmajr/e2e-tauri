@@ -176,6 +176,7 @@ test("a screenshot of a page that changes meanwhile hides what is new, and gives
   expect(await during("", add)).toEqual(["known known late", "1", style]);
   expect(await during("", `${add} late.remove();`)).toEqual(["known known", "1", style]);
   expect(await during('<input id="other">', `other.type = "password"; other.type = "text";`)).toEqual(["known known", "1", style]);
+  expect(await during('<input id="other">', `other.type = "password"; other.remove();`)).toEqual(["known known", "1", style]);
   expect(await during("", `known.style.opacity = "1"; known.style.setProperty("opacity", "0", "important");`)).toEqual([
     "known known known", "1", style,
   ]);
@@ -191,6 +192,15 @@ test("a screenshot of a page that changes meanwhile hides what is new, and gives
   expect(await during("", `known.style.cssText = "color: red";`)).toEqual(["known known", "1", "color: red;"]);
   await during("", `known.style.opacity = "0.5"; known.style.transition = "color 1s";`);
   expect(await tauri.evalJs(`[known.style.opacity, known.style.transitionDuration]`)).toEqual(["0.5", "1s"]);
+  // A run that ended in the middle left the field hidden, in an app that stays open.
+  await during("", "window.left = window.__e2eTauriHidden;");
+  await tauri.evalJs(`(() => {
+    window.__e2eTauriHidden = window.left;
+    known.style.setProperty("transition", "none", "important");
+    known.style.setProperty("opacity", "0", "important");
+  })()`);
+  await app.screenshot();
+  expect(await tauri.evalJs(`[getComputedStyle(known).opacity, known.getAttribute("style")]`)).toEqual(["1", style]);
   // A field that goes away with its frame does not keep the others hidden.
   const fill = `frame.contentDocument.body.innerHTML = '<input type="password">';`;
   expect(await during('<iframe id="frame"></iframe>', "frame.remove();", fill)).toEqual(["known", "1", style]);
