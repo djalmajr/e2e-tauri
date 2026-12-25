@@ -209,6 +209,7 @@ export class WebDriverClient implements PageClient {
       const outcome = await this.#run(script, page, Math.ceil(deadline - sentAt));
       if ("json" in outcome) return JSON.parse(outcome.json);
       if ("failed" in outcome) throw new BridgeError(`script failed: ${outcome.failed}`);
+      this.#page = outcome.page;
       // Another page has loaded. Soon enough, it is the first to see the script,
       // which can go again. Later, the page before may have run it.
       const now = performance.now();
@@ -216,7 +217,7 @@ export class WebDriverClient implements PageClient {
       if (mayHaveRun || now >= deadline) {
         throw new BridgeTimeoutError("another page loaded before the script gave its answer");
       }
-      page = this.#page = outcome.page;
+      page = outcome.page;
     }
   }
 

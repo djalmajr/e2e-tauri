@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridge.ts";
 import { connectPage } from "../src/connect.ts";
-import { tauri } from "../src/index.ts";
+import { tauri, type TauriFixtures } from "../src/index.ts";
 import { asyncBody, pageScript, WebDriverClient } from "../src/webdriver.ts";
 
 /** Runs what the client sends in a page with a `window` of its own. */
@@ -284,6 +284,14 @@ describe("a script the plugin sends twice", () => {
     });
   }
 
+  test("a read of a page that is always slow fails once at most", async () => {
+    const { client, taps } = await reloading(isMeant, late);
+    expect(await refusal(client.evalJs(TAP, 4_500, true))).toBeInstanceOf(BridgeTimeoutError);
+    expect(await client.evalJs(TAP, 4_500, true)).toBe(1);
+    client.close();
+    expect(taps()).toEqual({ before: undefined, next: 1 });
+  });
+
   test("goes at once to the page that was just read, and asks its name otherwise", async () => {
     const { port, asked } = startServer();
     const client = await connect(port);
@@ -462,6 +470,60 @@ describe("the choice of the plugin", () => {
       if (name === "a refusal") expect(error.message).toContain("Host is not accepted");
     });
   }
+
+  test("the engine asks the page its name before what cannot be asked again", async () => {
+    const asked: string[] = [];
+    let ready = false;
+    const { port } = startServer((what, { script } = {}) => {
+      if (what !== "POST /wdio/eval") return undefined;
+      const nameless = script.includes(", null, arguments[");
+      asked.push(nameless ? "name" : "script");
+      if (nameless) return Response.json({ value: { page: "p1" } });
+      const answer = script.includes("get_all_windows")
+        ? [["main"], "Sample App (e2e)"]
+        : script.includes("__e2eTauriNextId")
+          ? { nodes: [], viewport: { width: 1, height: 1 }, location: "/", truncated: false }
+          : script.includes("getEntriesByType") || script.includes("location.host")
+            ? "tauri://localhost"
+            : ready
+              ? {}
+              : true;
+      return Response.json({ value: { json: JSON.stringify(answer) } });
+    });
+    const engine = tauri({
+      mode: "attach",
+      bridgePort: port,
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+      readyTimeoutMs: 3_000,
+    });
+    await engine.init!({ log: () => {}, projectRoot: "." } as never);
+    ready = true;
+    const context = { timeoutMs: 2_000, signal: new AbortController().signal } as never;
+    const root = { id: "root", revision: "" };
+    let fixture: TauriFixtures["tauri"] | undefined;
+    engine.fixtures!.tauri!({ fixture: (_name: string, api: never) => (fixture = api) } as never);
+    const first = async (act: () => unknown) => {
+      asked.length = 0;
+      await act();
+      return asked[0];
+    };
+    const kinds = {
+      observe: await first(() => engine.observe!(context)),
+      perform: await first(() => engine.perform!(root, { kind: "tap" } as never, context)),
+      performAt: await first(() => engine.performAt!({ x: 1, y: 1 } as never, { kind: "tap" } as never, context)),
+      type: await first(() => engine.keyboard!.type("a", { replace: false } as never, context)),
+      press: await first(() => engine.keyboard!.press("Tab", context)),
+      evalJs: await first(() => fixture!.evalJs("1")),
+      invoke: await first(() => fixture!.invoke("save")),
+      emit: await first(() => fixture!.emit("saved")),
+      fixturePress: await first(() => fixture!.press("Tab")),
+    };
+    await engine.dispose!({} as never);
+    const { observe, ...others } = kinds;
+    expect(observe).toBe("script");
+    expect(new Set(Object.values(others))).toEqual(new Set(["name"]));
+  });
 
   test("the engine tests the app over WebDriver, and refuses one with another title", async () => {
     for (const [expectedTitle, message] of [

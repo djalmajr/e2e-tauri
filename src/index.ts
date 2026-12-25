@@ -663,7 +663,6 @@ export function tauri(
         performScript({ ...payload, scrolled: scrolls === MAX_SCROLLS }),
         budget,
         "ACTION_MAY_HAVE_COMMITTED",
-        true,
       );
       throwIfActionError(result, ref);
       if (!(result as { scrolled?: boolean }).scrolled) return typeRest(result, bounds);
