@@ -189,8 +189,13 @@ function newRunDir(projectRoot: string): string {
 /** How long an aborted `afterReady` has to say what it was waiting for. */
 const LAST_WORDS_MS = 100;
 
-/** How long a pointer action waits for a page that draws no frame. */
-const SCROLL_HEARD_MS = 500;
+/**
+ * How long a pointer action waits for the page to hear of a scroll. The frames
+ * of a page that shows can be late, and the scroll comes with the frame. A
+ * hidden page draws none, but hears of the scroll at once.
+ */
+const SCROLL_HEARD_MS = 3_000;
+const HIDDEN_PAGE_MS = 500;
 /** A page can move the target again as it hears of a scroll. */
 const MAX_SCROLLS = 3;
 /** How long pages can take each other's place before one keeps its mark. */
@@ -615,12 +620,14 @@ export function tauri(
    */
   const waitForScroll = async (operation: Bounds): Promise<void> => {
     const { signal, deadline } = within(operation, SCROLL_HEARD_MS);
-    while (Date.now() < deadline) {
+    let hiddenFrom = Infinity;
+    while (Date.now() < Math.min(deadline, hiddenFrom + HIDDEN_PAGE_MS)) {
       await sleep(10);
       const heard = await cancellable(signal, () =>
         evalBounded(SCROLL_HEARD_SOURCE, leftOf(operation), "OPERATION_TIMEOUT"),
       );
       if (heard === true) return;
+      hiddenFrom = heard === "hidden" ? Math.min(hiddenFrom, Date.now()) : Infinity;
     }
   };
 

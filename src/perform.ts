@@ -1587,9 +1587,12 @@ export function performScript(payload: PerformPayload): string {
   return `${PERFORM_SOURCE}(${JSON.stringify(payload)})`;
 }
 
-/** Whether the page has heard of the last scroll. A new page has none. */
+/**
+ * Whether the page has heard of the last scroll, or `'hidden'` when it has not
+ * and draws no frame that would tell. A new page has none.
+ */
 export const SCROLL_HEARD_SOURCE =
-  "!globalThis.__e2eTauriScroll || globalThis.__e2eTauriScroll.heard";
+  "!globalThis.__e2eTauriScroll || globalThis.__e2eTauriScroll.heard || (document.visibilityState === 'hidden' && 'hidden')";
 
 /** Map an in-page result sentinel to an EngineError (or undefined = ok). */
 export function throwIfActionError(result: unknown, ref: NodeRef): void {
