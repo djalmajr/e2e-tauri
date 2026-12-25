@@ -183,12 +183,8 @@ export class TauriBridgeClient {
     return windows;
   }
 
-  /**
-   * Raw `execute_js`; maps the plugin's `{__mcp_error__}` sentinel to a throw.
-   * `afterRead` says that the caller has just read the page, or asks again
-   * after a timeout. It saves WebDriver a question, and means nothing here.
-   */
-  async evalJs(script: string, timeoutMs = 4_500, _afterRead = false): Promise<unknown> {
+  /** Raw `execute_js`; maps the plugin's `{__mcp_error__}` sentinel to a throw. */
+  async evalJs(script: string, timeoutMs = 4_500): Promise<unknown> {
     const result = await this.send(
       "execute_js",
       { script, windowLabel: this.windowLabel },

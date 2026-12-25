@@ -224,8 +224,6 @@ export function tauri(
       | "ENGINE_FAILURE"
       | "ACTION_MAY_HAVE_COMMITTED"
       | "OPERATION_TIMEOUT" = "ENGINE_FAILURE",
-    /** As in `evalJs`. A read is asked again. */
-    afterRead = timeoutCode === "OPERATION_TIMEOUT",
   ): Promise<unknown> => {
     const budget = context?.timeoutMs;
     const timeoutMs =
@@ -233,7 +231,7 @@ export function tauri(
         ? Math.min(budget, 4_500)
         : 4_500;
     try {
-      return await requireClient().evalJs(script, timeoutMs, afterRead);
+      return await requireClient().evalJs(script, timeoutMs);
     } catch (err) {
       if (err instanceof EngineError) throw err;
       const message = (err as Error).message;
@@ -277,7 +275,7 @@ export function tauri(
     cancellable(bounds.signal, async () => {
       const left = bounds.deadline - Date.now();
       if (left <= 0) throw new Error("no time left in the operation budget");
-      return requireClient().evalJs(script, Math.min(limitMs, left), true);
+      return requireClient().evalJs(script, Math.min(limitMs, left));
     });
 
   /** `evalWithin`, asked again while a busy page gives no answer. */
@@ -640,7 +638,6 @@ export function tauri(
         performScript(payload),
         leftOf(bounds),
         "ACTION_MAY_HAVE_COMMITTED",
-        true,
       );
       throwIfActionError(next, ROOT_REF);
       const rest = (next as { left?: string }).left;

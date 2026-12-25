@@ -18,10 +18,8 @@ export type PageClient = Pick<
 const ANSWER_GRACE_MS = 500;
 /** The server itself waits 10 s for the window. */
 const SESSION_MS = 11_000;
-/** Scripts that ended and whose outcome the page keeps. */
+/** Outcomes the page keeps after it gave them. */
 const KEPT_RUNS = 200;
-/** The plugin waits 750 ms before it sends a script again. */
-const REPEAT_MS = 700;
 
 const parses = (body: string): boolean => {
   try {
@@ -32,44 +30,65 @@ const parses = (body: string): boolean => {
   }
 };
 
-/** As the bridge does: an expression gives its value, and statements none. */
-export function asyncBody(script: string): string {
-  const expression = script.trim().replace(/;+$/, "");
-  const body = `return (${expression}\n);`;
-  return parses(`return async () => { ${body} }`) ? body : script;
+/**
+ * The script as a function. As over the bridge, an expression gives its value,
+ * and statements none. Only one that waits is `async`: the others give their
+ * value at once.
+ */
+export function scriptFunction(script: string): string {
+  const open = /\bawait\b/.test(script) ? "async () => {" : "() => {";
+  const expression = `${open} return (${script.trim().replace(/;+$/, "")}\n); }`;
+  return parses(`return ${expression}`) ? expression : `${open} ${script}\n}`;
 }
 
-/** `page`: the script did not run, because it was meant for another page. */
-type Outcome = { json: string } | { failed: string } | { page: string };
+/** What the page says of a script. `lost`: it knows nothing of it. */
+type Outcome = { json: string } | { failed: string } | { pending: true } | { lost: true };
+
+const PAGE_SOURCE = `
+  const runs = window.__e2eTauriRuns || (window.__e2eTauriRuns = { byId: new Map(), given: [] });
+  const give = (id, outcome) => {
+    runs.given.push(id);
+    if (runs.given.length > ${KEPT_RUNS}) runs.byId.delete(runs.given.shift());
+    done({ ok: true, value: outcome });
+  };`;
 
 /**
- * On macOS the plugin sends a script again when WebKit loses its answer, and a
- * tap must not happen twice. So the page keeps what each script gave. Loading
- * loses that, and it loses the answer too: for this, a page has the name of the
- * first script that reaches it, and runs only the scripts that know its name.
+ * Runs a script, and answers before it returns to the page: with the outcome,
+ * or, for one that waits, that it has started. On macOS the plugin sends a
+ * script again when WebKit loses the answer, also to the next page. An answer
+ * given this soon is on its way before the page can go, so a script that comes
+ * again did not run, unless this page knows it.
  */
-export function pageScript(script: string, id: string, knownPage: string | null): string {
-  return `const __e2eTauriScript = async () => { ${asyncBody(script)}
-};
-((script, id, knownPage, done) => {
-  const say = (value) => done({ ok: true, value });
-  const page = window.__e2eTauriPage || (window.__e2eTauriPage = { name: id, runs: new Map(), ended: [] });
-  if (page.name !== knownPage) return say({ page: page.name });
-  let run = page.runs.get(id);
+export function startScript(script: string, id: string): string {
+  return `const __e2eTauriScript = ${scriptFunction(script)};
+((script, id, done) => {${PAGE_SOURCE}
+  const valueOf = (value) => ({ json: JSON.stringify(value) || "null" });
+  const errorOf = (error) => ({ failed: String((error && error.message) || error) });
+  let run = runs.byId.get(id);
   if (!run) {
-    run = script();
-    page.runs.set(id, run);
-    const end = () => {
-      page.ended.push(id);
-      if (page.ended.length > ${KEPT_RUNS}) page.runs.delete(page.ended.shift());
-    };
-    run.then(end, end);
+    run = {};
+    runs.byId.set(id, run);
+    try {
+      const value = script();
+      if (value && typeof value.then === "function") {
+        run.waiting = Promise.resolve(value).then(valueOf).catch(errorOf);
+      } else {
+        run.outcome = valueOf(value);
+      }
+    } catch (error) {
+      run.outcome = errorOf(error);
+    }
   }
-  run.then((value) => JSON.stringify(value) || "null").then(
-    (json) => say({ json }),
-    (error) => say({ failed: String((error && error.message) || error) }),
-  );
-})(__e2eTauriScript, ${JSON.stringify(id)}, ${JSON.stringify(knownPage)}, arguments[arguments.length - 1]);`;
+  if (run.outcome) give(id, run.outcome); else done({ ok: true, value: { pending: true } });
+})(__e2eTauriScript, ${JSON.stringify(id)}, arguments[arguments.length - 1]);`;
+}
+
+/** Waits for a script that has started. It can be asked twice. */
+export function outcomeScript(id: string): string {
+  return `((id, done) => {${PAGE_SOURCE}
+  const run = runs.byId.get(id);
+  if (run) run.waiting.then((outcome) => give(id, outcome)); else done({ ok: true, value: { lost: true } });
+})(${JSON.stringify(id)}, arguments[arguments.length - 1]);`;
 }
 
 /** Why no answer came: `fetch` itself only says that it failed. */
@@ -86,10 +105,6 @@ export class WebDriverClient implements PageClient {
   readonly #base: string;
   readonly #stop = new AbortController();
   #session: string | null = null;
-  /** The name of the page that gave the last answer. */
-  #page: string | null = null;
-  /** Whether the plugin can send a script again: on macOS, or not known yet. */
-  #repeats = true;
 
   private constructor(base: string, windowLabel: string) {
     this.#base = base;
@@ -156,7 +171,7 @@ export class WebDriverClient implements PageClient {
   /** On Windows, a session also makes the page behave as if in front. */
   async #inSession(): Promise<string> {
     if (this.#session === null) {
-      const { sessionId, capabilities } = (await this.#ask(
+      const { sessionId } = (await this.#ask(
         "POST",
         "/session",
         {
@@ -165,9 +180,8 @@ export class WebDriverClient implements PageClient {
           },
         },
         SESSION_MS,
-      )) as { sessionId: string; capabilities: { platformName?: string } };
+      )) as { sessionId: string };
       this.#session = `/session/${sessionId}`;
-      this.#repeats = capabilities.platformName === "macos";
     }
     return this.#session;
   }
@@ -199,45 +213,47 @@ export class WebDriverClient implements PageClient {
     return labels.map((label) => (label === this.windowLabel ? { label, title } : { label }));
   }
 
-  async evalJs(script: string, timeoutMs = 4_500, afterRead = false): Promise<unknown> {
+  async evalJs(script: string, timeoutMs = 4_500): Promise<unknown> {
     const deadline = performance.now() + timeoutMs;
-    // Without a name, no page runs the script: each only tells its own, which
-    // it can do twice. The wait for a page that is still opening goes there.
-    let page = this.#repeats && !afterRead ? null : this.#page;
-    for (;;) {
-      const sentAt = performance.now();
-      const outcome = await this.#run(script, page, Math.ceil(deadline - sentAt));
-      if ("json" in outcome) return JSON.parse(outcome.json);
-      if ("failed" in outcome) throw new BridgeError(`script failed: ${outcome.failed}`);
-      this.#page = outcome.page;
-      // Another page has loaded. Soon enough, it is the first to see the script,
-      // which can go again. Later, the page before may have run it.
-      const now = performance.now();
-      const mayHaveRun = page !== null && this.#repeats && now - sentAt >= REPEAT_MS;
-      if (mayHaveRun || now >= deadline) {
-        throw new BridgeTimeoutError("another page loaded before the script gave its answer");
-      }
-      page = outcome.page;
-    }
-  }
-
-  async #run(script: string, page: string | null, timeoutMs: number): Promise<Outcome> {
+    const id = randomUUID();
+    let outcome: Outcome;
     try {
-      return (await this.#ask(
-        "POST",
-        "/wdio/eval",
-        {
-          script: pageScript(script, randomUUID(), page),
-          window_label: this.windowLabel,
-          timeout_ms: timeoutMs,
-          element_refs: false,
-        },
-        timeoutMs + ANSWER_GRACE_MS,
-      )) as Outcome;
+      outcome = await this.#run(startScript(script, id), timeoutMs);
     } catch (err) {
       if (err instanceof BridgeTimeoutError) throw err;
       throw new BridgeError(`script failed: ${(err as Error).message}`);
     }
+    if ("pending" in outcome) outcome = await this.#outcomeOf(id, deadline);
+    if ("json" in outcome) return JSON.parse(outcome.json);
+    throw new BridgeError(`script failed: ${"failed" in outcome ? outcome.failed : "no outcome"}`);
+  }
+
+  /** It has started: without its outcome, nobody knows what it did. */
+  async #outcomeOf(id: string, deadline: number): Promise<Outcome> {
+    let reason = "another page loaded";
+    try {
+      const left = Math.max(1, Math.ceil(deadline - performance.now()));
+      const outcome = await this.#run(outcomeScript(id), left);
+      if (!("lost" in outcome)) return outcome;
+    } catch (err) {
+      if (err instanceof BridgeTimeoutError) throw err;
+      reason = (err as Error).message;
+    }
+    throw new BridgeTimeoutError(`the script started, and gave no answer: ${reason}`);
+  }
+
+  async #run(script: string, timeoutMs: number): Promise<Outcome> {
+    return (await this.#ask(
+      "POST",
+      "/wdio/eval",
+      {
+        script,
+        window_label: this.windowLabel,
+        timeout_ms: timeoutMs,
+        element_refs: false,
+      },
+      timeoutMs + ANSWER_GRACE_MS,
+    )) as Outcome;
   }
 
   /** Invoke a Tauri command from inside the webview. */

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridge.ts";
 import { connectPage } from "../src/connect.ts";
-import { tauri, type TauriFixtures } from "../src/index.ts";
-import { asyncBody, pageScript, WebDriverClient } from "../src/webdriver.ts";
+import { tauri } from "../src/index.ts";
+import { outcomeScript, scriptFunction, startScript, WebDriverClient } from "../src/webdriver.ts";
 
 /** Runs what the client sends in a page with a `window` of its own. */
 const page = (window: Record<string, unknown> = {}) => {
@@ -38,7 +38,7 @@ type Answer = Response | undefined | Promise<Response | undefined>;
  * shapes of the real one, with a page that runs the scripts. `instead` answers
  * a request in another way.
  */
-function startServer(instead: (what: string, body: any) => Answer = () => undefined, platformName = "macos") {
+function startServer(instead: (what: string, body: any) => Answer = () => undefined) {
   const asked: Asked[] = [];
   const invoked: Array<[string, unknown]> = [];
   const { window, ask } = page({
@@ -63,7 +63,7 @@ function startServer(instead: (what: string, body: any) => Answer = () => undefi
         case "GET /status":
           return Response.json({ value: { ready: true, message: "ready" } });
         case "POST /session":
-          return Response.json({ value: { sessionId: "s1", capabilities: { platformName } } });
+          return Response.json({ value: { sessionId: "s1", capabilities: {} } });
         case "GET /session/s1/window/rect":
           return Response.json({ value: { x: 0, y: 0, width: 490, height: 670 } });
         case "POST /session/s1/window/rect":
@@ -170,21 +170,50 @@ describe("a script sent to the page", () => {
 
 describe("a script the plugin sends twice", () => {
   const TAP = "window.taps = (window.taps || 0) + 1";
+  const PENDING = { ok: true, value: { pending: true } };
+
   for (const [name, script, outcome] of [
     ["that answers", TAP, { json: "1" }],
     ["that fails", `(() => { ${TAP}; throw new Error('no'); })()`, { failed: "no" }],
   ] as const) {
     test(`${name} has its effect once, and gives the same outcome`, async () => {
       const { window, ask } = page();
-      expect(await ask(pageScript(script, "one", null))).toEqual({ ok: true, value: { page: "one" } });
-      const text = pageScript(script, "two", "one");
+      const text = startScript(script, "one");
       expect(await ask(text)).toEqual({ ok: true, value: outcome });
       expect(await ask(text)).toEqual({ ok: true, value: outcome });
       expect(window.taps).toBe(1);
-      await ask(pageScript(script, "three", "one"));
+      await ask(startScript(script, "two"));
       expect(window.taps).toBe(2);
     });
   }
+
+  for (const [name, script, outcome] of [
+    ["that waits", `(${TAP}, new Promise((done) => (window.end = done)))`, { json: '"over"' }],
+    ["that waits and fails", `(${TAP}, new Promise((_, fail) => (window.end = fail)))`, { failed: "over" }],
+    ["with an `await`", `${TAP}; return await new Promise((done) => (window.end = done));`, { json: '"over"' }],
+  ] as const) {
+    test(`${name} has its effect once, and its outcome can be asked twice`, async () => {
+      const { window, ask } = page();
+      const text = startScript(script, "one");
+      expect(await ask(text)).toEqual(PENDING);
+      expect(await ask(text)).toEqual(PENDING);
+      const asked = [ask(outcomeScript("one")), ask(outcomeScript("one"))];
+      (window.end as (value: string) => void)("over");
+      const answer = { ok: true, value: outcome };
+      expect(await Promise.all([...asked, ask(outcomeScript("one"))])).toEqual([answer, answer, answer]);
+      expect(window.taps).toBe(1);
+    });
+  }
+
+  // What comes later can be lost with the page, after the script had its effect.
+  test("answers before it gives the page back", () => {
+    for (const script of ["1", "(() => { throw 1; })()", "new Promise(() => {})", "await 1;"]) {
+      let answers = 0;
+      const text = startScript(script, "one");
+      new Function("window", "done", `(function () { ${text} }).apply(null, [done]);`)({}, () => answers++);
+      expect([script, answers]).toEqual([script, 1]);
+    }
+  });
 
   test("each script the client sends is one of its own", async () => {
     const { port, window } = startServer();
@@ -196,124 +225,102 @@ describe("a script the plugin sends twice", () => {
 
   test("the page keeps the last outcomes, and any script still running", async () => {
     const { window, ask } = page();
-    await ask(pageScript("1", "first", null));
-    const slow = pageScript(`(${TAP}, new Promise((done) => (window.end = done)))`, "slow", "first");
-    const waiting = ask(slow);
-    for (let id = 0; id < 250; id++) await ask(pageScript("1", String(id), "first"));
-    const again = ask(slow);
+    const slow = startScript(`(${TAP}, new Promise((done) => (window.end = done)))`, "slow");
+    await ask(slow);
+    for (let id = 0; id < 250; id++) await ask(startScript("1", String(id)));
+    expect(await ask(slow)).toEqual(PENDING);
     (window.end as (value: string) => void)("over");
-    const outcome = { ok: true, value: { json: '"over"' } };
-    expect(await Promise.all([waiting, again])).toEqual([outcome, outcome]);
+    expect(await ask(outcomeScript("slow"))).toEqual({ ok: true, value: { json: '"over"' } });
     expect(window.taps).toBe(1);
-    expect((window.__e2eTauriPage as { runs: Map<string, unknown> }).runs.size).toBe(200);
+    expect((window.__e2eTauriRuns as { byId: Map<string, unknown> }).byId.size).toBe(200);
   });
 
   test("the script sees the names of the page, not those of the guard", async () => {
-    const { ask } = page();
-    await ask(pageScript("1", "one", null));
-    const names = "[typeof id, typeof run, typeof page, typeof knownPage, typeof script, typeof say]";
-    expect(await ask(pageScript(names, "two", "one"))).toEqual({
-      ok: true,
-      value: { json: JSON.stringify(Array(6).fill("undefined")) },
-    });
+    const names = "[typeof id, typeof run, typeof runs, typeof give, typeof script, typeof errorOf]";
+    const seen = JSON.stringify(Array(6).fill("undefined"));
+    expect(await page().ask(startScript(names, "one"))).toEqual({ ok: true, value: { json: seen } });
   });
 
-  test("a body keeps the comment at its end away from what follows", () => {
-    expect(asyncBody("1 // one")).toBe("return (1 // one\n);");
+  test("a comment at the end of the script stays away from what follows", () => {
+    expect(scriptFunction("1 // one")).toBe("() => { return (1 // one\n); }");
+    expect(scriptFunction("let n; // one")).toBe("() => { let n; // one\n}");
   });
-
-  const answerOf = async ({ ask }: ReturnType<typeof page>, body: any) =>
-    Response.json({ value: ((await ask(body.script)) as { value: unknown }).value });
-  /** Whether a page may run it, or only tell its own name. */
-  const isMeant = (body: any) => !body.script.includes(", null, arguments[");
 
   /**
-   * An app whose page loads again as the client asks for `TAP`. `load` answers
-   * the first request that `when` picks; from then on, the new page does.
+   * An app whose page loads again as the client sends `TAP`. `load` answers
+   * that request; from then on, the new page does.
    */
-  const reloading = async (
-    when: (body: any) => boolean,
-    load: (body: any, next: ReturnType<typeof page>) => Answer,
-    platformName?: string,
-  ) => {
+  const reloading = async (load: (body: any, before: any, next: any) => Answer) => {
     const next = page();
     let loaded = false;
-    const before = startServer((what, body) => {
+    const answerOf = async ({ ask }: { ask: typeof next.ask }, body: any) =>
+      Response.json({ value: ((await ask(body.script)) as { value: unknown }).value });
+    const old = page();
+    const { port } = startServer(async (what, body) => {
       if (what !== "POST /wdio/eval") return undefined;
       if (loaded) return answerOf(next, body);
-      if (!body.script.includes(TAP) || !when(body)) return undefined;
+      if (!body.script.includes(TAP)) return undefined;
       loaded = true;
-      return load(body, next);
-    }, platformName);
-    const client = await connect(before.port);
-    await client.listWindows();
-    const taps = () => ({ before: before.window.taps, next: next.window.taps });
-    return { client, before, taps };
+      return load(body, (b = body) => answerOf(old, b), (b = body) => answerOf(next, b));
+    });
+    const client = await connect(port);
+    return { client, taps: () => ({ before: old.window.taps, next: next.window.taps }) };
   };
 
-  test("does not run in the page that loads before the first answer", async () => {
-    // What the plugin does on macOS: the answer is lost, and it tries again.
-    const { client, before, taps } = await reloading(isMeant, async (body, next) => {
-      new Function("window", "done", `(function () { ${body.script} }).apply(null, [done]);`)(before.window, () => {});
-      await Bun.sleep(750);
-      return answerOf(next, body);
+  test("runs in the page that loads instead, however late it opens", async () => {
+    // What the plugin does on macOS: no page took it, and it tries again.
+    const { client, taps } = await reloading(async (_, __, next) => {
+      await Bun.sleep(800);
+      return next();
     });
-    const error = await refusal(client.evalJs(TAP));
+    expect(await client.evalJs(TAP)).toBe(1);
+    client.close();
+    expect(taps()).toEqual({ before: undefined, next: 1 });
+  });
+
+  test("does not run again in the page that loads while it waits", async () => {
+    const { client, taps } = await reloading((_, before) => before());
+    const error = await refusal(client.evalJs(`(${TAP}, new Promise(() => {}))`));
     expect(error).toBeInstanceOf(BridgeTimeoutError); // It may have happened, and it did.
+    expect(error.message).toBe("the script started, and gave no answer: another page loaded");
     expect(taps()).toEqual({ before: 1, next: undefined });
     // What is sent from now on is for the new page.
     expect(await client.evalJs(TAP)).toBe(1);
     client.close();
   });
 
-  const late = async (body: any, next: ReturnType<typeof page>) => {
-    await Bun.sleep(800);
-    return answerOf(next, body);
-  };
-  const always = () => true;
-  for (const [name, when, load, afterRead, platform] of [
-    ["that has just loaded, when it is the first to see it", isMeant, (body, next) => answerOf(next, body), true, "macos"],
-    ["that takes long to open", always, late, false, "macos"],
-    ["that takes long to open, where no script is sent twice", isMeant, late, true, "linux"],
-  ] as [string, (body: any) => boolean, typeof late, boolean, string][]) {
-    test(`runs once in a page ${name}`, async () => {
-      const { client, taps } = await reloading(when, load, platform);
-      expect(await client.evalJs(TAP, 4_500, afterRead)).toBe(1);
-      client.close();
-      expect(taps()).toEqual({ before: undefined, next: 1 });
-    });
-  }
-
-  test("a read of a page that is always slow fails once at most", async () => {
-    const { client, taps } = await reloading(isMeant, late);
-    expect(await refusal(client.evalJs(TAP, 4_500, true))).toBeInstanceOf(BridgeTimeoutError);
-    expect(await client.evalJs(TAP, 4_500, true)).toBe(1);
-    client.close();
-    expect(taps()).toEqual({ before: undefined, next: 1 });
-  });
-
-  test("goes at once to the page that was just read, and asks its name otherwise", async () => {
-    const { port, asked } = startServer();
-    const client = await connect(port);
-    await client.listWindows();
-    const requests = async (afterRead: boolean) => {
-      const before = asked.length;
-      await client.evalJs("1", 4_500, afterRead);
-      return asked.length - before;
-    };
-    expect([await requests(true), await requests(false)]).toEqual([1, 2]);
-    client.close();
-  });
-
-  test("gives up on a page that keeps loading, within its time", async () => {
-    const { port, asked } = startServer((what) =>
-      what === "POST /wdio/eval" ? Response.json({ value: { page: crypto.randomUUID() } }) : undefined,
+  // On Linux, a load ends the request that waits, with an error.
+  test("that started and ends in an error of the plugin may have happened", async () => {
+    let sent = 0;
+    const { port } = startServer((what) =>
+      what === "POST /wdio/eval" && ++sent === 2
+        ? Response.json({ error: "javascript error: cancelled" }, { status: 500 })
+        : undefined,
     );
+    const client = await connect(port);
+    const error = await refusal(client.invoke("save"));
+    client.close();
+    expect(error).toBeInstanceOf(BridgeTimeoutError);
+    expect(error.message).toContain("the script started, and gave no answer: javascript error: cancelled");
+  });
+
+  test("has one time limit, for its start and for its outcome", async () => {
+    const { port, asked } = startServer(async (what, body) => {
+      if (what !== "POST /wdio/eval") return undefined;
+      await Bun.sleep(120);
+      return Response.json(
+        body.timeout_ms > 200 ? { value: { pending: true } } : { error: "script timeout: late" },
+        { status: body.timeout_ms > 200 ? 200 : 500 },
+      );
+    });
     const client = await connect(port);
     expect(await refusal(client.evalJs("1", 300))).toBeInstanceOf(BridgeTimeoutError);
     client.close();
-    // The real server takes no time below zero.
-    expect(asked.slice(1).filter(({ body }) => body.timeout_ms <= 0)).toEqual([]);
+    const limits = asked.slice(1).map(({ body }) => body.timeout_ms);
+    expect(limits[0]).toBe(300);
+    expect(limits[1]).toBeGreaterThan(0);
+    expect(limits[1]).toBeLessThanOrEqual(180);
+    expect(limits.length).toBe(2);
   });
 });
 
@@ -470,60 +477,6 @@ describe("the choice of the plugin", () => {
       if (name === "a refusal") expect(error.message).toContain("Host is not accepted");
     });
   }
-
-  test("the engine asks the page its name before what cannot be asked again", async () => {
-    const asked: string[] = [];
-    let ready = false;
-    const { port } = startServer((what, { script } = {}) => {
-      if (what !== "POST /wdio/eval") return undefined;
-      const nameless = script.includes(", null, arguments[");
-      asked.push(nameless ? "name" : "script");
-      if (nameless) return Response.json({ value: { page: "p1" } });
-      const answer = script.includes("get_all_windows")
-        ? [["main"], "Sample App (e2e)"]
-        : script.includes("__e2eTauriNextId")
-          ? { nodes: [], viewport: { width: 1, height: 1 }, location: "/", truncated: false }
-          : script.includes("getEntriesByType") || script.includes("location.host")
-            ? "tauri://localhost"
-            : ready
-              ? {}
-              : true;
-      return Response.json({ value: { json: JSON.stringify(answer) } });
-    });
-    const engine = tauri({
-      mode: "attach",
-      bridgePort: port,
-      expectedTitle: "Sample App (e2e)",
-      ready: "true",
-      readyTimeoutMs: 3_000,
-    });
-    await engine.init!({ log: () => {}, projectRoot: "." } as never);
-    ready = true;
-    const context = { timeoutMs: 2_000, signal: new AbortController().signal } as never;
-    const root = { id: "root", revision: "" };
-    let fixture: TauriFixtures["tauri"] | undefined;
-    engine.fixtures!.tauri!({ fixture: (_name: string, api: never) => (fixture = api) } as never);
-    const first = async (act: () => unknown) => {
-      asked.length = 0;
-      await act();
-      return asked[0];
-    };
-    const kinds = {
-      observe: await first(() => engine.observe!(context)),
-      perform: await first(() => engine.perform!(root, { kind: "tap" } as never, context)),
-      performAt: await first(() => engine.performAt!({ x: 1, y: 1 } as never, { kind: "tap" } as never, context)),
-      type: await first(() => engine.keyboard!.type("a", { replace: false } as never, context)),
-      press: await first(() => engine.keyboard!.press("Tab", context)),
-      evalJs: await first(() => fixture!.evalJs("1")),
-      invoke: await first(() => fixture!.invoke("save")),
-      emit: await first(() => fixture!.emit("saved")),
-      fixturePress: await first(() => fixture!.press("Tab")),
-    };
-    await engine.dispose!({} as never);
-    const { observe, ...others } = kinds;
-    expect(observe).toBe("script");
-    expect(new Set(Object.values(others))).toEqual(new Set(["name"]));
-  });
 
   test("the engine tests the app over WebDriver, and refuses one with another title", async () => {
     for (const [expectedTitle, message] of [
