@@ -357,10 +357,17 @@ export function tauri(
   let openedAt = "";
   let site: unknown;
 
-  const reloadAndWait = async (
-    afterMark: string,
-    bounds: Bounds,
-  ): Promise<void> => {
+  /**
+   * The old page can send itself elsewhere after it was asked to load again, and
+   * its own load wins. From there, it is asked once more. An app that always
+   * goes from its first address to another stays where it goes.
+   */
+  const reloadAndWait = async (afterMark: string, bounds: Bounds): Promise<void> => {
+    await reloadOnce(afterMark, bounds);
+    if ((await whereabouts(OPENED_AT_SCRIPT, bounds)) !== openedAt) await reloadOnce(afterMark, bounds);
+  };
+
+  const reloadOnce = async (afterMark: string, bounds: Bounds): Promise<void> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const mark = `window.__e2eTauriPageMark = ${JSON.stringify(token)}; ${afterMark}`;
     const marking = within(bounds, MARK_MS);

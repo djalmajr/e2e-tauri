@@ -232,6 +232,22 @@ test("a reset works while the page loads again by itself", async ({ app, screen,
   }
 });
 
+// The old page is alive until the new one comes, and what it asks for last wins.
+test("a reset ends at the first address, also from a page that goes elsewhere", async ({ app, tauri }) => {
+  for (const delay of [0, 10, 25, 40]) {
+    await tauri.evalJs(`(() => {
+      const { replaceState } = history;
+      history.replaceState = (...args) => {
+        replaceState.apply(history, args);
+        setTimeout(() => location.assign("/index.html?elsewhere"), ${delay});
+      };
+      localStorage.setItem("theme", "dark");
+    })()`);
+    await app.clearState();
+    expect(await tauri.evalJs(`[location.search, localStorage.getItem("theme")]`)).toEqual(["", null]);
+  }
+});
+
 test("a disabled field takes no action", async ({ screen, tauri }) => {
   await tauri.invoke("close_workspace");
   await expect(screen.getByRole("status")).toHaveText("No workspace open");
@@ -895,12 +911,16 @@ test("the text of an element is all it shows, and queries find where it is", asy
 
 for (const kind of ["restart", "clearState"] as const) {
   test(`${kind} opens the page at its first address`, async ({ app, screen, tauri }) => {
+    // A page that says it was opened elsewhere would be loaded twice.
+    const openedAt = "performance.getEntriesByType('navigation')[0].name";
+    const before = await tauri.evalJs(openedAt);
     const first = await tauri.evalJs("location.href");
     await tauri.evalJs(`(() => { history.pushState({ open: 1 }, "", "?panel=settings#top"); return "ready"; })()`);
     expect(await tauri.evalJs("location.href")).not.toBe(first);
     await app[kind]();
     expect(await tauri.evalJs("location.href")).toBe(first);
     expect(await tauri.evalJs("history.state")).toBe(null);
+    expect(await tauri.evalJs(openedAt)).toBe(before);
     await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
   });
 }

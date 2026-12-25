@@ -19,6 +19,8 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   busy: { questions: number };
   /** Where the page is; loading the first address brings it back. */
   site: { current: string };
+  /** Where the pages of the next reloads are opened, instead of at the first address. */
+  elsewhere: string[];
   /** The window each script was sent to. */
   labels: Set<string | undefined>;
 } {
@@ -29,6 +31,8 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   const busy = { questions: 0 };
   let greeted = false;
   const site = { current: "app://localhost" };
+  const elsewhere: string[] = [];
+  let openedAt = firstAddress;
   let pageMark: string | null = null;
   server = Bun.serve({
     // On every interface, another process could take 127.0.0.1 on this port.
@@ -82,7 +86,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
           }
         }
         if (script.includes("getEntriesByType")) {
-          reply(events.includes("reload") ? "app://localhost/later" : firstAddress);
+          reply(openedAt);
           return;
         }
         if (script === "location.protocol + '//' + location.host") {
@@ -93,6 +97,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
           events.push("reload");
           pageMark = null;
           site.current = "app://localhost";
+          openedAt = elsewhere.shift() ?? firstAddress;
           reply("reloading");
           return;
         }
@@ -108,7 +113,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
       },
     },
   });
-  return { port: server.port as number, events, scripts, silence, busy, site, labels };
+  return { port: server.port as number, events, scripts, silence, busy, site, elsewhere, labels };
 }
 
 afterEach(() => {
@@ -370,7 +375,8 @@ describe("the address of restart and reset", () => {
 
   // Mutation captured: asking for the address after the first reload.
   test("resetOnStart does not change the first address", async () => {
-    const { port, scripts } = startFakeBridge();
+    const { port, scripts, elsewhere } = startFakeBridge();
+    elsewhere.push(...Array(4).fill("app://localhost/later"));
     const engine = engineWith(port, undefined, { resetOnStart: true });
     await engine.init!(info());
     await engine.session!.restart!({} as never);
@@ -380,6 +386,22 @@ describe("the address of restart and reset", () => {
       "",
       FIRST_ADDRESS,
     ]);
+  });
+
+  // Mutations captured: taking the page that went elsewhere, and asking for ever.
+  test("a page that is opened elsewhere is asked once more", async () => {
+    const { port, events, elsewhere } = startFakeBridge();
+    const engine = engineWith(port, open);
+    await engine.init!(info());
+    events.length = 0;
+    await engine.session!.reset!({} as never);
+    expect(events).toEqual(["clear", "reload", "open"]);
+    for (const times of [1, 3]) {
+      events.length = 0;
+      elsewhere.push(...Array(times).fill("app://localhost/later"));
+      await engine.session!.reset!({} as never);
+      expect(events).toEqual(["clear", "reload", "clear", "reload", "open"]);
+    }
   });
 
   // Mutation captured: clearing the storage of the site the page is at.
