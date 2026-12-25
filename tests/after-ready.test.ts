@@ -536,8 +536,11 @@ describe("cancellation and budget of restart and reset", () => {
     const engine = await readyEngine(fake, async () => {});
     fake.elsewhere.push("app://localhost/later");
     const startedAt = performance.now();
-    const done = engine.session!.reset!(operation(new AbortController().signal, 1_500)).catch((e: unknown) => e);
-    while (fake.events.filter((event) => event === "reload").length < 2) await pause(5);
+    let ended = false;
+    const done = engine.session!.reset!(operation(new AbortController().signal, 1_500))
+      .catch((e: unknown) => e)
+      .finally(() => (ended = true));
+    while (!ended && fake.events.filter((event) => event === "reload").length < 2) await pause(5);
     fake.silence.on = true;
     expect(((await done) as EngineError).code).toBe("INVALID_STATE");
     expect(performance.now() - startedAt).toBeLessThan(2_500);
