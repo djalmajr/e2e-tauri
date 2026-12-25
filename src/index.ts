@@ -192,7 +192,8 @@ const LAST_WORDS_MS = 100;
 /**
  * How long a pointer action waits for the page to hear of a scroll. The frames
  * of a page that shows can be late, and the scroll comes with the frame. A
- * hidden page draws none, but hears of the scroll at once.
+ * hidden page draws none. In WebKit it hears of the scroll all the same, in a
+ * moment. In Chromium only as it shows again, which is not worth the wait.
  */
 const SCROLL_HEARD_MS = 3_000;
 const HIDDEN_PAGE_MS = 500;

@@ -121,6 +121,15 @@ test("a page that draws no frame does not stop it", async () => {
   }
 });
 
+// Mutation captured: keeping the short time of a hidden page once it shows.
+test("a page that shows again gets the time of one that shows", async () => {
+  const started = performance.now();
+  const since = () => performance.now() - started;
+  const { steps, hover } = await pageThatScrolls(() => since() > 1_500 || (since() < 300 && "hidden"));
+  await hover(10_000);
+  expect(steps).toEqual(["scrolled", "heard", "acted"]);
+});
+
 // Mutation captured: counting from when the action began, and not from when it hid.
 test("a page that hides later still gets its time", async () => {
   const started = performance.now();
