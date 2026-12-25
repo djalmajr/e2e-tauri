@@ -51,7 +51,7 @@ jobs:
           - os: windows-11-arm
             display: ""
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,6 +89,37 @@ jobs:
         run: ${{ matrix.session }} ${{ matrix.display }} bun run test:example
         env:
           E2E_TAURI_WINDOW: second
+      # Experiment (issue 48): the same binary, over the WebdriverIO plugin.
+      - name: Test over WebDriver
+        if: ${{ !cancelled() }}
+        run: ${{ matrix.session }} ${{ matrix.display }} bun run test:example
+        env:
+          E2E_TAURI_MODE: launch
+          E2E_TAURI_TRANSPORT: webdriver
+          E2E_TAURI_WEBDRIVER_REPORT: ${{ github.workspace }}/webdriver.txt
+      - name: Scripts the plugin ran more than once
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cat webdriver.txt
+      - name: Test over the bridge, to compare the time
+        if: ${{ !cancelled() }}
+        run: ${{ matrix.session }} ${{ matrix.display }} bun run test:example
+        env:
+          E2E_TAURI_MODE: launch
+      - name: Ask both the same questions
+        if: ${{ !cancelled() }}
+        run: ${{ matrix.session }} ${{ matrix.display }} bun tools/experiment/probe.ts probe
+      - name: Test the second window over WebDriver
+        if: ${{ !cancelled() }}
+        run: ${{ matrix.session }} ${{ matrix.display }} bun run test:example
+        env:
+          E2E_TAURI_WINDOW: second
+          E2E_TAURI_TRANSPORT: webdriver
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshot-${{ matrix.os }}
+          path: probe/*.png
       - name: No app is left open
         if: always() && runner.os == 'Windows'
         run: if (Get-Process e2e-tauri-notes -ErrorAction SilentlyContinue) { throw "the app is still open" }

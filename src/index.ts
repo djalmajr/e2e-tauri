@@ -14,6 +14,7 @@ import type {
   SemanticNode,
 } from "e2e/engine";
 import { BridgeTimeoutError, TauriBridgeClient } from "./bridge.ts";
+import { WebDriverClient, type PageClient } from "./webdriver.ts";
 import {
   assertE2eWindow,
   resolveTauriOptions,
@@ -23,7 +24,7 @@ import { SpawnLifecycle } from "./lifecycle.ts";
 import { ManagedApp } from "./managed-app.ts";
 import type { BridgeWindowInfo } from "./options.ts";
 import { localPorts } from "./teardown.ts";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -200,11 +201,11 @@ export function tauri(
   options: TauriEngineOptions,
 ): EngineHandle<TauriFixtures, "tauri"> {
   const resolved = resolveTauriOptions(options);
-  let client: TauriBridgeClient | null = null;
+  let client: PageClient | null = null;
   let lifecycle: SpawnLifecycle | ManagedApp | null = null;
   let warn: (line: string) => void = () => {};
 
-  const requireClient = (): TauriBridgeClient => {
+  const requireClient = (): PageClient => {
     if (client === null || client.closed) {
       throw new EngineError(
         "INVALID_STATE",
@@ -708,11 +709,14 @@ export function tauri(
       client = null;
       const deadline = Date.now() + resolved.readyTimeoutMs;
       let lastError = "";
-      let connected: TauriBridgeClient | null = null;
+      let connected: PageClient | null = null;
+      // Experiment (issue 48). The app has to open the same kind of server.
+      const Client =
+        process.env.E2E_TAURI_TRANSPORT === "webdriver" ? WebDriverClient : TauriBridgeClient;
       while (Date.now() < deadline) {
         throwIfCancelled(info.signal);
         try {
-          connected = await TauriBridgeClient.connect(
+          connected = await Client.connect(
             resolved.bridgeHost,
             resolved.bridgePort,
             Math.min(2_000, Math.max(250, deadline - Date.now())),
@@ -792,6 +796,10 @@ export function tauri(
       );
     },
     async dispose() {
+      const report = process.env.E2E_TAURI_WEBDRIVER_REPORT;
+      if (client instanceof WebDriverClient && report !== undefined) {
+        appendFileSync(report, `${client.sent} scripts, ${client.repeated} run more than once\n`);
+      }
       client?.close();
       client = null;
     },
