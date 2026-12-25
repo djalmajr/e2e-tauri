@@ -108,14 +108,19 @@ fn mcp_bridge() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 /// Experiment (issue 48): the same port, but a WebDriver server on it. The
-/// plugin says nothing on the output, so this prints the line the engine waits
-/// for, and the engine then waits for the port.
+/// plugin speaks only through `tracing`, so this prints the line the engine
+/// waits for, and the engine then waits for the port. The log of the plugin
+/// tells when it runs a script again.
 #[cfg(debug_assertions)]
 fn webdriver() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let port: u16 = std::env::var("TAURI_MCP_BRIDGE_PORT")
         .expect("TAURI_MCP_BRIDGE_PORT is not set")
         .parse()
         .expect("TAURI_MCP_BRIDGE_PORT must be a port number");
+    tracing_subscriber::fmt()
+        .with_env_filter("tauri_plugin_wdio_webdriver=debug")
+        .with_writer(std::io::stderr)
+        .init();
     println!("WebSocket server listening on: 127.0.0.1:{port}");
     tauri_plugin_wdio_webdriver::init_with_port(port)
 }
@@ -162,10 +167,10 @@ fn main() {
             list_notes,
         ]);
     #[cfg(debug_assertions)]
-    let builder = if std::env::var("E2E_TAURI_TRANSPORT").as_deref() == Ok("webdriver") {
-        builder.plugin(webdriver())
-    } else {
-        builder.plugin(mcp_bridge())
+    let builder = match std::env::var("E2E_TAURI_TRANSPORT").as_deref() {
+        Ok("webdriver") => builder.plugin(webdriver()),
+        Ok("bridge") | Err(_) => builder.plugin(mcp_bridge()),
+        Ok(other) => panic!("unknown E2E_TAURI_TRANSPORT: {other}"),
     };
     // macOS activates every app it opens, whatever `focus` says. A test run must
     // not take the keyboard from whoever is using the computer.

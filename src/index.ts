@@ -711,8 +711,13 @@ export function tauri(
       let lastError = "";
       let connected: PageClient | null = null;
       // Experiment (issue 48). The app has to open the same kind of server.
-      const Client =
-        process.env.E2E_TAURI_TRANSPORT === "webdriver" ? WebDriverClient : TauriBridgeClient;
+      const transport = process.env.E2E_TAURI_TRANSPORT ?? "bridge";
+      if (transport !== "bridge" && transport !== "webdriver") {
+        throw new EngineError("INVALID_STATE", `unknown E2E_TAURI_TRANSPORT: ${transport}`, {
+          retryable: false,
+        });
+      }
+      const Client = transport === "webdriver" ? WebDriverClient : TauriBridgeClient;
       while (Date.now() < deadline) {
         throwIfCancelled(info.signal);
         try {
@@ -792,13 +797,13 @@ export function tauri(
         throw err;
       }
       info.log(
-        `tauri bridge connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")`,
+        `tauri ${transport} connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")`,
       );
     },
     async dispose() {
       const report = process.env.E2E_TAURI_WEBDRIVER_REPORT;
       if (client instanceof WebDriverClient && report !== undefined) {
-        appendFileSync(report, `${client.sent} scripts, ${client.repeated} run more than once\n`);
+        appendFileSync(report, `${client.sent} scripts, ${client.repeated} answered by a page that was asked twice\n`);
       }
       client?.close();
       client = null;

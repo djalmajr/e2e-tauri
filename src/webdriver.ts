@@ -32,26 +32,32 @@ export function asyncBody(script: string): string {
   return parses(`return async () => { ${body} }`) ? body : script;
 }
 
+/** What the page made of a script, and how many times it was asked to run it. */
+type Outcome = { times: number } & ({ json: string } | { failed: string });
+
 /**
  * On macOS the plugin can run a script again when WebKit loses its answer, so
- * the page keeps what each request gave: a tap must not happen twice.
+ * the page keeps what each request gave: a tap must not happen twice. A page
+ * that loads in between knows nothing of the first time.
  */
 export function pageScript(script: string, id: string): string {
-  return `const done = arguments[arguments.length - 1];
-const runs = window.__e2eTauriRuns || (window.__e2eTauriRuns = new Map());
-const id = ${JSON.stringify(id)};
-let run = runs.get(id);
-if (!run) {
-  run = { times: 0, answer: (async () => { ${asyncBody(script)}
-  })() };
-  runs.set(id, run);
-  if (runs.size > 50) runs.delete(runs.keys().next().value);
-}
-run.times += 1;
-run.answer.then(
-  (value) => done({ ok: true, value: [JSON.stringify(value) || "null", run.times] }),
-  (error) => done({ ok: false, error: String((error && error.message) || error) }),
-);`;
+  return `const __e2eTauriScript = async () => { ${asyncBody(script)}
+};
+((script, id, done) => {
+  const runs = window.__e2eTauriRuns || (window.__e2eTauriRuns = new Map());
+  let run = runs.get(id);
+  if (!run) {
+    run = { times: 0, answer: script() };
+    runs.set(id, run);
+    if (runs.size > 50) runs.delete(runs.keys().next().value);
+  }
+  run.times += 1;
+  const say = (outcome) => done({ ok: true, value: { times: run.times, ...outcome } });
+  run.answer.then((value) => JSON.stringify(value) || "null").then(
+    (json) => say({ json }),
+    (error) => say({ failed: String((error && error.message) || error) }),
+  );
+})(__e2eTauriScript, ${JSON.stringify(id)}, arguments[arguments.length - 1]);`;
 }
 
 export class WebDriverClient implements PageClient {
@@ -60,7 +66,10 @@ export class WebDriverClient implements PageClient {
   #session: string | null = null;
   /** How many scripts were sent. */
   sent = 0;
-  /** How many scripts the plugin ran more than once. */
+  /**
+   * How many answers came from a page that was asked twice. The full count is
+   * in the log of the app: "DirectEval completion reclaimed".
+   */
   repeated = 0;
 
   private constructor(base: string, readonly windowLabel: string) {
@@ -150,9 +159,9 @@ export class WebDriverClient implements PageClient {
 
   async evalJs(script: string, timeoutMs = 4_500): Promise<unknown> {
     const id = `${Date.now()}-${++this.sent}`;
-    let answer: [string, number];
+    let outcome: Outcome;
     try {
-      answer = (await this.#ask(
+      outcome = (await this.#ask(
         "POST",
         "/wdio/eval",
         {
@@ -162,13 +171,14 @@ export class WebDriverClient implements PageClient {
           element_refs: false,
         },
         timeoutMs + ANSWER_GRACE_MS,
-      )) as [string, number];
+      )) as Outcome;
     } catch (err) {
       if (err instanceof BridgeTimeoutError) throw err;
       throw new BridgeError(`execute_js failed: ${(err as Error).message}`);
     }
-    if (answer[1] > 1) this.repeated += 1;
-    return JSON.parse(answer[0]);
+    if (outcome.times > 1) this.repeated += 1;
+    if ("failed" in outcome) throw new BridgeError(`execute_js failed: ${outcome.failed}`);
+    return JSON.parse(outcome.json);
   }
 
   async invoke(

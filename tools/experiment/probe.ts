@@ -46,9 +46,13 @@ const spread = (times: number[]) => {
   return `median ${at(0.5)} ms, 95% ${at(0.95)} ms, worst ${at(1)} ms`;
 };
 
-for (const transport of ["bridge", "webdriver"] as const) {
-  const say = (name: string, what: unknown) => console.log(`${transport} | ${name} | ${what}`);
+// In this order, neither is always the one that finds the system warm.
+for (const [round, transport] of (["bridge", "webdriver", "webdriver", "bridge"] as const).entries()) {
+  const say = (name: string, what: unknown) =>
+    console.log(`${round + 1} | ${transport} | ${name} | ${what}`);
   if (await open()) throw new Error(`port ${PORT} is in use`);
+  const opened = performance.now();
+  const sinceOpened = () => `${Math.round(performance.now() - opened)} ms`;
   const app = Bun.spawn([binary], {
     env: {
       ...process.env,
@@ -60,11 +64,14 @@ for (const transport of ["bridge", "webdriver"] as const) {
     stderr: "ignore",
   });
   try {
-    say("port open after", `${await until(open, 30_000)} ms`);
+    await until(open, 30_000);
+    say("since the app was opened: port", sinceOpened());
     const Client = transport === "webdriver" ? WebDriverClient : TauriBridgeClient;
     const page = await Client.connect("127.0.0.1", PORT, 5_000);
+    say("since the app was opened: connected", sinceOpened());
     const ready = 'document.documentElement.dataset.listening === "true"';
-    say("page ready after", `${await until(async () => (await page.evalJs(ready)) === true, 30_000)} ms`);
+    await until(async () => (await page.evalJs(ready)) === true, 30_000);
+    say("since the app was opened: page ready", sinceOpened());
     say("windows", JSON.stringify(await page.listWindows()));
     for (const [name, script, count] of [
       ["1 + 1", "1 + 1", 200],
@@ -78,6 +85,10 @@ for (const transport of ["bridge", "webdriver"] as const) {
       }
       say(`${count} times ${name} (${script.length} characters)`, spread(times));
     }
+    if (round > 1) {
+      page.close();
+      continue;
+    }
     const together = performance.now();
     const answers = await Promise.all(Array.from({ length: 50 }, (_, i) => page.evalJs(`${i}`)));
     say("50 at once", `${answers.every((value, i) => value === i)} in ${Math.round(performance.now() - together)} ms`);
@@ -90,6 +101,7 @@ for (const transport of ["bridge", "webdriver"] as const) {
     say("the next read after a timeout", await outcome(page.evalJs("1")));
     say("an error of the page", await outcome(page.evalJs('(() => { throw new TypeError("no"); })()')));
     say("a syntax error", await outcome(page.evalJs("(() => { ( })()", 2_000)));
+    say("the next read after a syntax error", await outcome(page.evalJs("1")));
     say("undefined, null, nested", await outcome(page.evalJs("[undefined, null, { a: [1.5, true] }]")));
     say("accents", await outcome(page.evalJs('"ação 🎄"')));
     say("focus", await outcome(page.evalJs("[document.hasFocus(), document.visibilityState]")));
@@ -100,7 +112,7 @@ for (const transport of ["bridge", "webdriver"] as const) {
       say("screenshot", `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, ${png.length} bytes, ${file}`);
       const more = await outcome(page.screenshot().then((text) => text.length));
       say("one more screenshot", more);
-      say("scripts run more than once", page.repeated);
+      say("answers of a page that was asked twice", page.repeated);
     }
     page.close();
   } finally {
