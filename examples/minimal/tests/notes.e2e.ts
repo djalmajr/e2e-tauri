@@ -108,6 +108,9 @@ test("scripts sent together each get their own answer", async ({ tauri }) => {
 });
 
 test("a script that sends its own page away gives its answer first", async ({ tauri }) => {
+  // Over the bridge, only macOS takes the answer from the script itself. In the
+  // others it is a command of the page, which can be lost with it.
+  if (process.env.E2E_TAURI_PLUGIN === "bridge" && process.platform !== "darwin") return;
   for (let times = 1; times <= 5; times++) {
     const answer = await tauri.evalJs(`(() => {
       const times = Number(sessionStorage.getItem("times")) + 1;

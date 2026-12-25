@@ -75,6 +75,9 @@ function opening(): Partial<TauriEngineOptions> {
 
 export default {
   projectId: "e2e-tauri-example",
+  // In CI the default is 1, and a failure that passes on the second try would
+  // go unseen here.
+  retries: 0,
   targets: [
     {
       name: "notes",

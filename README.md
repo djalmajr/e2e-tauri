@@ -143,7 +143,7 @@ An app that cannot move to Tauri 2.13 can use [`tauri-plugin-mcp-bridge`](https:
   The plugin listens on every network interface unless you set `bind_address`. With the `app` option, the engine refuses to test an app that does.
 - Add `"mcp-bridge:default"` to the permissions in your capability file, and set `"withGlobalTauri": true` under `app` in `tauri.conf.json`.
 
-What is different over the bridge: after a script that gives no answer, the next one can wait up to 5 seconds, and on Windows a page behind other windows does not see itself as focused.
+What is different over the bridge: after a script that gives no answer, the next one can wait up to 5 seconds. On Linux and Windows, the answer of a script or an action that sends its own page away can be lost, which fails the test although it happened. On Windows, a page behind other windows does not see itself as focused.
 
 If your app has the bridge for something else, such as an AI assistant, and WebDriver for the tests, register the bridge only when `TAURI_WEBDRIVER_PORT` is not set. In a test run, both would want the same port.
 
