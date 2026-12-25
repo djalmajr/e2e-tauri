@@ -1,5 +1,6 @@
 import { ABSENT, FOUND, SHOW_FRAGMENTS } from "./fragments";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterEach, expect, test as base } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
 
@@ -105,6 +106,104 @@ test("scripts sent together each get their own answer", async ({ tauri }) => {
     numbers.map((n) => tauri.evalJs(`Promise.resolve([${n}, "x".repeat(1_000)])`)),
   );
   expect(answers.map((answer) => (answer as [number])[0])).toEqual(numbers);
+});
+
+test("a screenshot shows the page, and nothing of a password", async ({ app, tauri }) => {
+  const picture = async (label: string) => readFileSync(await app.screenshot(label));
+  // Four places: the page, a component, a frame, and a frame of another origin.
+  await tauri.evalJs(`(async () => {
+    const field = (id) => '<input id="' + id + '" type="password" style="transition: opacity 5s">';
+    document.body.insertAdjacentHTML("beforeend", field("plain") + '<div id="host"></div><iframe id="frame"></iframe>' +
+      '<iframe id="other" sandbox srcdoc="<p>one</p>"></iframe>');
+    host.attachShadow({ mode: "open" }).innerHTML = field("inside");
+    frame.contentDocument.body.innerHTML = field("framed");
+    await new Promise((done) => other.addEventListener("load", done, { once: true }));
+  })()`);
+  const empty = await picture("no password");
+
+  const fields = '[plain, host.shadowRoot.querySelector("input"), frame.contentDocument.querySelector("input")]';
+  await tauri.evalJs(`(async () => {
+    for (const field of ${fields}) field.value = "a long secret";
+    other.srcdoc = "<p>another text</p>";
+    await new Promise((done) => other.addEventListener("load", done, { once: true }));
+  })()`);
+  // Two at once: neither takes what the other hid for how the page is.
+  for (const taken of await Promise.all([picture("three passwords"), picture("at once")])) {
+    expect(taken.equals(empty)).toBe(true);
+  }
+  // As if nothing had happened to them.
+  const seen = await tauri.evalJs(`[...${fields}, other].map((el) => [getComputedStyle(el).opacity, el.getAttribute("style")])`);
+  const field = ["1", "transition: opacity 5s;"];
+  expect(seen).toEqual([field, field, field, ["1", null]]);
+
+  for (const index of [0, 1, 2]) {
+    await tauri.evalJs(`(${fields}[${index}].type = "text")`);
+    expect((await picture("as a text")).equals(empty)).toBe(false);
+    await tauri.evalJs(`(${fields}[${index}].type = "password")`);
+  }
+});
+
+test("a screenshot of a page that changes meanwhile hides what is new, and gives the page back", async ({ app, tauri }) => {
+  /** `change` happens as soon as the fields are hidden, the first time only. */
+  const during = async (html: string, change: string, setup = "") => {
+    await tauri.evalJs(`(() => {
+      document.getElementById("box")?.remove();
+      const box = document.createElement("div");
+      box.id = "box";
+      box.innerHTML = '<input id="known" type="password" style="transition-duration: 5s">' + ${JSON.stringify(html)};
+      document.body.append(box);
+      ${setup}
+      window.hid = [];
+      new MutationObserver((records) => {
+        const first = window.hid.length === 0;
+        for (const el of new Set(records.map(({ target }) => target))) {
+          if (el.style.cssText.includes("opacity: 0 !important")) window.hid.push(el.id);
+        }
+        if (first && window.hid.length > 0) { ${change} }
+      }).observe(box, { subtree: true, attributeFilter: ["style"] });
+    })()`);
+    await app.screenshot();
+    return tauri.evalJs(`[window.hid.join(" "), getComputedStyle(known).opacity, known.getAttribute("style")]`);
+  };
+  const add = `box.insertAdjacentHTML("beforeend", '<input id="late" type="password">');`;
+  const style = "transition-duration: 5s;";
+
+  expect(await during('<object id="object"></object><embed id="embed">', "")).toEqual(["known object embed", "1", style]);
+  expect(await during("", `box.append("more", document.createElement("p"));`)).toEqual(["known", "1", style]);
+  expect(await during('<input id="red" type="password">', `red.style.color = "red";`)).toEqual(["known red red", "1", style]);
+  expect(await during('<input id="count" type="number">', `count.type = "text";`)).toEqual(["known", "1", style]);
+  // Each of these spoils the picture, and another one is taken.
+  expect(await during("", add)).toEqual(["known known late", "1", style]);
+  expect(await during("", `${add} late.remove();`)).toEqual(["known known", "1", style]);
+  expect(await during('<input id="other">', `other.type = "password"; other.type = "text";`)).toEqual(["known known", "1", style]);
+  expect(await during('<input id="other">', `other.type = "password"; other.remove();`)).toEqual(["known known", "1", style]);
+  expect(await during("", `known.style.opacity = "1"; known.style.setProperty("opacity", "0", "important");`)).toEqual([
+    "known known known", "1", style,
+  ]);
+  const component = `host.attachShadow({ mode: "open" }).innerHTML = '<input type="password">';`;
+  expect(await during('<div id="host"></div>', component)).toEqual(["known known", "1", style]);
+  const inside = `const form = document.createElement("form"); form.innerHTML = '<input type="password">';`;
+  expect(await during("", `${inside} box.append(form); form.remove();`)).toEqual(["known known", "1", style]);
+  const root = `host.attachShadow({ mode: "open" });`;
+  expect(await during('<div id="host"></div>', `${inside} host.shadowRoot.append(form); form.remove();`, root)).toEqual([
+    "known known", "1", style,
+  ]);
+  // What the app writes meanwhile stays.
+  expect(await during("", `known.style.cssText = "color: red";`)).toEqual(["known known", "1", "color: red;"]);
+  await during("", `known.style.opacity = "0.5"; known.style.transition = "color 1s";`);
+  expect(await tauri.evalJs(`[known.style.opacity, known.style.transitionDuration]`)).toEqual(["0.5", "1s"]);
+  // A run that ended in the middle left the field hidden, in an app that stays open.
+  await during("", "window.left = window.__e2eTauriHidden;");
+  await tauri.evalJs(`(() => {
+    window.__e2eTauriHidden = window.left;
+    known.style.setProperty("transition", "none", "important");
+    known.style.setProperty("opacity", "0", "important");
+  })()`);
+  await app.screenshot();
+  expect(await tauri.evalJs(`[getComputedStyle(known).opacity, known.getAttribute("style")]`)).toEqual(["1", style]);
+  // A field that goes away with its frame does not keep the others hidden.
+  const fill = `frame.contentDocument.body.innerHTML = '<input type="password">';`;
+  expect(await during('<iframe id="frame"></iframe>', "frame.remove();", fill)).toEqual(["known", "1", style]);
 });
 
 test("a script that sends its own page away gives its answer first", async ({ tauri }) => {

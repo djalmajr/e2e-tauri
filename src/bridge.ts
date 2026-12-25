@@ -230,6 +230,16 @@ export class TauriBridgeClient {
     });
   }
 
+  /** The visible part of the page, as a PNG. */
+  async screenshot(timeoutMs = 10_000): Promise<Uint8Array> {
+    const { dataUrl } = (await this.send(
+      "capture_native_screenshot",
+      { format: "png", windowLabel: this.windowLabel },
+      timeoutMs,
+    )) as { dataUrl: string };
+    return Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64");
+  }
+
   async emit(
     eventName: string,
     payload: unknown = null,

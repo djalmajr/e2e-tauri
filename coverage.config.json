@@ -16,7 +16,7 @@
       "title": "actions of a test",
       "list": { "command": ["node", "tools/list-surfaces.mjs", "action"] },
       "outcomes": ["ok", "refused"],
-      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/connect.ts", "src/webdriver.ts", "src/bridge.ts"]
+      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/connect.ts", "src/webdriver.ts", "src/screenshot.ts", "src/bridge.ts"]
     },
     "fixture": {
       "title": "tauri fixture",
