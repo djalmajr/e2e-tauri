@@ -193,6 +193,8 @@ const LAST_WORDS_MS = 100;
 const SCROLL_HEARD_MS = 500;
 /** A page can move the target again as it hears of a scroll. */
 const MAX_SCROLLS = 3;
+/** How long pages can take each other's place before one keeps its mark. */
+const MARK_MS = 2_000;
 /** How long a field that the page locked in the middle of the typing can stay so. */
 const UNLOCKED_MS = 250;
 
@@ -354,47 +356,49 @@ export function tauri(
     bounds: Bounds,
   ): Promise<void> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const mark = `window.__e2eTauriPageMark = ${JSON.stringify(token)}; ${afterMark}`;
+    const marking = within(bounds, MARK_MS);
     // The bridge's execute_js does not reliably return the script's
-    // completion value, so confirm the mark by reading it back.
-    try {
-      await askPage(
-        `window.__e2eTauriPageMark = ${JSON.stringify(token)}; ${afterMark} 'marked'`,
-        bounds,
-      );
-    } catch (err) {
-      throwIfCancelled(bounds.signal);
-      throw new EngineError(
-        "INVALID_STATE",
-        `tauri engine: reload mark write failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
-        { retryable: false, cause: err },
-      );
-    }
-    let readBack: unknown;
-    try {
-      readBack = await askPage("window.__e2eTauriPageMark || null", bounds);
-    } catch (err) {
-      throwIfCancelled(bounds.signal);
-      throw new EngineError(
-        "INVALID_STATE",
-        `tauri engine: reload mark read-back failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
-        { retryable: false, cause: err },
-      );
-    }
-    if (readBack !== token) {
-      throw new EngineError(
-        "INVALID_STATE",
-        `tauri engine: reload mark was not written (read back ${JSON.stringify(readBack)}), refusing to treat the current page as fresh after reload`,
-        { retryable: false },
-      );
+    // completion value, so confirm the mark by reading it back. A page that
+    // was loading by itself can take the place of the one that was marked.
+    for (;;) {
+      const readBack = await markAndReadBack(mark, bounds);
+      if (readBack === token) break;
+      if (Date.now() >= marking.deadline) {
+        throw new EngineError(
+          "INVALID_STATE",
+          `tauri engine: reload mark was not written (read back ${JSON.stringify(readBack)}), refusing to treat the current page as fresh after reload`,
+          { retryable: false },
+        );
+      }
+      await cancellable(bounds.signal, () => sleep(50, bounds.signal));
     }
     try {
-      await evalWithin(reopenScript(openedAt), bounds, 4_500);
+      // Marked once more: that page can come just now, and is not the fresh one.
+      // One expression, or the bridge returns before the reload.
+      await evalWithin(`(() => { ${mark} return ${reopenScript(openedAt)}; })()`, bounds, 4_500);
     } catch {
       // A reload dispatch can interrupt its own script_result round-trip;
       // the written mark and fresh-page poll decide whether it happened.
       throwIfCancelled(bounds.signal);
     }
     await waitForFreshPage(token, bounds);
+  };
+
+  const markAndReadBack = async (mark: string, bounds: Bounds): Promise<unknown> => {
+    let doing = "write";
+    try {
+      await askPage(`${mark} 'marked'`, bounds);
+      doing = "read-back";
+      return await askPage("window.__e2eTauriPageMark || null", bounds);
+    } catch (err) {
+      throwIfCancelled(bounds.signal);
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark ${doing} failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
   };
 
   const whereabouts = async (script: string, bounds: Bounds): Promise<unknown> => {

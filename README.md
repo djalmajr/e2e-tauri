@@ -298,6 +298,7 @@ afterReady: async ({ invoke }) => {
 - **"window.… not allowed":** the window has no `"core:default"` in the permissions of its capability file.
 - **"the bridge listens on 0.0.0.0":** set `.bind_address("127.0.0.1")`.
 - **"not ready within …":** a build or the app's start took too long, and the message says which. Read `run.log`. If it was waiting for an app that is open, the plugin is not registered or uses another port.
+- **"setTypeOfService EINVAL" on macOS:** a fault of some versions of Node, such as 24.20, that can end the run while the app opens or closes. It is fixed in Node 24.24. Over WebDriver the engine avoids it.
 - **On Linux without a desktop, such as in CI, the app takes many seconds to open each window:** Tauri asks the system for its theme, and nothing answers. Run the tests with `dbus-run-session -- xvfb-run -a npx e2e run`.
 - **"ready expression never became true":** try the expression in the app's web inspector. An empty window usually means that `devUrl` is still set.
 

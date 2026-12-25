@@ -71,12 +71,15 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
           reply({ __mcp_error__: "no such folder" });
           return;
         }
-        if (script.includes("localStorage.clear()")) events.push("clear");
+        const reloads = script.includes("location.reload");
+        if (script.includes("localStorage.clear()") && !reloads) events.push("clear");
         const mark = /__e2eTauriPageMark = "([^"]+)"/.exec(script);
         if (mark) {
           pageMark = mark[1] ?? null;
-          reply("marked");
-          return;
+          if (!reloads) {
+            reply("marked");
+            return;
+          }
         }
         if (script.includes("getEntriesByType")) {
           reply(events.includes("reload") ? "app://localhost/later" : firstAddress);
@@ -86,7 +89,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
           reply(site.current);
           return;
         }
-        if (script.includes("location.reload")) {
+        if (reloads) {
           events.push("reload");
           pageMark = null;
           site.current = "app://localhost";
@@ -312,8 +315,13 @@ describe("the address of restart and reset", () => {
   /** What the page is told to do, from `href`. */
   const reopened = (scripts: string[], href: string, refused = false) => {
     const script = scripts.findLast((text) => text.includes("location.reload"))!;
+    // The bridge puts a `return` before some scripts that end in a call, and only
+    // one that is a single expression still does all it says.
+    expect(script).toMatch(/^\(\(\) => \{.*\}\)\(\)$/s);
     const calls: unknown[] = [];
-    new Function("history", "location", script)(
+    new Function("window", "addEventListener", "history", "location", script)(
+      {},
+      () => {},
       {
         replaceState: (...args: unknown[]) => {
           if (refused) throw new Error("SecurityError");

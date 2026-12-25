@@ -223,6 +223,15 @@ test("a reset clears what the old page still saves", async ({ app, tauri }) => {
   ).toEqual([null, null]);
 });
 
+// As when a test ends with its page still loading: the next one starts so.
+test("a reset works while the page loads again by itself", async ({ app, screen, tauri }) => {
+  for (let times = 0; times < 6; times++) {
+    await tauri.evalJs("(setTimeout(() => location.reload(), 0), 1)");
+    await app.clearState();
+    await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
+  }
+});
+
 test("a disabled field takes no action", async ({ screen, tauri }) => {
   await tauri.invoke("close_workspace");
   await expect(screen.getByRole("status")).toHaveText("No workspace open");

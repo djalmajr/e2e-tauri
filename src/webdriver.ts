@@ -5,6 +5,7 @@
  * by script, so it uses none of the element commands.
  */
 import { randomUUID } from "node:crypto";
+import { request } from "node:http";
 import { BridgeError, BridgeTimeoutError, type TauriBridgeClient } from "./bridge.ts";
 import type { BridgeWindowInfo } from "./options.ts";
 
@@ -91,11 +92,40 @@ export function outcomeScript(id: string): string {
 })(${JSON.stringify(id)}, arguments[arguments.length - 1]);`;
 }
 
-/** Why no answer came: `fetch` itself only says that it failed. */
-function describeFailure(err: unknown): string {
-  const { cause, code, message } = err as Error & { code?: unknown };
-  const reason = (cause as { code?: string } | undefined)?.code ?? code;
-  return typeof reason === "string" ? reason : message;
+/**
+ * One request, over a connection of its own. Not with `fetch`: on macOS, that of
+ * Node 24.20 and others ends the whole process, with an error nobody can catch,
+ * when the app drops the connection as it opens.
+ */
+function send(
+  url: string,
+  method: string,
+  body: unknown,
+  signal: AbortSignal,
+): Promise<{ readonly status: number; readonly text: string }> {
+  const content = body === undefined ? undefined : JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const sent = request(url, {
+      method,
+      agent: false,
+      signal,
+      headers:
+        content === undefined
+          ? {}
+          : { "content-type": "application/json", "content-length": Buffer.byteLength(content) },
+    });
+    sent.on("error", reject);
+    sent.on("response", async (response) => {
+      try {
+        const parts: Buffer[] = [];
+        for await (const part of response) parts.push(part as Buffer);
+        resolve({ status: response.statusCode ?? 0, text: Buffer.concat(parts).toString("utf8") });
+      } catch (err) {
+        reject(err);
+      }
+    });
+    sent.end(content);
+  });
 }
 
 export class WebDriverClient implements PageClient {
@@ -136,32 +166,27 @@ export class WebDriverClient implements PageClient {
   async #ask(method: string, path: string, body: unknown, timeoutMs: number): Promise<unknown> {
     if (this.closed) throw new BridgeError("WebDriver client is closed");
     const limit = AbortSignal.timeout(timeoutMs);
-    let response: Response;
+    const signal = AbortSignal.any([this.#stop.signal, limit]);
+    let status: number;
     let text: string;
     try {
-      response = await fetch(this.#base + path, {
-        method,
-        redirect: "error",
-        signal: AbortSignal.any([this.#stop.signal, limit]),
-        ...(body === undefined
-          ? {}
-          : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-      });
-      text = await response.text();
+      ({ status, text } = await send(this.#base + path, method, body, signal));
     } catch (err) {
       if (limit.aborted) {
         throw new BridgeTimeoutError(`no answer to ${path} within ${timeoutMs}ms`);
       }
-      throw new BridgeError(`${path} got no answer: ${describeFailure(err)}`);
+      if (this.closed) throw new BridgeError(`${path} got no answer: the client was closed`);
+      const { code, message } = err as NodeJS.ErrnoException;
+      throw new BridgeError(`${path} got no answer: ${code ?? message}`);
     }
     let answer: { value?: unknown; error?: string } | null;
     try {
       answer = JSON.parse(text) as typeof answer;
     } catch {
       // A request the server cannot read is refused in plain text.
-      throw new BridgeError(`${path} answered ${response.status}: ${text.slice(0, 200)}`);
+      throw new BridgeError(`${path} answered ${status}: ${text.slice(0, 200)}`);
     }
-    if (response.ok) return answer?.value;
+    if (status === 200) return answer?.value;
     const value = answer?.value as { error?: string; message?: string } | undefined;
     const message = answer?.error ?? `${value?.error}: ${value?.message}`;
     if (message.startsWith("script timeout")) throw new BridgeTimeoutError(message);
@@ -306,9 +331,6 @@ export class WebDriverClient implements PageClient {
     this.#stop.abort();
     if (this.#session === null) return;
     // For an app that stays open. One that is closing may not answer.
-    fetch(this.#base + this.#session, {
-      method: "DELETE",
-      signal: AbortSignal.timeout(1_000),
-    }).catch(() => {});
+    send(this.#base + this.#session, "DELETE", undefined, AbortSignal.timeout(1_000)).catch(() => {});
   }
 }

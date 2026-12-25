@@ -163,10 +163,27 @@ describe("a script sent to the page", () => {
     const error = await waiting;
     expect(error).toBeInstanceOf(BridgeError);
     expect(error).not.toBeInstanceOf(BridgeTimeoutError);
-    expect(error.message).toContain("abort");
+    expect(error.message).toContain("the client was closed");
     expect((await refusal(client.evalJs("2"))).message).toContain("closed");
     expect(asked.length).toBe(2);
   });
+});
+
+// On macOS, the one of Node 24.20 can end the process, and no test in Bun sees it.
+test("the client does not use fetch", async () => {
+  const { port } = startServer();
+  const original = globalThis.fetch;
+  globalThis.fetch = (() => {
+    throw new Error("fetch was used");
+  }) as never;
+  try {
+    const client = await connect(port);
+    await client.listWindows();
+    expect(await client.evalJs("1")).toBe(1);
+    client.close();
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 describe("a script the plugin sends twice", () => {
