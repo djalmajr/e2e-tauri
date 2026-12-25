@@ -31,17 +31,16 @@ export class BridgeTimeoutError extends BridgeError {}
 export class TauriBridgeClient {
   /** For messages. */
   readonly name: string = "bridge";
+  /** The window every command acts on. */
+  readonly windowLabel: string;
   readonly #ws: WebSocket;
   readonly #pending = new Map<string, PendingRequest>();
   #counter = 0;
   #closed = false;
 
-  private constructor(
-    ws: WebSocket,
-    /** The window every command acts on. */
-    readonly windowLabel: string,
-  ) {
+  private constructor(ws: WebSocket, windowLabel: string) {
     this.#ws = ws;
+    this.windowLabel = windowLabel;
     ws.addEventListener("message", (event: MessageEvent) => {
       const raw = typeof event.data === "string" ? event.data : "";
       let parsed: {
@@ -184,8 +183,12 @@ export class TauriBridgeClient {
     return windows;
   }
 
-  /** Raw `execute_js`; maps the plugin's `{__mcp_error__}` sentinel to a throw. */
-  async evalJs(script: string, timeoutMs = 4_500): Promise<unknown> {
+  /**
+   * Raw `execute_js`; maps the plugin's `{__mcp_error__}` sentinel to a throw.
+   * `afterRead` says that the caller has just read the page, or asks again
+   * after a timeout. It saves WebDriver a question, and means nothing here.
+   */
+  async evalJs(script: string, timeoutMs = 4_500, _afterRead = false): Promise<unknown> {
     const result = await this.send(
       "execute_js",
       { script, windowLabel: this.windowLabel },

@@ -81,18 +81,19 @@ function describeFailure(err: unknown): string {
 
 export class WebDriverClient implements PageClient {
   readonly name = "WebDriver";
+  /** The window every command acts on. */
+  readonly windowLabel: string;
   readonly #base: string;
   readonly #stop = new AbortController();
   #session: string | null = null;
   /** The name of the page that gave the last answer. */
   #page: string | null = null;
+  /** Whether the plugin can send a script again: on macOS, or not known yet. */
+  #repeats = true;
 
-  private constructor(
-    base: string,
-    /** The window every command acts on. */
-    readonly windowLabel: string,
-  ) {
+  private constructor(base: string, windowLabel: string) {
     this.#base = base;
+    this.windowLabel = windowLabel;
   }
 
   /** Rejects unless what listens there answers as a WebDriver server. */
@@ -155,7 +156,7 @@ export class WebDriverClient implements PageClient {
   /** On Windows, a session also makes the page behave as if in front. */
   async #inSession(): Promise<string> {
     if (this.#session === null) {
-      const { sessionId } = (await this.#ask(
+      const { sessionId, capabilities } = (await this.#ask(
         "POST",
         "/session",
         {
@@ -164,8 +165,9 @@ export class WebDriverClient implements PageClient {
           },
         },
         SESSION_MS,
-      )) as { sessionId: string };
+      )) as { sessionId: string; capabilities: { platformName?: string } };
       this.#session = `/session/${sessionId}`;
+      this.#repeats = capabilities.platformName === "macos";
     }
     return this.#session;
   }
@@ -197,30 +199,34 @@ export class WebDriverClient implements PageClient {
     return labels.map((label) => (label === this.windowLabel ? { label, title } : { label }));
   }
 
-  async evalJs(script: string, timeoutMs = 4_500): Promise<unknown> {
+  async evalJs(script: string, timeoutMs = 4_500, afterRead = false): Promise<unknown> {
     const deadline = performance.now() + timeoutMs;
+    // Without a name, no page runs the script: each only tells its own, which
+    // it can do twice. The wait for a page that is still opening goes there.
+    let page = this.#repeats && !afterRead ? null : this.#page;
     for (;;) {
       const sentAt = performance.now();
-      const outcome = await this.#run(script, Math.ceil(deadline - sentAt));
+      const outcome = await this.#run(script, page, Math.ceil(deadline - sentAt));
       if ("json" in outcome) return JSON.parse(outcome.json);
       if ("failed" in outcome) throw new BridgeError(`script failed: ${outcome.failed}`);
-      this.#page = outcome.page;
-      // A page that has just loaded. Soon enough, it is the first to see the
-      // script, which can go again. Later, the page before may have run it.
+      // Another page has loaded. Soon enough, it is the first to see the script,
+      // which can go again. Later, the page before may have run it.
       const now = performance.now();
-      if (now - sentAt >= REPEAT_MS || now >= deadline) {
+      const mayHaveRun = page !== null && this.#repeats && now - sentAt >= REPEAT_MS;
+      if (mayHaveRun || now >= deadline) {
         throw new BridgeTimeoutError("another page loaded before the script gave its answer");
       }
+      page = this.#page = outcome.page;
     }
   }
 
-  async #run(script: string, timeoutMs: number): Promise<Outcome> {
+  async #run(script: string, page: string | null, timeoutMs: number): Promise<Outcome> {
     try {
       return (await this.#ask(
         "POST",
         "/wdio/eval",
         {
-          script: pageScript(script, randomUUID(), this.#page),
+          script: pageScript(script, randomUUID(), page),
           window_label: this.windowLabel,
           timeout_ms: timeoutMs,
           element_refs: false,

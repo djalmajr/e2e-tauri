@@ -38,7 +38,7 @@ type Answer = Response | undefined | Promise<Response | undefined>;
  * shapes of the real one, with a page that runs the scripts. `instead` answers
  * a request in another way.
  */
-function startServer(instead: (what: string, body: any) => Answer = () => undefined) {
+function startServer(instead: (what: string, body: any) => Answer = () => undefined, platformName = "macos") {
   const asked: Asked[] = [];
   const invoked: Array<[string, unknown]> = [];
   const { window, ask } = page({
@@ -63,7 +63,7 @@ function startServer(instead: (what: string, body: any) => Answer = () => undefi
         case "GET /status":
           return Response.json({ value: { ready: true, message: "ready" } });
         case "POST /session":
-          return Response.json({ value: { sessionId: "s1", capabilities: {} } });
+          return Response.json({ value: { sessionId: "s1", capabilities: { platformName } } });
         case "GET /session/s1/window/rect":
           return Response.json({ value: { x: 0, y: 0, width: 490, height: 670 } });
         case "POST /session/s1/window/rect":
@@ -222,44 +222,79 @@ describe("a script the plugin sends twice", () => {
     expect(asyncBody("1 // one")).toBe("return (1 // one\n);");
   });
 
-  /** A server whose page loads again: what it gives to the script `TAP` is up to `load`. */
-  const reloading = async (load: (body: any, next: ReturnType<typeof page>) => Answer) => {
-    const next = page();
-    let loaded = false;
-    const server = startServer((what, body) => {
-      if (what !== "POST /wdio/eval") return undefined;
-      if (!loaded && !body.script.includes(TAP)) return undefined;
-      if (loaded) return answerOf(next, body);
-      loaded = true;
-      return load(body, next);
-    });
-    const client = await connect(server.port);
-    await client.evalJs("1");
-    return { client, next, before: server };
-  };
   const answerOf = async ({ ask }: ReturnType<typeof page>, body: any) =>
     Response.json({ value: ((await ask(body.script)) as { value: unknown }).value });
+  /** Whether a page may run it, or only tell its own name. */
+  const isMeant = (body: any) => !body.script.includes(", null, arguments[");
+
+  /**
+   * An app whose page loads again as the client asks for `TAP`. `load` answers
+   * the first request that `when` picks; from then on, the new page does.
+   */
+  const reloading = async (
+    when: (body: any) => boolean,
+    load: (body: any, next: ReturnType<typeof page>) => Answer,
+    platformName?: string,
+  ) => {
+    const next = page();
+    let loaded = false;
+    const before = startServer((what, body) => {
+      if (what !== "POST /wdio/eval") return undefined;
+      if (loaded) return answerOf(next, body);
+      if (!body.script.includes(TAP) || !when(body)) return undefined;
+      loaded = true;
+      return load(body, next);
+    }, platformName);
+    const client = await connect(before.port);
+    await client.listWindows();
+    const taps = () => ({ before: before.window.taps, next: next.window.taps });
+    return { client, before, taps };
+  };
 
   test("does not run in the page that loads before the first answer", async () => {
     // What the plugin does on macOS: the answer is lost, and it tries again.
-    const { client, next, before } = await reloading(async (body, page) => {
+    const { client, before, taps } = await reloading(isMeant, async (body, next) => {
       new Function("window", "done", `(function () { ${body.script} }).apply(null, [done]);`)(before.window, () => {});
       await Bun.sleep(750);
-      return answerOf(page, body);
+      return answerOf(next, body);
     });
     const error = await refusal(client.evalJs(TAP));
     expect(error).toBeInstanceOf(BridgeTimeoutError); // It may have happened, and it did.
-    expect({ before: before.window.taps, next: next.window.taps }).toEqual({ before: 1, next: undefined });
+    expect(taps()).toEqual({ before: 1, next: undefined });
     // What is sent from now on is for the new page.
     expect(await client.evalJs(TAP)).toBe(1);
     client.close();
   });
 
-  test("runs in a page that has just loaded, when it is the first to see it", async () => {
-    const { client, next, before } = await reloading((body, page) => answerOf(page, body));
-    expect(await client.evalJs(TAP)).toBe(1);
+  const late = async (body: any, next: ReturnType<typeof page>) => {
+    await Bun.sleep(800);
+    return answerOf(next, body);
+  };
+  const always = () => true;
+  for (const [name, when, load, afterRead, platform] of [
+    ["that has just loaded, when it is the first to see it", isMeant, (body, next) => answerOf(next, body), true, "macos"],
+    ["that takes long to open", always, late, false, "macos"],
+    ["that takes long to open, where no script is sent twice", isMeant, late, true, "linux"],
+  ] as [string, (body: any) => boolean, typeof late, boolean, string][]) {
+    test(`runs once in a page ${name}`, async () => {
+      const { client, taps } = await reloading(when, load, platform);
+      expect(await client.evalJs(TAP, 4_500, afterRead)).toBe(1);
+      client.close();
+      expect(taps()).toEqual({ before: undefined, next: 1 });
+    });
+  }
+
+  test("goes at once to the page that was just read, and asks its name otherwise", async () => {
+    const { port, asked } = startServer();
+    const client = await connect(port);
+    await client.listWindows();
+    const requests = async (afterRead: boolean) => {
+      const before = asked.length;
+      await client.evalJs("1", 4_500, afterRead);
+      return asked.length - before;
+    };
+    expect([await requests(true), await requests(false)]).toEqual([1, 2]);
     client.close();
-    expect({ before: before.window.taps, next: next.window.taps }).toEqual({ before: undefined, next: 1 });
   });
 
   test("gives up on a page that keeps loading, within its time", async () => {
@@ -403,6 +438,15 @@ describe("the choice of the plugin", () => {
     const client = await connectPage("127.0.0.1", server.port as number, 2_000, "main");
     client.close();
     expect(client).toBeInstanceOf(TauriBridgeClient);
+  });
+
+  test("a server that sends elsewhere is not followed", async () => {
+    const good = startServer();
+    const { port } = startServer((what) =>
+      Response.redirect(`http://127.0.0.1:${good.port}${what.split(" ")[1]}`, 307),
+    );
+    await refusal(connectPage("127.0.0.1", port, 2_000, "main"));
+    expect(good.asked).toEqual([]);
   });
 
   for (const [name, answer] of [

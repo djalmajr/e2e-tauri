@@ -68,20 +68,27 @@ server.listen()
 const UP = `${LISTEN}
 print(line("127.0.0.1", port), flush=True)
 `;
-/** Answers as the WebDriver plugin does, and prints nothing. */
-const WEBDRIVER = `
-import http.server, threading
+/** Answers as the WebDriver plugin does. It prints `line` first, or nothing. */
+const webdriver = (line = "None") => `
+import http.server, socketserver, threading
+said = ${line}
 class Status(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if said:
+            print(said, flush=True)
+            time.sleep(0.3)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'{"value":{"ready":false,"message":"waiting for webview initialization"}}')
     def log_message(self, *args):
         pass
 port = int(os.environ["TAURI_WEBDRIVER_PORT"])
-server = http.server.HTTPServer(("127.0.0.1", port), Status)
+# Not HTTPServer: before it listens, it asks the network for the name of the machine.
+server = socketserver.TCPServer(("127.0.0.1", port), Status)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 `;
+/** Where the bridge goes when WebDriver has the port. */
+const NEXT_PORT = 'int(os.environ["TAURI_WEBDRIVER_PORT"]) + 1';
 const HOLD = "time.sleep(60)\n";
 const IGNORE_TERM = "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n";
 const CHILD = `
@@ -455,7 +462,7 @@ ${UP}${HOLD}`,
 describe("a WebDriver server", () => {
   test("that answers is readiness, with nothing printed", async () => {
     const { prepare, finish } = openEngine(
-      python("app", `time.sleep(0.5)\nopen("up", "w").close()\n${WEBDRIVER}${HOLD}`),
+      python("app", `time.sleep(0.5)\nopen("up", "w").close()\n${webdriver()}${HOLD}`),
     );
     await prepare();
     expect(existsSync(join(root, "up"))).toBe(true);
@@ -465,7 +472,7 @@ describe("a WebDriver server", () => {
   // The bridge leaves a port in use for the next one that is free.
   test("is enough in an app whose bridge went to another port", async () => {
     const { prepare, finish } = openEngine(
-      python("app", `print(line("127.0.0.1", int(os.environ["TAURI_WEBDRIVER_PORT"]) + 1), flush=True)\n${WEBDRIVER}${HOLD}`),
+      python("app", `print(line("127.0.0.1", ${NEXT_PORT}), flush=True)\n${webdriver()}${HOLD}`),
     );
     const outcome = await Promise.resolve(prepare()).then(() => null, (err: Error) => err);
     await finish();
@@ -474,16 +481,23 @@ describe("a WebDriver server", () => {
 
   test("may come a moment after the bridge says it is on another port", async () => {
     const { prepare, finish } = openEngine(
-      python("app", `print(line("127.0.0.1", int(os.environ["TAURI_WEBDRIVER_PORT"]) + 1), flush=True)\ntime.sleep(1)\n${WEBDRIVER}${HOLD}`),
+      python("app", `print(line("127.0.0.1", ${NEXT_PORT}), flush=True)\ntime.sleep(1)\n${webdriver()}${HOLD}`),
     );
     const outcome = await Promise.resolve(prepare()).then(() => null, (err: Error) => err);
     await finish();
     expect(outcome).toBeNull();
   }, 20_000);
 
+  test("does not excuse one that says so while WebDriver is asked", async () => {
+    const { prepare } = openEngine(
+      python("app", `${webdriver(`line("0.0.0.0", ${NEXT_PORT})`)}${HOLD}`),
+    );
+    expect((await failure(prepare())).message).toContain('bind_address("127.0.0.1")');
+  }, 20_000);
+
   test("does not hide a bridge that opens to the network later", async () => {
     const { logs, prepare, finish } = openEngine(
-      python("app", `${WEBDRIVER}time.sleep(1)\nprint(line("0.0.0.0", port + 1), flush=True)\nopen("said", "w").close()\n${HOLD}`),
+      python("app", `${webdriver()}time.sleep(1)\nprint(line("0.0.0.0", port + 1), flush=True)\nopen("said", "w").close()\n${HOLD}`),
     );
     await prepare();
     expect(await waitUntil(() => existsSync(join(root, "said")))).toBe(true);
@@ -494,7 +508,7 @@ describe("a WebDriver server", () => {
 
   test("does not excuse a bridge open to the network", async () => {
     const { prepare } = openEngine(
-      python("app", `print(line("0.0.0.0", int(os.environ["TAURI_WEBDRIVER_PORT"]) + 1), flush=True)\ntime.sleep(1)\n${WEBDRIVER}${HOLD}`),
+      python("app", `print(line("0.0.0.0", ${NEXT_PORT}), flush=True)\ntime.sleep(1)\n${webdriver()}${HOLD}`),
     );
     expect((await failure(prepare())).message).toContain('bind_address("127.0.0.1")');
   }, 20_000);
