@@ -12,7 +12,7 @@ import type { BridgeWindowInfo } from "./options.ts";
 /** What the engine asks of the app, whatever plugin it has. */
 export type PageClient = Pick<
   TauriBridgeClient,
-  "name" | "closed" | "listWindows" | "evalJs" | "invoke" | "resize" | "emit" | "close"
+  "name" | "closed" | "listWindows" | "evalJs" | "invoke" | "resize" | "screenshot" | "emit" | "close"
 >;
 
 /** The page's side can take this much longer to say that the time is over. */
@@ -325,6 +325,12 @@ export class WebDriverClient implements PageClient {
       { width: width + frame("width"), height: height + frame("height") },
       10_000,
     );
+  }
+
+  /** The visible part of the page, as a PNG. */
+  async screenshot(timeoutMs = 10_000): Promise<Uint8Array> {
+    const path = `${await this.#inSession()}/screenshot`;
+    return Buffer.from((await this.#ask("GET", path, undefined, timeoutMs)) as string, "base64");
   }
 
   async emit(event: string, payload: unknown = null, timeoutMs = 4_500): Promise<unknown> {

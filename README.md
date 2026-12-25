@@ -145,7 +145,7 @@ An app that cannot move to Tauri 2.13 can use [`tauri-plugin-mcp-bridge`](https:
   The plugin listens on every network interface unless you set `bind_address`. With the `app` option, the engine refuses to test an app that does.
 - Add `"mcp-bridge:default"` to the permissions in your capability file, and set `"withGlobalTauri": true` under `app` in `tauri.conf.json`.
 
-What is different over the bridge: after a script that gives no answer, the next one can wait up to 5 seconds. On Linux and Windows, the answer of a script or an action that sends its own page away can be lost, which fails the test although it happened. On Windows, a page behind other windows does not see itself as focused.
+What is different over the bridge: after a script that gives no answer, the next one can wait up to 5 seconds. On Linux and Windows, the answer of a script or an action that sends its own page away can be lost, which fails the test although it happened. On Windows, a page behind other windows does not see itself as focused. On macOS, a screenshot brings a window that is fully covered to the front, unless the app runs with `TAURI_MCP_NO_FOREGROUND=1`.
 
 If your app has the bridge for something else, such as an AI assistant, and WebDriver for the tests, register the bridge only when `TAURI_WEBDRIVER_PORT` is not set. In a test run, both would want the same port.
 
@@ -276,6 +276,8 @@ afterReady: async ({ invoke }) => {
 - `tauri.resize` sets the size of the window. On macOS the page can be a title bar shorter.
 - `tauri.press("Tab")` sends a key to whatever has the focus. `press` on a locator focuses that element first.
 - `screen.tapAt({ x, y })` taps a point of the page, such as the area around a dialog. It does not scroll.
+- `app.screenshot(label)` keeps a picture of the page in the results of the test, and gives its path. The CLI takes one when a test fails, and `expect(screen).toHaveScreenshot()` compares one with a stored picture. The window can be behind others.
+- Password fields do not show in a screenshot, nor do an `iframe`, `object` or `embed` whose page the engine cannot read, such as one from another origin: they are hidden while it is taken. What a component keeps in a closed shadow root does show, because the engine cannot see it.
 - `evalJs` returns the value of a script that is one expression. Wrap one that has a `;` inside, or it may return `null` without an error: `evalJs("(() => { const n = 1; return n; })()")`.
 
 ## Limits
@@ -286,7 +288,7 @@ afterReady: async ({ invoke }) => {
 - On macOS, and on Windows over the bridge, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
 - A tap gives a button or a checkbox the focus on macOS too, where a person's click takes the focus from the field and does not give it to them.
 - The name of an element leaves out what only CSS writes, with `::before` or `::after`.
-- Screenshots, video, native menus, dialogs and the title bar are out of reach.
+- Video, native menus, dialogs and the title bar are out of reach.
 - Secret values in `fill` are not supported.
 - Content of an iframe from another origin is not read.
 - On Windows, the app is ended at once, without a chance to save. What a build command, or an app that closed on its own, left running is not looked for, nor is a process whose parent has already ended: the run fails only if that keeps one of the ports. A command that is a script, such as `npm`, has to go through `cmd`: `command: "cmd", args: ["/c", "npm", "run", "build"]`.

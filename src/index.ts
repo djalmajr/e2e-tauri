@@ -2,6 +2,7 @@ import {
   ConfigurationError,
   defineEngine,
   EngineError,
+  readPngSize,
   resolveExpression,
 } from "e2e/engine";
 import type {
@@ -25,9 +26,10 @@ import { ManagedApp } from "./managed-app.ts";
 import type { BridgeWindowInfo } from "./options.ts";
 import { localPorts } from "./teardown.ts";
 import type { PageClient } from "./webdriver.ts";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { HIDE_SCRIPT, SHOW_SCRIPT } from "./screenshot.ts";
 import {
   parsePressKey,
   performScript,
@@ -204,6 +206,18 @@ const MARK_MS = 2_000;
 /** How long a field that the page locked in the middle of the typing can stay so. */
 const UNLOCKED_MS = 250;
 
+interface Screenshot {
+  /** How many fields and frames were hidden. */
+  readonly hidden: number;
+  readonly png?: Uint8Array;
+}
+
+const secureNodes = ({ states, children }: SemanticNode): number =>
+  (children ?? []).reduce((count, node) => count + secureNodes(node), states?.secure ? 1 : 0);
+
+/** Pictures taken while a page keeps changing its password fields. */
+const SAFE_TRIES = 3;
+
 const ROOT_REF: NodeRef = { id: "root", revision: "" };
 
 export function tauri(
@@ -213,6 +227,8 @@ export function tauri(
   let client: PageClient | null = null;
   let lifecycle: SpawnLifecycle | ManagedApp | null = null;
   let warn: (line: string) => void = () => {};
+  let artifacts = { dir: "", screenshots: 0 };
+  let lastScreenshot: Promise<void> = Promise.resolve();
 
   const requireClient = (): PageClient => {
     if (client === null || client.closed) {
@@ -690,6 +706,33 @@ export function tauri(
     }
   };
 
+  /** `png` is left out when a secret field could be in the picture. */
+  const takeScreenshot = async (bounds: Bounds): Promise<Screenshot> => {
+    // One at a time: the end of one would show what another still hides.
+    const before = lastScreenshot;
+    const taken = cancellable(bounds.signal, () => before).then(() => hideAndTake(bounds));
+    lastScreenshot = taken.then(() => {}, () => {}).then(() => before);
+    return taken;
+  };
+
+  const hideAndTake = async (bounds: Bounds): Promise<Screenshot> => {
+    let hidden = 0;
+    for (let tries = 0; tries < SAFE_TRIES; tries++) {
+      let png: Uint8Array;
+      let safe: unknown;
+      try {
+        hidden = Number(await evalWithin(HIDE_SCRIPT, bounds, 4_500));
+        const left = Math.min(10_000, Math.max(1, bounds.deadline - Date.now()));
+        png = await cancellable(bounds.signal, () => requireClient().screenshot(left));
+      } finally {
+        // Whatever happened, and with no time left too: the test may go on.
+        safe = await requireClient().evalJs(SHOW_SCRIPT).catch(() => false);
+      }
+      if (safe === true) return { hidden, png };
+    }
+    return { hidden };
+  };
+
   const pressFocused = async (key: string, context?: Budget): Promise<void> => {
     const payload: PerformPayload = {
       refId: "root",
@@ -885,9 +928,54 @@ export function tauri(
       warn = info.log;
       await lifecycle.finish({ timeoutMs: info.timeoutMs });
     },
-    async observe(context) {
-      const internal = await readSnapshot(boundsOf(context));
-      return toSnapshot(internal);
+    async observe(context, observeOptions) {
+      const bounds = boundsOf(context);
+      let snapshot = toSnapshot(await readSnapshot(bounds));
+      if (observeOptions?.pixels !== true) return snapshot;
+      let taken = await takeScreenshot(bounds);
+      // The CLI takes fewer hidden fields than the tree has for a picture that
+      // may show one. A field can also have left between the two.
+      for (let tries = 1; tries < SAFE_TRIES && taken.hidden < secureNodes(snapshot.root); tries++) {
+        snapshot = toSnapshot(await readSnapshot(bounds));
+        taken = await takeScreenshot(bounds);
+      }
+      const { hidden, png } = taken;
+      const size = png && readPngSize(png);
+      return {
+        ...snapshot,
+        maskedRegionCount: hidden,
+        ...(png && size
+          ? {
+              pixels: {
+                data: png,
+                mediaType: "image/png",
+                ...size,
+                scale: size.width / snapshot.viewport.width,
+              },
+            }
+          : {}),
+      };
+    },
+    async startAttempt({ artifactsDir }) {
+      artifacts = { dir: artifactsDir, screenshots: 0 };
+    },
+    artifacts: {
+      async screenshot(_label, context) {
+        const attempt = artifacts; // Another one can have begun when it ends.
+        const { png } = await takeScreenshot(boundsOf(context));
+        if (png === undefined) {
+          throw new EngineError(
+            "ENGINE_FAILURE",
+            "tauri engine: password fields, or frames of other pages, kept appearing, so no screenshot was kept",
+            { retryable: false },
+          );
+        }
+        // The label comes from test code, so it never becomes part of the path.
+        const path = join("screenshots", `${String(++attempt.screenshots).padStart(3, "0")}.png`);
+        mkdirSync(join(attempt.dir, "screenshots"), { recursive: true });
+        writeFileSync(join(attempt.dir, path), png);
+        return path;
+      },
     },
     async locate(expression, context) {
       // A read that times out throws; an empty array means a completed read.

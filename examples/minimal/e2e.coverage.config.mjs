@@ -52,6 +52,7 @@ export default {
         performAt: counted("action", (_point, action) => `${action.kind} at a point`, engine.performAt),
         keyboard: countedAll("action", "keyboard ", engine.keyboard),
         session: countedAll("action", "session ", engine.session),
+        artifacts: countedAll("action", "", engine.artifacts),
         fixtures: {
           tauri: (context) =>
             engine.fixtures.tauri({

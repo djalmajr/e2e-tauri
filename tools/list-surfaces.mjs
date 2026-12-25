@@ -12,6 +12,7 @@ const lists = {
     ...engine.pointerActions.map((kind) => `${kind} at a point`),
     ...Object.keys(engine.keyboard).map((name) => `keyboard ${name}`),
     ...Object.keys(engine.session).map((name) => `session ${name}`),
+    ...Object.keys(engine.artifacts),
   ],
   fixture: () => {
     let tools = [];
