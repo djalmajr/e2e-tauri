@@ -30,7 +30,7 @@ const until = async (check: () => Promise<boolean>, ms: number) => {
     if (await check().catch(() => false)) return Math.round(performance.now() - started);
     await sleep(20);
   }
-  return null;
+  throw new Error(`gave up after ${ms} ms: ${check}`);
 };
 const outcome = async (ask: Promise<unknown>) => {
   const started = performance.now();
