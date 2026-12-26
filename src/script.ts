@@ -63,10 +63,10 @@ export function expressionError(script: string): string | undefined {
 }
 
 const PAGE_SOURCE = `
-  const runs = window.__e2eTauriRuns || (window.__e2eTauriRuns = { byId: new Map(), given: [] });
+  const runs = window.__e2eTauriRuns || (window.__e2eTauriRuns = { byId: Object.create(null), given: [] });
   const give = (id, outcome) => {
     runs.given.push(id);
-    if (runs.given.length > ${KEPT_RUNS}) runs.byId.delete(runs.given.shift());
+    if (runs.given.length > ${KEPT_RUNS}) delete runs.byId[runs.given.shift()];
     return outcome;
   };`;
 
@@ -83,17 +83,17 @@ const PAGE_SOURCE = `
  * site. So nothing here is written in one of these ways, which leaves it to the
  * script: that is why the names of the promise are in brackets.
  *
- * `plain` writes what `JSON.stringify` would lose as the commands of Tauri do. A
- * value of a frame is of a class of its own, so its name counts too.
+ * `plain` writes what `JSON.stringify` would lose as the commands of Tauri do.
+ * What cannot be read, as bytes given to a worker, is left to `JSON.stringify`.
  */
 export function startScript(script: string, id: string): string {
   return `((script, id) => {${PAGE_SOURCE}
-  const isA = (type, value) =>
-    value instanceof type || Object.prototype.toString.call(value) === "[object " + type.name + "]";
   const plain = (key, value) => {
-    if (isA(Map, value)) return Object.fromEntries(value);
-    if (isA(Uint8Array, value)) return Array.from(value);
-    if (isA(ArrayBuffer, value)) return Array.from(new Uint8Array(value));
+    try {
+      if (value instanceof Map) return Object.fromEntries(value);
+      if (value instanceof Uint8Array) return Array.from(value);
+      if (value instanceof ArrayBuffer) return Array.from(new Uint8Array(value));
+    } catch (e) {}
     return value;
   };
   const valueOf = (value) => ({ json: JSON.stringify(value, plain) || "null" });
@@ -105,10 +105,10 @@ export function startScript(script: string, id: string): string {
       return { failed: "an error that has no text" };
     }
   };
-  let run = runs.byId.get(id);
+  let run = runs.byId[id];
   if (!run) {
     run = {};
-    runs.byId.set(id, run);
+    runs.byId[id] = run;
     try {
       const value = script();
       if (value && typeof value.then === "function") {
@@ -130,7 +130,7 @@ export function startScript(script: string, id: string): string {
  */
 export function outcomeScript(id: string, waitMs: number): string {
   return `((id) => {${PAGE_SOURCE}
-  const run = runs.byId.get(id);
+  const run = runs.byId[id];
   if (!run) return { lost: true };
   const later = new Promise((done) => setTimeout(done, ${waitMs}, { pending: true }));
   return Promise.race([run.waiting, later]).then((outcome) => (outcome.pending ? outcome : give(id, outcome)));

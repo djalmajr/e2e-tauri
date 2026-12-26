@@ -3,7 +3,6 @@ import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridg
 import { tauri, type TauriAfterReadyContext, type TauriFixture } from "../src/index.ts";
 import { expressionError, startScript, syntaxError } from "../src/script.ts";
 import { WebDriverClient } from "../src/webdriver.ts";
-import { runInNewContext } from "node:vm";
 
 /** What both clients owe a script, against fakes of the two plugins whose page runs it. */
 
@@ -27,8 +26,8 @@ function newPage(load: () => void = () => {}) {
   const performance = { getEntriesByType: () => [] };
   const history = { replaceState: () => {} };
   const run: Run = (body, ...args) =>
-    new Function("window", "location", "performance", "history", `return (function () { ${body} }).apply(null, arguments[4]);`)(
-      window, location, performance, history, args,
+    new Function("window", "location", "performance", "history", "Map", `return (function () { ${body} }).apply(null, arguments[5]);`)(
+      window, location, performance, history, window.Map ?? Map, args,
     );
   return { window, run };
 }
@@ -289,20 +288,30 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
     test("gives bytes and maps as the commands of Tauri do, at any depth", async () => {
       const { app, client } = await open();
       const bytes = "new Uint8Array([104, 105])";
-      // Of a class that is not the page's, as in a frame.
-      app.page.window.frame = runInNewContext(`({ map: new Map([["a", 1]]), bytes: ${bytes}, buffer: ${bytes}.buffer })`);
+      const named = (name: string) => `({ it: { a: 1, [Symbol.toStringTag]: "${name}" } })`;
       for (const [script, value] of [
         [`new Map([["a", new Map([["b", ${bytes}]])]])`, { a: { b: [104, 105] } }],
         [bytes, [104, 105]],
         [`${bytes}.buffer`, [104, 105]],
         [`({ list: [${bytes}, { buffer: ${bytes}.buffer }] })`, { list: [[104, 105], { buffer: [104, 105] }] }],
-        ["window.frame", { map: { a: 1 }, bytes: [104, 105], buffer: [104, 105] }],
         // What the serializer of Tauri leaves to JSON.
         ["[new Set([1]), new Uint16Array([7]), new Date(0), NaN]", [{}, { 0: 7 }, "1970-01-01T00:00:00.000Z", null]],
         [`Object.assign(${bytes}, { toJSON: () => "mine" })`, "mine"],
+        // An object of the app with one of these names is not one.
+        ...["Map", "Uint8Array", "ArrayBuffer"].map((name) => [named(name), { it: { a: 1 } }] as const),
+        // What gives an error when it is read.
+        ["[new Proxy(new Map([[1, 2]]), {}), 7]", [{}, 7]],
+        [`(() => { const { buffer } = ${bytes}; structuredClone(buffer, { transfer: [buffer] }); return { buffer }; })()`, { buffer: {} }],
       ] as const) {
         expect([script, await client.evalJs(script)]).toEqual([script, value]);
         expect([script, await client.evalJs(`Promise.resolve(${script})`)]).toEqual([script, value]);
+      }
+      // A page can use the name of the class for something else.
+      for (const other of [class { zoom = 3; }, () => 1, {}]) {
+        delete app.page.window.__e2eTauriRuns;
+        app.page.window.Map = other;
+        expect(await client.evalJs("({ a: 1 })")).toEqual({ a: 1 });
+        expect(await client.evalJs("Promise.resolve({ a: 1 })")).toEqual({ a: 1 });
       }
     });
 

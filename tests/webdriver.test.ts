@@ -303,7 +303,7 @@ describe("a script the plugin sends twice", () => {
     (window.end as (value: string) => void)("over");
     expect(await ask(outcomeScript("slow"))).toEqual({ ok: true, value: { json: '"over"' } });
     expect(window.taps).toBe(1);
-    expect((window.__e2eTauriRuns as { byId: Map<string, unknown> }).byId.size).toBe(200);
+    expect(Object.keys((window.__e2eTauriRuns as { byId: object }).byId)).toHaveLength(200);
   });
 
   test("the script sees the names of the page, not those of the guard", async () => {
