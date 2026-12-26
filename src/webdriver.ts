@@ -5,11 +5,14 @@
  * by script, so it uses none of the element commands.
  */
 import http from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   BridgeError,
   BridgeTimeoutError,
+  FAILING_MS,
   LostAnswerError,
   NotSentError,
+  RETRY_PAUSE_MS,
   ScriptRunner,
   type TauriBridgeClient,
 } from "./bridge.ts";
@@ -18,8 +21,11 @@ import type { BridgeWindowInfo } from "./options.ts";
 /** What the engine asks of the app, whatever plugin it has. */
 export type PageClient = Pick<
   TauriBridgeClient,
-  "name" | "closed" | "listWindows" | "evalJs" | "invoke" | "resize" | "screenshot" | "emit" | "close"
->;
+  "name" | "closed" | "listWindows" | "evalJs" | "invoke" | "screenshot" | "emit" | "close"
+> & {
+  /** After `signal`, no request that was lost is made again. */
+  resize(width: number, height: number, signal?: AbortSignal): Promise<void>;
+};
 
 /** The page's side can take this much longer to say that the time is over. */
 const ANSWER_GRACE_MS = 500;
@@ -155,10 +161,41 @@ export class WebDriverClient implements PageClient {
     throw new BridgeError(message);
   }
 
-  /** On Windows, a session also makes the page behave as if in front. */
-  async #inSession(): Promise<string> {
+  /**
+   * For a request that does no harm when the app gets it twice: it is made
+   * again while its connection fails for a moment. `ScriptRunner` has the scripts.
+   */
+  async #askAgain(
+    method: string,
+    path: string,
+    body: unknown,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const deadline = performance.now() + timeoutMs;
+    let left = timeoutMs;
+    let until: number | undefined;
+    for (;;) {
+      signal?.throwIfAborted();
+      try {
+        return await this.#ask(method, path, body, left);
+      } catch (err) {
+        if (!(err instanceof LostAnswerError)) throw err;
+        until ??= Math.min(deadline, performance.now() + FAILING_MS);
+        await sleep(RETRY_PAUSE_MS);
+        if (performance.now() >= until) throw err;
+        left = Math.ceil(deadline - performance.now());
+      }
+    }
+  }
+
+  /**
+   * On Windows, a session also makes the page behave as if in front. One whose
+   * answer was lost stays in the app, where it is only a name in a list.
+   */
+  async #inSession(signal?: AbortSignal): Promise<string> {
     if (this.#session === null) {
-      const { sessionId } = (await this.#ask(
+      const { sessionId } = (await this.#askAgain(
         "POST",
         "/session",
         {
@@ -167,6 +204,7 @@ export class WebDriverClient implements PageClient {
           },
         },
         SESSION_MS,
+        signal,
       )) as { sessionId: string };
       this.#session = `/session/${sessionId}`;
     }
@@ -230,28 +268,30 @@ export class WebDriverClient implements PageClient {
    * window manager, as in Xvfb, the outer size can be the smaller one: then
    * there is no frame.
    */
-  async resize(width: number, height: number): Promise<void> {
-    const rect = `${await this.#inSession()}/window/rect`;
+  async resize(width: number, height: number, signal?: AbortSignal): Promise<void> {
+    const rect = `${await this.#inSession(signal)}/window/rect`;
     type Size = { width: number; height: number };
-    const outer = (await this.#ask("GET", rect, undefined, 4_500)) as Size;
-    const [inner, scale] = (await this.evalJs(this.#ofWindow("inner_size", "scale_factor"))) as [
-      Size,
-      number,
-    ];
+    const outer = (await this.#askAgain("GET", rect, undefined, 4_500, signal)) as Size;
+    const [inner, scale] = (await this.evalJs(
+      this.#ofWindow("inner_size", "scale_factor"),
+      4_500,
+      signal,
+    )) as [Size, number];
     const frame = (side: "width" | "height") =>
       Math.max(0, outer[side] - Math.round(inner[side] / scale));
-    await this.#ask(
+    await this.#askAgain(
       "POST",
       rect,
       { width: width + frame("width"), height: height + frame("height") },
       10_000,
+      signal,
     );
   }
 
   /** The visible part of the page, as a PNG. */
   async screenshot(timeoutMs = 10_000): Promise<Uint8Array> {
     const path = `${await this.#inSession()}/screenshot`;
-    return Buffer.from((await this.#ask("GET", path, undefined, timeoutMs)) as string, "base64");
+    return Buffer.from((await this.#askAgain("GET", path, undefined, timeoutMs)) as string, "base64");
   }
 
   async emit(event: string, payload: unknown = null, timeoutMs = 4_500): Promise<unknown> {

@@ -46,9 +46,9 @@ const REQUEST_MS = 4_500;
 /** How long the requests for outcomes wait in the page, all together. */
 const OUTCOME_WAIT_MS = 500;
 /** Before a request is made again, when the connection failed. */
-const RETRY_PAUSE_MS = 100;
+export const RETRY_PAUSE_MS = 100;
 /** A connection that keeps failing for longer than this will not come back. */
-const FAILING_MS = 3_000;
+export const FAILING_MS = 3_000;
 
 /** Runs scripts in the page, once each, through the requests of a client. */
 export class ScriptRunner {

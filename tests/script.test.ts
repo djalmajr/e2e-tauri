@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridge.ts";
 import { tauri, type TauriAfterReadyContext, type TauriFixture } from "../src/index.ts";
 import { expressionError, startScript, syntaxError } from "../src/script.ts";
@@ -373,6 +373,24 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
       expect(await refusal(fixture.invoke("save"))).toMatchObject({ code: "CANCELLED" });
       await Bun.sleep(1_000);
       expect(app.requests).toBe(requests);
+      await engine.dispose!({} as never);
+    });
+
+    test("ends a resize with the test, and hands it the signal", async () => {
+      const engine = engineOn(startPlugin(plugin).port);
+      await engine.init!(info);
+      const run = new AbortController();
+      const { resize } = fixtureOf(engine, () => ({ timeoutMs: 300, signal: run.signal }));
+      const client = plugin === "bridge" ? TauriBridgeClient : WebDriverClient;
+      const asked = spyOn(client.prototype, "resize").mockImplementation(() => new Promise<never>(() => {}));
+      const waiting = timed(refusal(resize(620, 540)));
+      setTimeout(() => run.abort(), 100);
+      const { value, ms } = await waiting;
+      const calls = asked.mock.calls as unknown[][];
+      asked.mockRestore();
+      expect(value).toMatchObject({ code: "CANCELLED" });
+      expect(ms).toBeLessThan(500);
+      expect(calls).toEqual([[620, 540, run.signal]]);
       await engine.dispose!({} as never);
     });
 
