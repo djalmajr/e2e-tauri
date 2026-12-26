@@ -452,6 +452,23 @@ describe("identity guard aftermath", () => {
   });
 });
 
+test("an app that nobody opened is an error that says where, for how long, and who opens it", async () => {
+  // Nothing listens on the port of a server that has stopped.
+  const { port } = startFakeBridge("evaluates");
+  server!.stop(true);
+  const engine = tauri({
+    bridgePort: port,
+    readyTimeoutMs: 500,
+    mode: "attach",
+    expectedTitle: "Sample App (e2e)",
+    ready: "true",
+  });
+  const error: Error = await engine.init!(info).then(() => null, (err) => err);
+  expect(error.message).toContain(`cannot connect to the app at 127.0.0.1:${port} within 500ms`);
+  expect(error.message).toContain("Attach mode never starts the app: start it before the run.");
+  await engine.dispose!({} as never);
+});
+
 describe("identity window retry", () => {
   test("init waits for a window that appears after empty responses", async () => {
     const fake = startFakeBridge("late-window");

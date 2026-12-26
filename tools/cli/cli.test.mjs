@@ -18,7 +18,7 @@ function run(command, args, options = {}) {
   const shell = process.platform === "win32" && command === "npm";
   const { status, stdout, stderr, error } = spawnSync(command, args, { encoding: "utf8", shell, ...options });
   assert.equal(error, undefined);
-  return { status, output: stdout + stderr };
+  return { status, stdout, output: stdout + stderr };
 }
 const e2e = (args, env) =>
   run(process.execPath, [join(root, "node_modules/e2e/dist/cli/bin.js"), ...args], { env: { ...process.env, NO_COLOR: "1", ...env } });
@@ -50,17 +50,32 @@ test("the packed package installs in an empty folder, and can be imported", () =
     assert.equal(cli.version, peerDependencies.e2e);
     const script = 'import { tauri } from "e2e-tauri"; console.log(import.meta.resolve("e2e-tauri"), typeof tauri);';
     const imported = run(process.execPath, ["--input-type=module", "--eval", script], cwd);
-    assert.match(imported.output, /install-[^/]+\/node_modules\/e2e-tauri\/dist\/\S+ function\n$/);
+    assert.match(imported.stdout, /install-[^/]+\/node_modules\/e2e-tauri\/dist\/\S+ function\n$/);
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
-test("the doctor accepts the configuration of the example, and opens no app", async () => {
-  const { status, output } = e2e(["doctor", "--config", join(root, "examples/minimal/e2e.config.ts")]);
-  assert.equal(status, 0, output);
-  assert.match(output, /targets: notes \(tauri\)/);
-  assert.ok(await portIsFree());
+test("the doctor accepts the configuration of the example, and builds and opens nothing", () => {
+  const example = e2e(["doctor", "--config", join(root, "examples/minimal/e2e.config.ts")]);
+  assert.equal(example.status, 0, example.output);
+  assert.match(example.output, /targets: notes \(tauri\)/);
+
+  // The same, with a build and an app that leave a file behind.
+  mkdirSync(join(root, ".tmp"), { recursive: true });
+  const folder = mkdtempSync(join(root, ".tmp/doctor-"));
+  try {
+    const told = (command) => e2e([command, "--config", join(import.meta.dirname, "doctor.config.ts")], { CLI_TEST_FOLDER: folder });
+    const { status, output } = told("doctor");
+    assert.equal(status, 0, output);
+    assert.match(output, /targets: told \(tauri\)/);
+    assert.deepEqual(readdirSync(folder), []);
+    // They would be seen: a run leaves both.
+    const ran = told("run");
+    assert.deepEqual(readdirSync(folder).sort(), ["app", "build"], ran.output);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("a failed assertion gives exit 1, the line of the test, and a picture of the page", async () => {

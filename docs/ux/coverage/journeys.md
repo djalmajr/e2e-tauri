@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- | --- |
 | C1 | test | terminal | `tools/cli/cli.test.mjs` | `the packed package installs in an empty folder, and can be imported` |  |
 | C2 | test | example | `examples/minimal/tests/notes.e2e.ts` | `starts with the Demo workspace open and the light theme` | The app of the example has the plugin and its own configuration |
-| C3 | test | terminal | `tools/cli/cli.test.mjs` | `the doctor accepts the configuration of the example, and opens no app` |  |
+| C3 | test | terminal | `tools/cli/cli.test.mjs` | `the doctor accepts the configuration of the example, and builds and opens nothing` |  |
 | C4 | test | unit | `tests/options.test.ts` | `requires the isolated title and ready expression` |  |
 | C4 | test | unit | `tests/options.test.ts` | `spawn takes exactly one of launch and app` |  |
 | C5 | test | unit | `tests/options.test.ts` | `refuses the owner's bridge port 9223 with INVALID_CONFIG` |  |
@@ -22,20 +22,29 @@
 | C3 | test | example | `examples/minimal/tests/notes.e2e.ts` | `starts with the Demo workspace open and the light theme` | `bun run test:attach`, on an app left with its dark theme on |
 | C3 | test | example | `tools/attach/run.mjs` | `the tests closed an app that they did not open` | What the command says when it fails |
 | C4 | test | unit | `tests/managed-app.test.ts` | `a busy port before the build runs nothing` |  |
-| C5 | test | unit | `tests/managed-app.test.ts` | `${event} sends SIGTERM to the app and its child` | macOS and Linux |
-| C5 | gap | unit |  |  | On Windows: send Ctrl-C to the console of a run, and look for the app. By hand on Windows Terminal so far. |
-| C6 | test | unit | `tests/managed-app.test.ts` | `ends ${count} app(s), and the runner by the same signal` | macOS and Linux |
-| C6 | test | unit | `tests/windows.test.ts` | `a terminal that closes ends a launch command with what it started` | Windows |
+| C5 | test | unit | `tests/managed-app.test.ts` | `${event} sends SIGTERM to the app and its child` | `app`, on macOS and Linux |
+| C5 | test | unit | `tests/lifecycle.test.ts` | `SIGINT/SIGTERM handler forwards SIGTERM to the child (interrupt hook)` | `launch`, on macOS and Linux |
+| C5 | test | unit | `tests/windows.test.ts` | `${event} ends the app with what it started` | `app`, on Windows |
+| C5 | test | unit | `tests/windows.test.ts` | `${event} ends a launch command with what it started` | `launch`, on Windows |
+| C6 | test | unit | `tests/managed-app.test.ts` | `ends ${count} app(s), and the runner by the same signal` | `app`, on macOS and Linux |
+| C6 | gap | unit |  |  | `launch`, on macOS and Linux: the terminal tells your command by itself, and no test closes one. |
+| C6 | test | unit | `tests/windows.test.ts` | `${event} ends the app with what it started` | `app`, on Windows, with SIGHUP |
+| C6 | test | unit | `tests/windows.test.ts` | `${event} ends a launch command with what it started` | `launch`, on Windows, with SIGHUP |
 | C7 | test | sequences | `tests/lifecycle.tear.ts` | `lifecycle` | macOS and Linux |
-| C8 | test | unit | `tests/options.test.ts` | `negative control: a different title is refused (mutation guard)` |  |
+| C7 | gap | sequences |  |  | Windows: the apps of the model are made with what only Unix has. |
+| C8 | test | unit | `tests/engine-reads.test.ts` | `after a refused init, observe throws INVALID_STATE instead of reading the refused bridge` |  |
+| C9 | test | unit | `tests/managed-app.test.ts` | `another host is refused, with the fix` |  |
+| C10 | test | unit | `tests/after-ready.test.ts` | `runs once on init and again after each restart and reset reload` |  |
 
 ## understand-failure
 
 | Criterion | State | Layer | File | Test | Note |
 | --- | --- | --- | --- | --- | --- |
 | C1 | test | unit | `tests/managed-app.test.ts` | `a failing build reports its code and output, and opens no app` |  |
-| C2 | test | unit | `tests/managed-app.test.ts` | `an app that never prints the line runs out of time` | With `app` |
+| C2 | test | unit | `tests/managed-app.test.ts` | `an app that never prints the line runs out of time` | With `app`, what was waited for |
+| C2 | test | unit | `tests/managed-app.test.ts` | `builds and start share one time limit` | With `app`, for how long |
 | C2 | test | unit | `tests/lifecycle.test.ts` | `start timeout fails with the log tail and leaves nothing running` | With `launch` |
+| C2 | test | unit | `tests/engine-reads.test.ts` | `an app that nobody opened is an error that says where, for how long, and who opens it` | With `attach` |
 | C2 | test | unit | `tests/after-ready.test.ts` | `a hook past its deadline says what it was waiting for` | `afterReady` |
 | C3 | test | unit | `tests/engine-reads.test.ts` | `one that never becomes true says for how long, with its last answer or its error` |  |
 | C4 | test | unit | `tests/options.test.ts` | `negative control: a different title is refused (mutation guard)` |  |

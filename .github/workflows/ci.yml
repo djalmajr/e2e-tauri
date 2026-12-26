@@ -118,6 +118,4 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          if [ -d examples/minimal/.tmp/e2e-tauri ]; then
-            find examples/minimal/.tmp/e2e-tauri -name run.log -exec tail -n 100 {} +
-          fi
+          find examples/minimal/.tmp tools/*/.tmp -name run.log -exec tail -n 100 {} + 2>/dev/null || true
