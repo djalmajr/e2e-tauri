@@ -569,7 +569,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         // The page can lock the field, as when a code is complete. It can also be
         // for a moment, which no script of the page ends while this one runs.
         if (!isEditable(el)) {
-          if (isFocused) leaveRest();
+          if (isFocused) leaveRest(el);
           return true;
         }
         if (!typeChar(el, chars[i++])) return false;
@@ -578,9 +578,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       }
       return true;
     }
-    function leaveRest() {
+    function leaveRest(locked) {
       leftToType = chars.slice(i).join('');
-      globalThis.__e2eTauriLocked = isEditable(el) ? null : el;
+      globalThis.__e2eTauriLocked = locked;
     }
     // The keys go where the page puts the focus, as in a code with one field for
     // each digit. Where no text goes, the rest is lost, but the focus can be
@@ -588,7 +588,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     function followFocus() {
       var now = focusedEl();
       if (!isFocused || now === el) return true;
-      if (!takesFocusEvents(now)) leaveRest();
+      if (!takesFocusEvents(now)) leaveRest(null);
       if (!takesText(now)) return false;
       el = now;
       typedSoFar = null;

@@ -2155,6 +2155,7 @@ describe("clearing a field fires input after the clear", () => {
         const rest = { kind: "keyboard-type", text: "bc", isRest: true };
         expect(await type(rest)).toEqual({ ok: true, left: "bc" });
         editor.isContentEditable = true;
+        expect(await type(rest)).toEqual({ ok: true, left: "bc" });
         editor.focus();
         expect(await type(rest)).toEqual({ ok: true });
         expect(env.document.execCommandCalls.filter(({ command }) => command === "insertText").map(({ value }) => value).slice(-3)).toEqual(["a", "b", "c"]);
