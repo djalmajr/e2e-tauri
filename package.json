@@ -27,8 +27,9 @@
     "test:windows": "bun test tests --path-ignore-patterns=\"**/{process-group,managed-app,lifecycle}.test.ts\"",
     "test:sequences": "tear test tests/lifecycle.tear.ts --runs 40",
     "test:example": "e2e run --config examples/minimal/e2e.config.ts",
+    "test:attach": "node tools/attach/run.mjs",
     "typecheck": "tsc --noEmit",
-    "typecheck:example": "tsc -p examples/minimal"
+    "typecheck:example": "tsc -p examples/minimal && tsc -p tools/attach"
   },
   "peerDependencies": {
     "e2e": "0.26.1"

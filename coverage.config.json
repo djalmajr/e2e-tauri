@@ -48,7 +48,7 @@
       "command": [
         "sh",
         "-c",
-        "bun run build && for run in app:webdriver launch:webdriver app:bridge; do E2E_TAURI_MODE=${run%:*} E2E_TAURI_PLUGIN=${run#*:} node_modules/.bin/e2e run --config examples/minimal/e2e.coverage.config.mjs || exit 1; done"
+        "bun run build && for run in app:webdriver launch:webdriver app:bridge; do E2E_TAURI_MODE=${run%:*} E2E_TAURI_PLUGIN=${run#*:} node_modules/.bin/e2e run --config examples/minimal/e2e.coverage.config.mjs || exit 1; done && node tools/attach/run.mjs examples/minimal/e2e.coverage.config.mjs"
       ],
       "surfaces": ["opening", "action", "fixture"],
       "built": { "engine": ["dist/**/*.js"] }
