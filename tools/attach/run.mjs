@@ -58,14 +58,16 @@ const tooSoon = ended.then((code) => {
   throw new Error(`the app ended with ${code} as it opened`);
 });
 tooSoon.catch(() => {}); // It ends later too, and then nobody asks.
+const endsIn = (ms) => Promise.race([ended.then(() => true), sleep(ms, false, { ref: false })]);
 
 try {
   await Promise.race([until(true, `the app did not open port ${PORT} in 60 s`), tooSoon]);
   e2e(join(import.meta.dirname, "e2e.config.ts"));
   e2e(config);
-  if (!(await answers())) throw new Error("the tests closed an app that they did not open");
+  // An app that was told to close may take a moment.
+  if (await endsIn(2_000)) throw new Error("the tests closed an app that they did not open");
 } finally {
   app.kill();
+  if (!(await endsIn(10_000))) app.kill("SIGKILL");
 }
-await ended;
 await until(false, `port ${PORT} is still in use after the app ended`);

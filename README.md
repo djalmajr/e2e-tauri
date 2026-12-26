@@ -319,6 +319,7 @@ bun run typecheck
 bun run test
 bun run build
 bun run test:example   # builds and tests the real example app
+bun run test:attach    # tests that build again, open before the tests
 ```
 
 [`VALIDATION.md`](VALIDATION.md) lists what must pass before a change is merged.
