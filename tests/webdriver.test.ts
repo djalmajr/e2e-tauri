@@ -3,7 +3,12 @@ import { createServer, type Socket } from "node:net";
 import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridge.ts";
 import { connectPage } from "../src/connect.ts";
 import { tauri } from "../src/index.ts";
-import { outcomeScript, scriptFunction, startScript, WebDriverClient } from "../src/webdriver.ts";
+import * as script from "../src/script.ts";
+import { answering, WebDriverClient } from "../src/webdriver.ts";
+
+const { scriptFunction } = script;
+const startScript = (text: string, id: string) => answering(script.startScript(text, id));
+const outcomeScript = (id: string) => answering(script.outcomeScript(id, 1_000));
 
 /** Runs what the client sends in a page with a `window` of its own. */
 const page = (window: Record<string, unknown> = {}) => {
@@ -298,7 +303,7 @@ describe("a script the plugin sends twice", () => {
     (window.end as (value: string) => void)("over");
     expect(await ask(outcomeScript("slow"))).toEqual({ ok: true, value: { json: '"over"' } });
     expect(window.taps).toBe(1);
-    expect((window.__e2eTauriRuns as { byId: Map<string, unknown> }).byId.size).toBe(200);
+    expect(Object.keys((window.__e2eTauriRuns as { byId: object }).byId)).toHaveLength(200);
   });
 
   test("the script sees the names of the page, not those of the guard", async () => {
@@ -373,10 +378,11 @@ describe("a script the plugin sends twice", () => {
   test("has one time limit, for its start and for its outcome", async () => {
     const { port, asked } = startServer(async (what, body) => {
       if (what !== "POST /wdio/eval") return undefined;
-      await Bun.sleep(120);
+      const starts = body.timeout_ms > 200;
+      await Bun.sleep(starts ? 120 : body.timeout_ms);
       return Response.json(
-        body.timeout_ms > 200 ? { value: { pending: true } } : { error: "script timeout: late" },
-        { status: body.timeout_ms > 200 ? 200 : 500 },
+        starts ? { value: { pending: true } } : { error: "script timeout: late" },
+        { status: starts ? 200 : 500 },
       );
     });
     const client = await connect(port);

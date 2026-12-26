@@ -3,10 +3,13 @@
  * requests `{id, command, args}`, responses `{id, success, data|error}`. Connect performs a `list_windows`
  * handshake so a non-bridge socket on the port does not pass.
  *
- * The plugin's Linux `execute_js` path times out server-side at 5s, so the
- * default request timeout (4.5s) stays under it regardless of caller budget.
+ * The plugin's Linux `execute_js` path times out server-side at 5s, so a
+ * request of a script ends at 4.5s. A script that takes longer is asked for its
+ * outcome in requests of its own.
  */
+import { randomUUID } from "node:crypto";
 import type { BridgeWindowInfo } from "./options.ts";
+import { type Outcome, outcomeScript, startScript, syntaxError } from "./script.ts";
 
 export interface BridgeWindowList {
   readonly windows: BridgeWindowInfo[];
@@ -21,12 +24,78 @@ interface PendingRequest {
 export class BridgeError extends Error {}
 
 /**
- * Raised only when this client's own request timer fires — a structured
- * signal, distinct from a page/bridge error whose text merely mentions
+ * Raised only when the time is over, or when a script started and its outcome
+ * is not known — a structured signal, distinct from a page/bridge error whose text merely mentions
  * a timeout. Callers classify `instanceof BridgeTimeoutError`, never
  * the message wording.
  */
 export class BridgeTimeoutError extends BridgeError {}
+
+/** The longest request. A page that is busy for longer gives no answer. */
+const REQUEST_MS = 4_500;
+/** How long the requests for outcomes wait in the page, all together. */
+const OUTCOME_WAIT_MS = 500;
+
+/** Runs scripts in the page, once each, through the requests of a client. */
+export class ScriptRunner {
+  readonly #ask: (expression: string, timeoutMs: number) => Promise<unknown>;
+  /** Scripts that have started. */
+  #waiting = 0;
+
+  /** `ask` gives the value of an expression, a promise's too. */
+  constructor(ask: (expression: string, timeoutMs: number) => Promise<unknown>) {
+    this.#ask = ask;
+  }
+
+  async run(script: string, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted();
+    const problem = syntaxError(script);
+    if (problem !== undefined) throw new BridgeError(problem);
+    const deadline = performance.now() + timeoutMs;
+    const id = randomUUID();
+    let outcome: Outcome | null;
+    try {
+      outcome = (await this.#ask(startScript(script, id), Math.min(Math.ceil(timeoutMs), REQUEST_MS))) as Outcome | null;
+    } catch (err) {
+      if (err instanceof BridgeTimeoutError) throw err;
+      throw new BridgeError(`script failed: ${(err as Error).message}`);
+    }
+    if (outcome && "pending" in outcome) {
+      this.#waiting++;
+      try {
+        outcome = await this.#outcomeOf(id, deadline, timeoutMs, signal);
+      } finally {
+        this.#waiting--;
+      }
+    }
+    if (outcome && "json" in outcome) return JSON.parse(outcome.json);
+    throw new BridgeError(`script failed: ${outcome && "failed" in outcome ? outcome.failed : "no outcome"}`);
+  }
+
+  /** It has started: without its outcome, nobody knows what it did. */
+  async #outcomeOf(id: string, deadline: number, timeoutMs: number, signal?: AbortSignal): Promise<Outcome> {
+    const unknown = (reason: string) =>
+      new BridgeTimeoutError(`the script started, and gave no answer${reason}`);
+    for (;;) {
+      signal?.throwIfAborted();
+      const left = Math.ceil(deadline - performance.now());
+      if (left <= 0) throw unknown(` within ${timeoutMs}ms`);
+      // The bridge takes one script at a time: many that wait share the time.
+      const waitMs = Math.min(left, Math.ceil(OUTCOME_WAIT_MS / this.#waiting));
+      let outcome: Outcome | null;
+      try {
+        outcome = (await this.#ask(outcomeScript(id, waitMs), Math.min(left, REQUEST_MS))) as Outcome | null;
+      } catch (err) {
+        // A page that was busy can be asked again.
+        if (err instanceof BridgeTimeoutError) continue;
+        throw unknown(`: ${(err as Error).message}`);
+      }
+      if (outcome && "pending" in outcome) continue;
+      if (outcome === null || "lost" in outcome) throw unknown(": another page loaded");
+      return outcome;
+    }
+  }
+}
 
 export class TauriBridgeClient {
   /** For messages. */
@@ -35,6 +104,7 @@ export class TauriBridgeClient {
   readonly windowLabel: string;
   readonly #ws: WebSocket;
   readonly #pending = new Map<string, PendingRequest>();
+  readonly #scripts = new ScriptRunner((expression, timeoutMs) => this.#execute(expression, timeoutMs));
   #counter = 0;
   #closed = false;
 
@@ -183,11 +253,19 @@ export class TauriBridgeClient {
     return windows;
   }
 
-  /** Raw `execute_js`; maps the plugin's `{__mcp_error__}` sentinel to a throw. */
-  async evalJs(script: string, timeoutMs = 4_500): Promise<unknown> {
+  /** `timeoutMs` is for the whole script, also when it waits. */
+  async evalJs(script: string, timeoutMs = 4_500, signal?: AbortSignal): Promise<unknown> {
+    return this.#scripts.run(script, timeoutMs, signal);
+  }
+
+  /**
+   * The value of an expression; maps the plugin's `{__mcp_error__}` sentinel to
+   * a throw. The plugin gives the value only of a script that is one call.
+   */
+  async #execute(expression: string, timeoutMs: number): Promise<unknown> {
     const result = await this.send(
       "execute_js",
-      { script, windowLabel: this.windowLabel },
+      { script: `(() => { return ${expression}; })()`, windowLabel: this.windowLabel },
       timeoutMs,
     );
     if (
@@ -207,13 +285,16 @@ export class TauriBridgeClient {
     command: string,
     args: Record<string, unknown> = {},
     timeoutMs = 4_500,
+    signal?: AbortSignal,
   ): Promise<unknown> {
-    const script =
-      `(async () => { return await window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)}); })()`;
     try {
-      return await this.evalJs(script, timeoutMs);
+      return await this.evalJs(
+        `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
+        timeoutMs,
+        signal,
+      );
     } catch (err) {
-      if (err instanceof BridgeTimeoutError) throw err;
+      if (err instanceof BridgeTimeoutError || signal?.aborted) throw err;
       throw new BridgeError(
         `tauri invoke ${command} failed: ${(err as Error).message}`,
       );

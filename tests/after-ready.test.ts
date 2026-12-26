@@ -7,6 +7,10 @@ import { tauri, type TauriAfterReadyContext } from "../src/index.ts";
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 
+/** The script as the engine wrote it, inside what the client adds. */
+const ownScript = (sent: string) =>
+  /\}\)\((?:async )?\(\) => \{ (?:return \(([^]*)\n\); |([^]*)\n)\}, "[-\w]+"\); \}\)\(\)$/.exec(sent)?.slice(1).find((text) => text !== undefined) ?? sent;
+
 const FIRST_ADDRESS = "app://localhost/first?a='1'#/notes";
 
 function startFakeBridge(firstAddress = FIRST_ADDRESS): {
@@ -49,14 +53,20 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
           command: string;
           args?: { script?: string; windowLabel?: string };
         };
-        const script = msg.args?.script ?? "";
+        const script = ownScript(msg.args?.script ?? "");
         if (msg.command !== "list_windows") {
           scripts.push(script);
           labels.add(msg.args?.windowLabel);
         }
         if (silence.on) return;
         const reply = (data: unknown) =>
-          ws.send(JSON.stringify({ id: msg.id, success: true, data }));
+          ws.send(
+            JSON.stringify({
+              id: msg.id,
+              success: true,
+              data: msg.command === "execute_js" ? { json: JSON.stringify(data) } : data,
+            }),
+          );
         if (msg.command === "list_windows") {
           if (greeted && busy.questions-- > 0) return;
           greeted = true;
@@ -72,7 +82,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
           return;
         }
         if (script === "boom()") {
-          reply({ __mcp_error__: "no such folder" });
+          ws.send(JSON.stringify({ id: msg.id, success: true, data: { failed: "no such folder" } }));
           return;
         }
         const reloads = script.includes("location.reload");
@@ -320,8 +330,6 @@ describe("the address of restart and reset", () => {
   /** What the page is told to do, from `href`. */
   const reopened = (scripts: string[], href: string, refused = false) => {
     const script = scripts.findLast((text) => text.includes("location.reload"))!;
-    // The bridge puts a `return` before some scripts that end in a call, and only
-    // one that is a single expression still does all it says.
     expect(script).toMatch(/^\(\(\) => \{.*\}\)\(\)$/s);
     const calls: unknown[] = [];
     new Function("window", "addEventListener", "history", "location", script)(

@@ -1,6 +1,8 @@
 import { ABSENT, FOUND, SHOW_FRAGMENTS } from "./fragments";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, expect, test as base } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
 
@@ -106,6 +108,34 @@ test("scripts sent together each get their own answer", async ({ tauri }) => {
     numbers.map((n) => tauri.evalJs(`Promise.resolve([${n}, "x".repeat(1_000)])`)),
   );
   expect(answers.map((answer) => (answer as [number])[0])).toEqual(numbers);
+});
+
+test("a script can wait for longer than one request, and holds nothing", async ({ tauri }) => {
+  const from = Date.now();
+  const waiting = tauri.evalJs(`new Promise((done) => setTimeout(done, 6_000, "over"))`);
+  expect(Array.isArray(await tauri.invoke("list_notes"))).toBe(true);
+  expect(await tauri.evalJs("1 + 1")).toBe(2);
+  expect(Date.now() - from).toBeLessThan(4_000);
+  expect(await waiting).toBe("over");
+  // Nor does it leave something behind that holds the next one.
+  const after = Date.now();
+  expect(await tauri.evalJs("2 + 2")).toBe(4);
+  expect(Date.now() - after).toBeLessThan(2_000);
+});
+
+test("a script that fails after a while says its error", async ({ tauri }) => {
+  const error = await tauri
+    .evalJs(`new Promise((_, fail) => setTimeout(() => fail(new Error("too bad")), 5_000))`)
+    .catch((err: Error) => err);
+  expect((error as Error).message).toContain("too bad");
+});
+
+test("a script with a syntax error fails at once, and says the line", async ({ tauri }) => {
+  const from = Date.now();
+  const error = await tauri.evalJs("const n = 1;\nn +* 2;").catch((err: Error) => err);
+  expect(Date.now() - from).toBeLessThan(1_000);
+  expect((error as Error).message).toContain("line 2");
+  expect((error as Error).message).toContain("n +* 2;");
 });
 
 test("a screenshot shows the page, and nothing of a password", async ({ app, tauri }) => {
@@ -218,6 +248,31 @@ test("a script that sends its own page away gives its answer first", async ({ ta
       return times;
     })()`);
     expect(answer).toBe(times);
+  }
+});
+
+test("a restart and a reset come back from a page of another site", async ({ app, screen, tauri }) => {
+  // Over the bridge, only macOS takes an answer from a page of another site.
+  if (process.env.E2E_TAURI_PLUGIN === "bridge" && process.platform !== "darwin") return;
+  const server = createServer((_, response) => {
+    response.setHeader("content-type", "text/html");
+    response.end("<!doctype html><title>Sign in</title><p>Another site</p>");
+  });
+  await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+  try {
+    const other = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const first = await tauri.evalJs("location.href");
+    for (const back of [() => app.restart(), () => app.clearState()]) {
+      await tauri.evalJs(`(setTimeout(() => { location.href = ${JSON.stringify(other)}; }, 0), 1)`);
+      // A read can be lost with the page that leaves, and is made again.
+      await expect.poll(() => tauri.evalJs("location.href"), { timeout: 20_000 }).toBe(other);
+      await back();
+      expect(await tauri.evalJs("location.href")).toBe(first);
+      await expect(screen.getByRole("status")).toHaveText("Workspace: Demo");
+    }
+  } finally {
+    server.closeAllConnections();
+    server.close();
   }
 });
 
