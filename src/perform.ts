@@ -574,12 +574,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         }
         if (!typeChar(el, chars[i++])) return false;
         if (!followFocus()) return true;
-        if (isCEEl(el)) return afterEditor(function () {
-          if (followFocus()) return typeNext();
-          // The focus can be nowhere for a moment too, as while the editor is locked.
-          if (!takesFocusEvents(focusedEl())) leaveRest();
-          return true;
-        });
+        if (isCEEl(el)) return afterEditor(function () { return !followFocus() || typeNext(); });
       }
       return true;
     }
@@ -588,10 +583,12 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       globalThis.__e2eTauriLocked = isEditable(el) ? null : el;
     }
     // The keys go where the page puts the focus, as in a code with one field for
-    // each digit. Where no text goes, the rest is lost.
+    // each digit. Where no text goes, the rest is lost, but the focus can be
+    // nowhere for a moment, as while an editor is locked.
     function followFocus() {
       var now = focusedEl();
       if (!isFocused || now === el) return true;
+      if (!takesFocusEvents(now)) leaveRest();
       if (!takesText(now)) return false;
       el = now;
       typedSoFar = null;

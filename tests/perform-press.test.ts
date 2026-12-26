@@ -2136,15 +2136,17 @@ describe("clearing a field fires input after the clear", () => {
 
     // Mutation captured: losing the rest when the focus is nowhere for a moment.
     test("what is left is handed back when the page takes the focus away for a moment", async () => {
-      for (const isLocked of [true, false]) {
+      for (const [isLocked, isLater] of [[true, true], [true, false], [false, true], [false, false]]) {
         // The page still has the editor: it is waited for, and not taken back.
         const editor = Object.assign(editable(), { isConnected: true });
         editor.listeners.input = [(event) => {
           if ((event as unknown as { data: string }).data !== "a") return;
-          void Promise.resolve().then(() => {
+          const leave = () => {
             if (isLocked) editor.isContentEditable = false;
             editor.blur();
-          });
+          };
+          if (isLater) void Promise.resolve().then(leave);
+          else leave();
         }];
         env.document.body.append(editor);
         editor.stamp("n1");
