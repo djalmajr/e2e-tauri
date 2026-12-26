@@ -452,6 +452,23 @@ describe("identity guard aftermath", () => {
   });
 });
 
+test("an app that nobody opened is an error that says where, for how long, and who opens it", async () => {
+  // Nothing listens on the port of a server that has stopped.
+  const { port } = startFakeBridge("evaluates");
+  server!.stop(true);
+  const engine = tauri({
+    bridgePort: port,
+    readyTimeoutMs: 500,
+    mode: "attach",
+    expectedTitle: "Sample App (e2e)",
+    ready: "true",
+  });
+  const error: Error = await engine.init!(info).then(() => null, (err) => err);
+  expect(error.message).toContain(`cannot connect to the app at 127.0.0.1:${port} within 500ms`);
+  expect(error.message).toContain("Attach mode never starts the app: start it before the run.");
+  await engine.dispose!({} as never);
+});
+
 describe("identity window retry", () => {
   test("init waits for a window that appears after empty responses", async () => {
     const fake = startFakeBridge("late-window");
@@ -604,7 +621,7 @@ describe("reload freshness requires the mark", () => {
 });
 
 describe("ready expression", () => {
-  const initWith = async (ready: string) => {
+  const failureWith = async (ready: string): Promise<EngineError | null> => {
     const fake = startFakeBridge("evaluates");
     const engine = tauri({
       bridgePort: fake.port,
@@ -613,9 +630,9 @@ describe("ready expression", () => {
       expectedTitle: "Sample App (e2e)",
       ready,
     });
-    const code = await codeOf(engine.init!(info));
+    const failure = await engine.init!(info).then(() => null, (error) => error);
     await engine.dispose!({} as never);
-    return code;
+    return failure;
   };
 
   // Mutations captured: dropping the inner parentheses (the comma), the
@@ -628,9 +645,18 @@ describe("ready expression", () => {
     ["0", "INVALID_STATE"],
   ] as const) {
     test(`${ready} -> ${code}`, async () => {
-      expect(await initWith(ready)).toBe(code);
+      expect((await failureWith(ready))?.code ?? "RESOLVED").toBe(code);
     });
   }
+
+  test("one that never becomes true says for how long, with its last answer or its error", async () => {
+    expect((await failureWith("false"))?.message).toBe(
+      "tauri engine: ready expression never became true within 600ms (ready expression returned false)",
+    );
+    expect((await failureWith("missing.ready"))?.message).toMatch(
+      /ready expression never became true within 600ms \(.*missing.*\)$/s,
+    );
+  });
 });
 
 describe("cancelling init", () => {

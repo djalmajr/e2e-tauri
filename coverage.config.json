@@ -60,5 +60,15 @@
       "surfaces": ["opening", "action", "fixture"]
     }
   },
-  "journeys": { "path": "docs/ux/flows" }
+  "journeys": { "path": "docs/ux/flows" },
+  "criteria": {
+    "map": "docs/ux/coverage",
+    "layers": {
+      "unit": "against stand-ins of the page and of the app",
+      "example": "in the real app of examples/minimal",
+      "sequences": "orders that Tear makes up",
+      "terminal": "the package and the CLI, as a person uses them"
+    },
+    "tests": [{ "files": "tools/attach/run.mjs", "pattern": "throw new Error\\(\"(?<name>[^\"]+)\"\\)" }]
+  }
 }

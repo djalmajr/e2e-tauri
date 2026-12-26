@@ -239,7 +239,7 @@ describe("assertE2eWindow (identity guard)", () => {
   test("negative control: a different title is refused (mutation guard)", () => {
     expect(() =>
       assertE2eWindow([{ label: "main", title: "Sample App" }], "main", TITLE),
-    ).toThrow(/expected "Sample App \(e2e\)"/);
+    ).toThrow(/title is "Sample App", expected "Sample App \(e2e\)"/);
     try {
       assertE2eWindow([{ label: "main", title: "Sample App" }], "main", TITLE);
       throw new Error("unreachable");

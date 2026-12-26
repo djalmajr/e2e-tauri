@@ -64,10 +64,21 @@ function tempDir(): string {
   return dir;
 }
 
-function manage(app: Pick<ManagedAppOptions["app"], "build">): ManagedApp {
+/** In place of the runner: a signal can be sent to it alone. */
+const fakeRunner = () =>
+  Object.assign(new EventEmitter(), {
+    pid: 1,
+    sent: [] as string[],
+    kill(_pid: number, signal: string) {
+      this.sent.push(signal);
+    },
+  });
+
+function manage(app: Pick<ManagedAppOptions["app"], "build">, processRef?: ManagedAppOptions["processRef"]): ManagedApp {
   const projectRoot = tempDir();
   return new ManagedApp({
     app: { command: process.execPath, args: ["-e", APP], ...app },
+    ...(processRef ? { processRef } : {}),
     projectRoot,
     runDir: join(projectRoot, "run"),
     bridgePort: port,
@@ -140,23 +151,37 @@ describe.skipIf(process.platform !== "win32")("on Windows", () => {
     expect(await waitFor(() => !isAlive(app) && !isAlive(started))).toBe(true);
   }, 30_000);
 
-  test("a terminal that closes ends a launch command with what it started", async () => {
-    const processRef = Object.assign(new EventEmitter(), { pid: 1, sent: [] as string[], kill(_pid: number, signal: string) { this.sent.push(signal); } });
-    const lifecycle = new SpawnLifecycle({
-      command: process.execPath,
-      args: ARGS,
-      logFile: join(tempDir(), "run.log"),
-      readyMarker: "ready",
-      processRef,
-    });
-    const { pid, logPath } = await lifecycle.start();
-    const child = await childOf(pid, logPath);
-    processRef.emit("SIGHUP");
-    expect(await waitFor(() => !isAlive(pid) && !isAlive(child))).toBe(true);
-    // The only signal that ends the runner itself there.
-    expect(processRef.sent).toEqual(["SIGTERM"]);
-    await lifecycle.finish().catch(() => {});
-  }, 30_000);
+  // Ctrl-C, and a terminal that closes. Only after the second does the engine
+  // end the runner itself, with the one signal that does it there.
+  for (const [event, sent] of [["SIGINT", []], ["SIGHUP", ["SIGTERM"]]] as const) {
+    test(`${event} ends the app with what it started`, async () => {
+      const processRef = fakeRunner();
+      const managed = manage({}, processRef);
+      const { pid, logPath } = await managed.start();
+      const child = await childOf(pid, logPath);
+      processRef.emit(event);
+      expect(await waitFor(() => !isAlive(pid) && !isAlive(child))).toBe(true);
+      expect(processRef.sent).toEqual([...sent]);
+      await managed.finish().catch(() => {});
+    }, 30_000);
+
+    test(`${event} ends a launch command with what it started`, async () => {
+      const processRef = fakeRunner();
+      const lifecycle = new SpawnLifecycle({
+        command: process.execPath,
+        args: ARGS,
+        logFile: join(tempDir(), "run.log"),
+        readyMarker: "ready",
+        processRef,
+      });
+      const { pid, logPath } = await lifecycle.start();
+      const child = await childOf(pid, logPath);
+      processRef.emit(event);
+      expect(await waitFor(() => !isAlive(pid) && !isAlive(child))).toBe(true);
+      expect(processRef.sent).toEqual([...sent]);
+      await lifecycle.finish().catch(() => {});
+    }, 30_000);
+  }
 
   test("a command that cannot be ended has survived", async () => {
     const group = await ProcessGroup.spawn({ command: process.execPath, args: ARGS, env, kill: () => {} });

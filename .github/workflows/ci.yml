@@ -28,6 +28,8 @@ jobs:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      # The test of each criterion of the journeys exists, by its name.
+      - run: node tools/coverage/coverage.mjs criteria
       # Three files start processes in ways that only Unix has.
       - run: bun run ${{ runner.os == 'Windows' && 'test:windows' || 'test' }}
       # Orders of opening, cancelling and ending an app, new ones in each run. A
@@ -91,6 +93,9 @@ jobs:
           for plugin in webdriver bridge; do
             E2E_TAURI_PLUGIN=$plugin ${{ matrix.session }} ${{ matrix.display }} bun run test:attach
           done
+      # The packed package in an empty folder, the doctor, and what a failure says.
+      - name: Test what a person sees at the terminal
+        run: ${{ matrix.display }} bun run test:cli
       # On Linux, with a D-Bus session: without one, as above, each window takes
       # many seconds to open.
       - name: Test the second window of an app with two
@@ -113,6 +118,4 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          if [ -d examples/minimal/.tmp/e2e-tauri ]; then
-            find examples/minimal/.tmp/e2e-tauri -name run.log -exec tail -n 100 {} +
-          fi
+          find examples/minimal/.tmp tools/*/.tmp -name run.log -exec tail -n 100 {} + 2>/dev/null || true

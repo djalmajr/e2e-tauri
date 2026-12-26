@@ -271,7 +271,7 @@ describe("SpawnLifecycle", () => {
     }
     const pid = lifecycle.pid;
     if (pid !== null) livePids.push(pid);
-    expect((caught as Error).message).toContain("not seen within 3000ms");
+    expect((caught as Error).message).toContain('readiness marker "E2E_TAURI_READY" not seen within 3000ms');
     expect((caught as Error).message).toContain("starting but never ready");
     expect((caught as Error).message).toContain(logFile);
     expect(pid).not.toBeNull();

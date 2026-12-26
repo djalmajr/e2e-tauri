@@ -1,0 +1,5 @@
+{
+  "extends": "../../examples/minimal/tsconfig.json",
+  "compilerOptions": { "allowImportingTsExtensions": true },
+  "include": ["*.config.ts", "tests"]
+}
