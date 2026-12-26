@@ -28,7 +28,7 @@ function problemOf(text: string): Problem | undefined {
 }
 
 function describe({ line, message }: Problem, script: string): string {
-  const lines = script.trimEnd().split("\n");
+  const lines = script.trimEnd().split(/\r\n|[\n\r\u2028\u2029]/);
   // What is missing at the end is noticed after it, in what the client adds.
   const at = Math.min(line, lines.length);
   return `syntax error in line ${at} of the script: ${message}\n  ${lines[at - 1]!.trim().slice(0, 200)}`;
@@ -76,10 +76,27 @@ const PAGE_SOURCE = `
  * before the page can go. On macOS the WebDriver plugin sends a script again
  * when WebKit loses the answer, also to the next page. So one that comes again
  * did not run, unless this page knows it.
+ *
+ * On macOS the bridge takes the value straight from WebKit, unless the text has
+ * `await `, `async `, `(async`, `.then(`, `Promise.` or `new Promise(`. Then the
+ * page sends it by a command of Tauri, which is refused to a page of another
+ * site. So nothing here is written in one of these ways, which leaves it to the
+ * script: that is why the names of the promise are in brackets.
+ *
+ * `plain` writes what `JSON.stringify` would lose as the commands of Tauri do. A
+ * value of a frame is of a class of its own, so its name counts too.
  */
 export function startScript(script: string, id: string): string {
   return `((script, id) => {${PAGE_SOURCE}
-  const valueOf = (value) => ({ json: JSON.stringify(value) || "null" });
+  const isA = (type, value) =>
+    value instanceof type || Object.prototype.toString.call(value) === "[object " + type.name + "]";
+  const plain = (key, value) => {
+    if (isA(Map, value)) return Object.fromEntries(value);
+    if (isA(Uint8Array, value)) return Array.from(value);
+    if (isA(ArrayBuffer, value)) return Array.from(new Uint8Array(value));
+    return value;
+  };
+  const valueOf = (value) => ({ json: JSON.stringify(value, plain) || "null" });
   const errorOf = (error) => {
     try {
       const text = (error && error.message) || (typeof error === "object" && JSON.stringify(error)) || error;
@@ -95,7 +112,7 @@ export function startScript(script: string, id: string): string {
     try {
       const value = script();
       if (value && typeof value.then === "function") {
-        run.waiting = Promise.resolve(value).then(valueOf).catch(errorOf);
+        run.waiting = Promise["resolve"](value)["then"](valueOf)["catch"](errorOf);
       } else {
         run.outcome = valueOf(value);
       }

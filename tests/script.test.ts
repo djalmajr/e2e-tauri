@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridge.ts";
 import { tauri, type TauriAfterReadyContext, type TauriFixture } from "../src/index.ts";
-import { expressionError, syntaxError } from "../src/script.ts";
+import { expressionError, startScript, syntaxError } from "../src/script.ts";
 import { WebDriverClient } from "../src/webdriver.ts";
+import { runInNewContext } from "node:vm";
 
 /** What both clients owe a script, against fakes of the two plugins whose page runs it. */
 
@@ -190,6 +191,25 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
         expect(performance.now()).toBeGreaterThan(until);
         await engine.dispose!({} as never);
       },
+      "of an action without a time of its own is a timeout after 4.5 s, also after a scroll": async () => {
+        let acts = 0;
+        const { port } = startPlugin(plugin, (_, text) => {
+          if (text.includes('"refId":"n1"')) {
+            return ++acts === 1 ? { json: '{"ok":true,"scrolled":true}' } : { pending: true };
+          }
+          if (acts === 0) return undefined;
+          return acts === 1 ? { json: "true" } : Bun.sleep(200).then(() => ({ pending: true }));
+        });
+        const engine = engineOn(port);
+        await engine.init!(info);
+        const { value, ms } = await timed(
+          refusal(Promise.resolve(engine.perform!({ id: "n1", revision: "" }, { kind: "hover" }, {} as never))),
+        );
+        expect(value).toMatchObject({ code: "ACTION_MAY_HAVE_COMMITTED" });
+        expect(ms).toBeGreaterThan(4_300);
+        expect(ms).toBeLessThan(7_000);
+        await engine.dispose!({} as never);
+      },
     };
     const names = Object.keys(slow);
     let results: Array<Promise<unknown>> | undefined;
@@ -263,6 +283,26 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
         ["const n = await 2; return n;", 2],
       ] as const) {
         expect([script, await client.evalJs(script)]).toEqual([script, value]);
+      }
+    });
+
+    test("gives bytes and maps as the commands of Tauri do, at any depth", async () => {
+      const { app, client } = await open();
+      const bytes = "new Uint8Array([104, 105])";
+      // Of a class that is not the page's, as in a frame.
+      app.page.window.frame = runInNewContext(`({ map: new Map([["a", 1]]), bytes: ${bytes}, buffer: ${bytes}.buffer })`);
+      for (const [script, value] of [
+        [`new Map([["a", new Map([["b", ${bytes}]])]])`, { a: { b: [104, 105] } }],
+        [bytes, [104, 105]],
+        [`${bytes}.buffer`, [104, 105]],
+        [`({ list: [${bytes}, { buffer: ${bytes}.buffer }] })`, { list: [[104, 105], { buffer: [104, 105] }] }],
+        ["window.frame", { map: { a: 1 }, bytes: [104, 105], buffer: [104, 105] }],
+        // What the serializer of Tauri leaves to JSON.
+        ["[new Set([1]), new Uint16Array([7]), new Date(0), NaN]", [{}, { 0: 7 }, "1970-01-01T00:00:00.000Z", null]],
+        [`Object.assign(${bytes}, { toJSON: () => "mine" })`, "mine"],
+      ] as const) {
+        expect([script, await client.evalJs(script)]).toEqual([script, value]);
+        expect([script, await client.evalJs(`Promise.resolve(${script})`)]).toEqual([script, value]);
       }
     });
 
@@ -357,6 +397,18 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
       await engine.dispose!({} as never);
     });
 
+    test("says that an action may have happened, when it gives no answer and is cancelled", async () => {
+      const { port } = startPlugin(plugin, (_, text) => (text.includes('"refId":"n1"') ? "silence" : undefined));
+      const engine = engineOn(port);
+      await engine.init!(info);
+      const run = new AbortController();
+      setTimeout(() => run.abort(), 100);
+      const context = { timeoutMs: 600, signal: run.signal } as never;
+      const hover = engine.perform!({ id: "n1", revision: "" }, { kind: "hover" }, context);
+      expect(await refusal(Promise.resolve(hover))).toMatchObject({ code: "ACTION_MAY_HAVE_COMMITTED" });
+      await engine.dispose!({} as never);
+    });
+
     test("stops asking for ready when its restart is cancelled", async () => {
       const { app, port } = startPlugin(plugin);
       app.page.window.first = true;
@@ -400,6 +452,78 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
   });
 }
 
+describe("over the bridge on macOS", () => {
+  /** What makes the plugin take the answer by a command of the page: `should_use_native_evaluation`. */
+  const BY_COMMAND = ["await ", "async ", "(async", ".then(", "Promise.", "new Promise("];
+
+  test("a start has none of the texts that send its answer by a command", () => {
+    for (const script of ["1 + 1", "const n = 1; return n;", "location.href"]) {
+      const start = startScript(script, "one");
+      expect(BY_COMMAND.filter((text) => start.includes(text))).toEqual([]);
+    }
+  });
+
+  test("a script of its own that waits still goes by a command", () => {
+    expect(startScript("await up", "one")).toContain("async ");
+  });
+
+  /** A page that a command of Tauri is refused to, once it is of another site. */
+  test("restart and reset come back from a page of another site", async () => {
+    const APP = "tauri://localhost/";
+    const OTHER = "https://login.example/";
+    let href = APP;
+    let window: Record<string, unknown> = {};
+    const load = (to: string) => {
+      href = to;
+      window = {};
+    };
+    const location = {
+      get href() { return href; },
+      get protocol() { return new URL(href).protocol; },
+      get host() { return new URL(href).host; },
+      reload: () => void setTimeout(load, 20, href),
+      replace: (to: string) => void setTimeout(load, 20, to),
+    };
+    const history = {
+      replaceState: (_: unknown, __: unknown, to: string) => {
+        if (new URL(to).host !== location.host) throw new Error("SecurityError");
+        href = to;
+      },
+    };
+    const performance = { getEntriesByType: () => [{ name: href }] };
+    const storage = { clear() {} };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request, srv) => (srv.upgrade(request) ? undefined : new Response("", { status: 400 })),
+      websocket: {
+        async message(ws, raw) {
+          const { id, command, args } = JSON.parse(String(raw));
+          const reply = (data: unknown) => ws.send(JSON.stringify({ id, success: true, data }));
+          if (command === "list_windows") return void reply([WINDOW]);
+          const { script } = args as { script: string };
+          const from = href;
+          const value = await new Function(
+            "window", "location", "history", "performance", "localStorage", "sessionStorage", "addEventListener",
+            `return ${script}`,
+          )(window, location, history, performance, storage, storage, () => {});
+          const byCommand = BY_COMMAND.some((text) => script.includes(text));
+          if (!byCommand || from.startsWith("tauri:")) reply(value);
+        },
+      },
+    });
+    servers.push(server);
+    const engine = engineOn(server.port as number, { readyTimeoutMs: 3_000 });
+    await engine.init!(info);
+    for (const kind of ["restart", "reset"] as const) {
+      load(OTHER);
+      await engine.session![kind]!({ timeoutMs: 8_000, signal: new AbortController().signal } as never);
+      expect(href).toBe(APP);
+    }
+    await engine.dispose!({} as never);
+  });
+});
+
 describe("the place of a syntax error", () => {
   for (const [name, script, line, text] of [
     ["in statements", "let a;\nlet a;", 2, "let a;"],
@@ -415,6 +539,18 @@ describe("the place of a syntax error", () => {
       expect(second).toBe(`  ${text}`);
     });
   }
+
+  for (const [name, end] of [["CRLF", "\r\n"], ["LF", "\n"], ["CR", "\r"], ["U+2028", "\u2028"], ["U+2029", "\u2029"]] as const) {
+    test(`counts ${name} as the parser does`, () => {
+      const [first, second] = syntaxError(["let a;", "a = 1;", "a +* 2;", "return a;"].join(end))!.split("\n");
+      expect(first).toStartWith("syntax error in line 3 of the script: ");
+      expect(second).toBe("  a +* 2;");
+    });
+  }
+
+  test("counts the end of a line that is inside a text", () => {
+    expect(syntaxError("const t = 'a\u2028b';\nt +* 2;\nreturn t;")).toMatch(/line 3 of [^\n]*\n  t \+\* 2;$/);
+  });
 
   test("is none in a script that is right", () => {
     for (const script of ["", "1;", "{ a: 1 }", "{ a: 1, b: 2 }", "return 1", "// why", "await 1", "let a; // b"]) {
