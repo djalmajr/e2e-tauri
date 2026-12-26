@@ -644,11 +644,12 @@ export function tauri(
   /**
    * Wait until the page has heard of the scroll that `perform` started. A page
    * that draws no frame, as behind a locked screen, does not stop the action.
-   * Whether it said that it shows, and drew nothing in all that time.
+   * Whether it showed all that time, and drew nothing.
    */
   const waitForScroll = async (operation: Bounds, limitMs: number): Promise<boolean> => {
     const { signal, deadline } = within(operation, limitMs);
     let hiddenFrom = Infinity;
+    let wasHidden = false;
     while (Date.now() < Math.min(deadline, hiddenFrom + HIDDEN_PAGE_MS)) {
       await sleep(10);
       const heard = await cancellable(signal, () =>
@@ -656,8 +657,9 @@ export function tauri(
       );
       if (heard === true) return false;
       hiddenFrom = heard === "hidden" ? Math.min(hiddenFrom, Date.now()) : Infinity;
+      wasHidden ||= heard === "hidden";
     }
-    return hiddenFrom === Infinity;
+    return !wasHidden;
   };
 
   /**

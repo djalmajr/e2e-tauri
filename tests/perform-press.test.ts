@@ -2134,6 +2134,33 @@ describe("clearing a field fires input after the clear", () => {
       }
     });
 
+    // Mutation captured: losing the rest when the focus is nowhere for a moment.
+    test("what is left is handed back when the page takes the focus away for a moment", async () => {
+      for (const isLocked of [true, false]) {
+        // The page still has the editor: it is waited for, and not taken back.
+        const editor = Object.assign(editable(), { isConnected: true });
+        editor.listeners.input = [(event) => {
+          if ((event as unknown as { data: string }).data !== "a") return;
+          void Promise.resolve().then(() => {
+            if (isLocked) editor.isContentEditable = false;
+            editor.blur();
+          });
+        }];
+        env.document.body.append(editor);
+        editor.stamp("n1");
+        const type = (action: object) => evalInFakeDom<unknown>(performScript({ refId: "n1", action: action as never }));
+        expect(await type({ kind: "fill", value: "abc" })).toEqual({ ok: true, left: "bc" });
+        const rest = { kind: "keyboard-type", text: "bc", isRest: true };
+        expect(await type(rest)).toEqual({ ok: true, left: "bc" });
+        editor.isContentEditable = true;
+        editor.focus();
+        expect(await type(rest)).toEqual({ ok: true });
+        expect(env.document.execCommandCalls.filter(({ command }) => command === "insertText").map(({ value }) => value).slice(-3)).toEqual(["a", "b", "c"]);
+        editor.stamp("n0");
+        env.document.body.textContent = "";
+      }
+    });
+
     test("characters without width are deleted from the whole of an editor", async () => {
       for (const [text, commands] of [["\u200b", 1], ["\n", 0], ["", 0]] as const) {
         const editor = editable("div", text);

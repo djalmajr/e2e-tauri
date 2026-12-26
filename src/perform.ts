@@ -569,17 +569,23 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         // The page can lock the field, as when a code is complete. It can also be
         // for a moment, which no script of the page ends while this one runs.
         if (!isEditable(el)) {
-          if (isFocused) {
-            leftToType = chars.slice(i).join('');
-            globalThis.__e2eTauriLocked = el;
-          }
+          if (isFocused) leaveRest();
           return true;
         }
         if (!typeChar(el, chars[i++])) return false;
         if (!followFocus()) return true;
-        if (isCEEl(el)) return afterEditor(function () { return !followFocus() || typeNext(); });
+        if (isCEEl(el)) return afterEditor(function () {
+          if (followFocus()) return typeNext();
+          // The focus can be nowhere for a moment too, as while the editor is locked.
+          if (!takesFocusEvents(focusedEl())) leaveRest();
+          return true;
+        });
       }
       return true;
+    }
+    function leaveRest() {
+      leftToType = chars.slice(i).join('');
+      globalThis.__e2eTauriLocked = isEditable(el) ? null : el;
     }
     // The keys go where the page puts the focus, as in a code with one field for
     // each digit. Where no text goes, the rest is lost.

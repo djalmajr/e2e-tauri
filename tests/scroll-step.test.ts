@@ -5,11 +5,12 @@ import { SCROLL_HEARD_SOURCE } from "../src/perform.ts";
 
 /** A pointer action that scrolls, against a fake bridge: its wait and its end. */
 
-let server: ReturnType<typeof Bun.serve> | null = null;
+type Server = ReturnType<typeof Bun.serve>;
+let servers: Server[] = [];
 
 afterEach(() => {
-  server?.stop(true);
-  server = null;
+  for (const server of servers) server.stop(true);
+  servers = [];
 });
 
 /**
@@ -22,7 +23,7 @@ async function pageThatScrolls(
 ) {
   const steps: string[] = [];
   let asked = 0;
-  server = Bun.serve({
+  const server: Server = Bun.serve({
     // On every interface, another process could take 127.0.0.1 on this port.
     hostname: "127.0.0.1",
     port: 0,
@@ -50,6 +51,7 @@ async function pageThatScrolls(
       },
     },
   });
+  servers.push(server);
   const engine = tauri({
     mode: "attach",
     bridgePort: server.port!,
@@ -84,7 +86,6 @@ test("it scrolls again when the page moved the target, but not forever", async (
   const twice = await pageThatScrolls(() => true, { scrolls: 2 });
   await twice.hover(5_000);
   expect(twice.steps).toEqual(["scrolled", "heard", "scrolled", "heard", "acted"]);
-  server?.stop(true);
 
   const always = await pageThatScrolls(() => true, { scrolls: Infinity });
   await always.hover(5_000);
@@ -111,14 +112,13 @@ test("it waits for the frame of a page that shows, also when it is late", async 
 
 test("a page that draws no frame does not stop it", async () => {
   // Mutation captured: a hidden page that is waited for as one that shows.
-  for (const [answer, atMost] of [["hidden", 1_500], [false, 4_500]] as const) {
+  await Promise.all(([["hidden", 1_500], [false, 4_500]] as const).map(async ([answer, atMost]) => {
     const { steps, hover } = await pageThatScrolls(() => answer);
     const started = performance.now();
     await hover(10_000);
     expect(steps).toEqual(["scrolled", "acted"]);
     expect(performance.now() - started).toBeLessThan(atMost);
-    server?.stop(true);
-  }
+  }));
 });
 
 // Mutation captured: the whole wait for each scroll of a page that draws nothing.
@@ -135,19 +135,23 @@ test("a page that drew nothing in the whole of a wait does not get another one",
 // Mutation captured: a short wait after one that ended because the page was hidden,
 // and after one in which the page drew again.
 test("a page that shows, or draws, again gets the whole wait again", async () => {
-  for (const before of [["hidden"], [false, true]] as const) {
+  const answers: ((times: number) => boolean | "hidden")[][] = [
+    [() => "hidden"],
+    [(times) => times === 1 && "hidden"],
+    [() => false, () => true],
+  ];
+  await Promise.all(answers.map(async (before) => {
     let from = Infinity;
-    const { steps, hover } = await pageThatScrolls(() => {
+    const { steps, hover } = await pageThatScrolls((times) => {
       const scroll = steps.filter((step) => step === "scrolled").length;
-      if (scroll <= before.length) return before[scroll - 1]!;
+      if (scroll <= before.length) return before[scroll - 1]!(times);
       // Later than the short wait lasts.
       from = Math.min(from, performance.now());
       return performance.now() - from > 900;
     }, { scrolls: before.length + 1 });
     await hover(10_000);
     expect(steps.slice(-3)).toEqual(["scrolled", "heard", "acted"]);
-    server?.stop(true);
-  }
+  }));
 }, 10_000);
 
 // Mutation captured: keeping the short time of a hidden page once it shows.
