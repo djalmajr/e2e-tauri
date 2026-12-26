@@ -417,13 +417,6 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       || !!el.querySelector('img,svg,canvas,video,audio,iframe,object,embed,hr,table,input,textarea,select,button,progress,meter,[contenteditable=false]')
       || Array.from(el.querySelectorAll('*')).some(function (child) { return !!child.shadowRoot; });
   }
-  // What it has can be drawn where it has no box, as with 'display: contents'.
-  function hasHeight(el) {
-    if (el.getBoundingClientRect().height) return true;
-    var range = docOf(el).createRange();
-    range.selectNodeContents(el);
-    return range.getBoundingClientRect().height > 0;
-  }
   // Whether it is empty now. A page can take the deletion over.
   function clearValue(el) {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -573,14 +566,6 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var i = 0;
     function typeNext() {
       while (i < chars.length) {
-        // The keys go where the page puts the focus, as in a code with one field
-        // for each digit. Where no text goes, the rest is lost.
-        var now = focusedEl();
-        if (isFocused && now !== el) {
-          if (!takesText(now)) return true;
-          el = now;
-          typedSoFar = null;
-        }
         // The page can lock the field, as when a code is complete. It can also be
         // for a moment, which no script of the page ends while this one runs.
         if (!isEditable(el)) {
@@ -591,6 +576,14 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
           return true;
         }
         if (!typeChar(el, chars[i++])) return false;
+        // The keys go where the page puts the focus, as in a code with one field
+        // for each digit. Where no text goes, the rest is lost.
+        var now = focusedEl();
+        if (isFocused && now !== el) {
+          if (!takesText(now)) return true;
+          el = now;
+          typedSoFar = null;
+        }
         if (isCEEl(el)) return afterEditor(typeNext);
       }
       return true;
@@ -1624,7 +1617,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     case 'fill':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
       // The cursor would go to the line after it.
-      if (isCEEl(el) && editorOf(el) !== el && !hasHeight(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' has no height, so the cursor cannot be in it');
+      if (isCEEl(el) && editorOf(el) !== el && !el.getBoundingClientRect().height) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' has no height, so the cursor cannot be in it');
       return whenDone(typeText(el, String(action.value == null ? '' : action.value), true), function (isTyped) {
         return isTyped ? typed() : err('UNSUPPORTED_CAPABILITY', 'fill: text insertion into this contenteditable was refused by the editor (insertText failed)');
       });

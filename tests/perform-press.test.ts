@@ -1988,14 +1988,6 @@ describe("clearing a field fires input after the clear", () => {
       const line = new FakeEl("p", env.log, { isContentEditable: true, rect: { x: 0, y: 0, width: 10, height: 0 } });
       env.document.body.append(editor);
       editor.append(line);
-      let height = 18;
-      let ranged: unknown;
-      Object.assign(env.document, { createRange: () => ({ selectNodeContents: (node: unknown) => { ranged = node; }, getBoundingClientRect: () => ({ height }) }) });
-      // As with `display: contents`: what it has is on the screen.
-      expect(await actOn("fill", line)).toEqual({ ok: true });
-      expect(ranged === line).toBe(true);
-      env.document.execCommandCalls.length = 0;
-      height = 0;
       expect(await actOn("fill", line)).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
       expect(env.document.execCommandCalls).toEqual([]);
       expect(await actOn("clear", line)).toEqual({ ok: true });
@@ -2101,17 +2093,16 @@ describe("clearing a field fires input after the clear", () => {
       expect(hasFocus()).toBe(false);
     });
 
-    test("when the page changes the editor after a key, the rest goes to the new one", async () => {
-      const old = editable();
-      const next = editable();
-      env.document.body.append(old);
-      env.document.body.append(next);
-      old.listeners.beforeinput = [(event) => {
-        if (event.data === "a") queueMicrotask(() => next.focus());
-      }];
-      expect(await actOn("fill", old)).toEqual({ ok: true });
-      const keysOf = (el: FakeEl) => typesOf(el, "keydown").map(({ key }) => key);
-      expect([keysOf(old), keysOf(next)]).toEqual([["a"], ["b"]]);
+    test("a field that gives the focus away when it is emptied still gets the first character", async () => {
+      const before = new FakeEl("input", env.log, { value: "9" });
+      const field = new FakeEl("input", env.log, { value: "9" });
+      env.document.body.append(before);
+      env.document.body.append(field);
+      // As a code with one field for each digit, which goes back.
+      field.listeners.input = [() => field.value === "" && before.focus()];
+      field.stamp("n1");
+      expect(await evalInFakeDom<unknown>(performScript({ refId: "n1", action: { kind: "fill", value: "5" } as never }))).toEqual({ ok: true });
+      expect([before.value, field.value]).toEqual(["9", "5"]);
     });
 
     test("characters without width are deleted from the whole of an editor", async () => {
