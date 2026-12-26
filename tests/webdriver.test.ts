@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { createServer, type Socket } from "node:net";
-import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridge.ts";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import http from "node:http";
+import { connect as connectTo, createServer, type Socket } from "node:net";
+import { BridgeError, BridgeTimeoutError, LostAnswerError, ScriptRunner, TauriBridgeClient } from "../src/bridge.ts";
 import { connectPage } from "../src/connect.ts";
 import { tauri } from "../src/index.ts";
 import * as script from "../src/script.ts";
@@ -34,6 +36,7 @@ interface Asked {
 
 const servers: Array<{ stop(force: boolean): unknown }> = [];
 afterEach(() => {
+  mock.restore(); // Also when a test fails halfway.
   for (const server of servers.splice(0)) server.stop(true);
 });
 
@@ -221,21 +224,214 @@ describe("an answer of the server", () => {
     client.close();
   });
 
-  test("that stops halfway, or comes in another protocol, is an error at once", async () => {
-    const half = Buffer.concat([Buffer.from(head), body.subarray(0, 10)]);
+  test("that comes in another protocol is an error at once", async () => {
     const other = "HTTP/1.1 101 Switching Protocols\r\nupgrade: other\r\nconnection: upgrade\r\n\r\n";
-    for (const answer of [
-      (socket: Socket) => void socket.write(half, () => setTimeout(() => socket.destroy(), 30)),
-      (socket: Socket) => void socket.write(other),
-    ]) {
-      const client = await raw(answer);
-      const from = performance.now();
-      const error = await refusal(client.evalJs("1", 3_000));
-      expect(performance.now() - from).toBeLessThan(1_500);
-      expect(error).toBeInstanceOf(BridgeError);
-      expect(error).not.toBeInstanceOf(BridgeTimeoutError);
+    const client = await raw((socket) => void socket.write(other));
+    const from = performance.now();
+    const error = await refusal(client.evalJs("1", 3_000));
+    expect(performance.now() - from).toBeLessThan(1_500);
+    expect(error).toBeInstanceOf(BridgeError);
+    expect(error).not.toBeInstanceOf(BridgeTimeoutError);
+    client.close();
+  });
+
+  test("that always stops halfway is asked for until the time is over, and the error says why", async () => {
+    const half = Buffer.concat([Buffer.from(head), body.subarray(0, 10)]);
+    let asked = 0;
+    const client = await raw((socket) => {
+      asked++;
+      socket.write(half, () => setTimeout(() => socket.destroy(), 10));
+    });
+    const from = performance.now();
+    const error = await refusal(client.evalJs("1", 1_000));
+    client.close();
+    expect(performance.now() - from).toBeLessThan(1_500);
+    expect(error).toBeInstanceOf(BridgeTimeoutError);
+    expect(error.message).toMatch(/^the script may have started, and gave no answer within 1000ms: \/wdio\/eval got no answer: /);
+    // With a pause between two: not hundreds of them.
+    expect(asked).toBeGreaterThan(2);
+    expect(asked).toBeLessThan(12);
+  });
+});
+
+describe("a connection that fails", () => {
+  const TAP = "window.taps = (window.taps || 0) + 1";
+  /**
+   * The server behind a way that loses things: `lose` says, of each script,
+   * if its request does not arrive, or if its answer does not come back.
+   */
+  const losing = async (lose: (request: number) => "request" | "answer" | undefined) => {
+    const { port, window } = startServer();
+    let requests = 0;
+    const way = createServer((near) => {
+      near.on("error", () => {});
+      near.once("data", (request) => {
+        const lost = String(request).startsWith("POST /wdio/eval") ? lose(++requests) : undefined;
+        if (lost === "request") return near.destroy();
+        const far = connectTo(port, "127.0.0.1", () => far.write(request));
+        far.on("error", () => near.destroy());
+        near.on("data", (more) => far.write(more));
+        far.on("data", (answer) => (lost === "answer" ? near.destroy() : near.write(answer)));
+        far.on("end", () => near.end());
+      });
+    });
+    await new Promise<void>((listening) => way.listen(0, "127.0.0.1", listening));
+    servers.push({ stop: () => way.close() });
+    const client = await connect((way.address() as { port: number }).port);
+    return { client, window, requests: () => requests, way };
+  };
+
+  for (const lost of ["request", "answer"] as const) {
+    test(`as it asks for the outcome of a script, and loses the ${lost}, asks again`, async () => {
+      const { client, window, requests } = await losing((request) => (request === 2 || request === 3 ? lost : undefined));
+      expect(await client.evalJs(`(${TAP}, new Promise((done) => setTimeout(done, 50, "over")))`)).toBe("over");
       client.close();
+      expect(window.taps).toBe(1);
+      expect(requests()).toBe(4);
+    });
+  }
+
+  for (const [kind, script] of [["at once", TAP], ["later", `Promise.resolve(${TAP})`]] as const) {
+    test(`after a script that answers ${kind} ran gives its answer, and does not run it again`, async () => {
+      const { client, window } = await losing((request) => (request === 1 ? "answer" : undefined));
+      expect(await client.evalJs(script)).toBe(1);
+      client.close();
+      expect(window.taps).toBe(1);
+    });
+  }
+
+  test("before a script arrives says that it may have started, and does not send it again", async () => {
+    const { client, window, requests } = await losing((request) => (request === 1 ? "request" : undefined));
+    const error = await refusal(client.evalJs(TAP, 3_000));
+    client.close();
+    expect(error).toBeInstanceOf(BridgeTimeoutError);
+    expect(error.message).toMatch(/^the script may have started, and gave no answer: \/wdio\/eval got no answer: /);
+    expect(window.taps).toBeUndefined();
+    expect(requests()).toBe(2);
+  });
+
+  test("as the app closes, while a script waits, is an error at once", async () => {
+    const { client, way } = await losing(() => undefined);
+    const waiting = refusal(client.evalJs("new Promise(() => {})", 20_000));
+    await Bun.sleep(100);
+    way.close();
+    const from = performance.now();
+    const error = await waiting;
+    client.close();
+    expect(performance.now() - from).toBeLessThan(3_000);
+    expect(error).toBeInstanceOf(BridgeTimeoutError);
+    expect(error.message).toMatch(/^the script started, and gave no answer: \/wdio\/eval got no answer: (ECONNREFUSED|Connection)/);
+  });
+
+  /** Connections fail with `code` before they open, when `fails` says so of an attempt. */
+  const closedWay = async (code: string, fails: (attempt: number) => boolean) => {
+    const { port, window, asked } = startServer();
+    const client = await connect(port);
+    const { request } = http;
+    const attempts: number[] = [];
+    const spy = spyOn(http, "request").mockImplementation(((...args: Parameters<typeof request>) => {
+      if (!fails(attempts.push(performance.now()))) return request(...args);
+      const sent = Object.assign(new EventEmitter(), { end() {} });
+      setTimeout(() => sent.emit("error", Object.assign(new Error(code), { code, syscall: "connect" })));
+      return sent;
+    }) as never);
+    const end = () => {
+      spy.mockRestore();
+      client.close();
+    };
+    const evals = () => asked.filter(({ what }) => what === "POST /wdio/eval").length;
+    return { client, window, evals, attempts, end };
+  };
+
+  // Nothing was sent, so even a script is sent again.
+  for (const code of ["ETIMEDOUT", "ECONNRESET", "ECONNABORTED", "EPIPE"]) {
+    test(`with ${code} before it opens is made again, with a pause between two`, async () => {
+      const way = await closedWay(code, (attempt) => attempt < 4);
+      expect(await way.client.evalJs(TAP)).toBe(1);
+      way.end();
+      expect([way.window.taps, way.evals(), way.attempts.length]).toEqual([1, 1, 4]);
+      expect(way.attempts[3]! - way.attempts[0]!).toBeGreaterThan(250);
+    });
+  }
+
+  test("with ECONNREFUSED before it opens is an error at once", async () => {
+    const way = await closedWay("ECONNREFUSED", () => true);
+    const error = await refusal(way.client.evalJs(TAP));
+    way.end();
+    expect(error).not.toBeInstanceOf(BridgeTimeoutError);
+    expect(error.message).toBe("script failed: /wdio/eval got no answer: ECONNREFUSED");
+    expect(way.attempts.length).toBe(1);
+  });
+
+  for (const [when, limit, most] of [["its time is over", 300, 700], ["it keeps failing", 20_000, 4_000]] as const) {
+    test(`that never opens is an error when ${when}, and nothing may have happened`, async () => {
+      const way = await closedWay("ETIMEDOUT", () => true);
+      const from = performance.now();
+      const error = await refusal(way.client.evalJs(TAP, limit));
+      way.end();
+      expect(performance.now() - from).toBeLessThan(most);
+      expect(error).not.toBeInstanceOf(BridgeTimeoutError);
+      expect(error.message).toBe("script failed: /wdio/eval got no answer: ETIMEDOUT");
+    });
+  }
+
+  test("sends nothing after the time of the script is over, or after it was cancelled", async () => {
+    // The connection opens again while it waits to try again.
+    for (const cancelled of [false, true]) {
+      const run = new AbortController();
+      const reason = new Error("the test ended");
+      const way = await closedWay("ETIMEDOUT", (attempt) => {
+        if (cancelled) run.abort(reason);
+        return attempt === 1;
+      });
+      const error = await refusal(way.client.evalJs(TAP, cancelled ? 5_000 : 50, run.signal));
+      if (cancelled) expect(error).toBe(reason);
+      else expect(error.message).toBe("script failed: /wdio/eval got no answer: ETIMEDOUT");
+      await Bun.sleep(200);
+      way.end();
+      expect([way.window.taps, way.evals()]).toEqual([undefined, 0]);
     }
+  });
+
+  test("that keeps losing the answers ends long before the time of the script", async () => {
+    // As when the app is gone, and something before it still takes the connections.
+    const { client } = await losing((request) => (request > 1 ? "request" : undefined));
+    const from = performance.now();
+    const error = await refusal(client.evalJs("new Promise(() => {})", 20_000));
+    client.close();
+    expect(performance.now() - from).toBeLessThan(4_500);
+    expect(error).toBeInstanceOf(BridgeTimeoutError);
+    expect(error.message).toMatch(/^the script started, and gave no answer: \/wdio\/eval got no answer: /);
+  });
+
+  test("twice, more than 3 s apart, does not end a script when it worked in between", async () => {
+    const lost = () => Promise.reject(new LostAnswerError("lost"));
+    const inBetween = {
+      "the page answers": () => Promise.resolve({ pending: true }),
+      "the page is busy": () => Promise.reject(new BridgeTimeoutError("busy")),
+    };
+    const ends = Object.entries(inBetween).map(async ([name, works]) => {
+      const answers = [
+        async () => ({ pending: true }), // It started.
+        lost,
+        () => Bun.sleep(3_200).then(works),
+        lost,
+        async () => ({ json: '"over"' }),
+      ];
+      const scripts = new ScriptRunner(() => answers.shift()!());
+      return [name, await scripts.run("later()", 20_000).catch((err: Error) => err.message)];
+    });
+    expect(await Promise.all(ends)).toEqual(Object.keys(inBetween).map((name) => [name, "over"]));
+  });
+
+  test("after a script started is not to blame for the page that loads later", async () => {
+    const { client, window } = await losing((request) => (request === 1 ? "answer" : undefined));
+    const waiting = refusal(client.evalJs("new Promise(() => {})", 20_000));
+    await Bun.sleep(900); // It was asked again, and the page knows it.
+    delete window.__e2eTauriRuns;
+    const error = await waiting;
+    client.close();
+    expect(error.message).toBe("the script started, and gave no answer: another page loaded");
   });
 });
 
