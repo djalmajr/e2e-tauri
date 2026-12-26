@@ -126,13 +126,14 @@ export function startScript(script: string, id: string): string {
 
 /**
  * An expression that gives the outcome of a script that has started, or
- * `pending` after `waitMs`. It can be asked again.
+ * `pending` after `waitMs`. It can be asked again, also for a script that gave
+ * its outcome at once, when that answer was lost.
  */
 export function outcomeScript(id: string, waitMs: number): string {
   return `((id) => {${PAGE_SOURCE}
   const run = runs.byId[id];
   if (!run) return { lost: true };
   const later = new Promise((done) => setTimeout(done, ${waitMs}, { pending: true }));
-  return Promise.race([run.waiting, later]).then((outcome) => (outcome.pending ? outcome : give(id, outcome)));
+  return Promise.race([run.outcome || run.waiting, later]).then((outcome) => (outcome.pending ? outcome : give(id, outcome)));
 })(${JSON.stringify(id)})`;
 }
