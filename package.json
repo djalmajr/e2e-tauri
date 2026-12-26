@@ -28,8 +28,9 @@
     "test:sequences": "tear test tests/lifecycle.tear.ts --runs 40",
     "test:example": "e2e run --config examples/minimal/e2e.config.ts",
     "test:attach": "node tools/attach/run.mjs",
+    "test:cli": "node --test tools/cli/cli.test.mjs",
     "typecheck": "tsc --noEmit",
-    "typecheck:example": "tsc -p examples/minimal && tsc -p tools/attach"
+    "typecheck:example": "tsc -p examples/minimal && tsc -p tools/attach && tsc -p tools/cli"
   },
   "peerDependencies": {
     "e2e": "0.26.1"

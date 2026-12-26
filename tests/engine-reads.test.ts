@@ -604,7 +604,7 @@ describe("reload freshness requires the mark", () => {
 });
 
 describe("ready expression", () => {
-  const initWith = async (ready: string) => {
+  const failureWith = async (ready: string): Promise<EngineError | null> => {
     const fake = startFakeBridge("evaluates");
     const engine = tauri({
       bridgePort: fake.port,
@@ -613,9 +613,9 @@ describe("ready expression", () => {
       expectedTitle: "Sample App (e2e)",
       ready,
     });
-    const code = await codeOf(engine.init!(info));
+    const failure = await engine.init!(info).then(() => null, (error) => error);
     await engine.dispose!({} as never);
-    return code;
+    return failure;
   };
 
   // Mutations captured: dropping the inner parentheses (the comma), the
@@ -628,9 +628,18 @@ describe("ready expression", () => {
     ["0", "INVALID_STATE"],
   ] as const) {
     test(`${ready} -> ${code}`, async () => {
-      expect(await initWith(ready)).toBe(code);
+      expect((await failureWith(ready))?.code ?? "RESOLVED").toBe(code);
     });
   }
+
+  test("one that never becomes true says for how long, with its last answer or its error", async () => {
+    expect((await failureWith("false"))?.message).toBe(
+      "tauri engine: ready expression never became true within 600ms (ready expression returned false)",
+    );
+    expect((await failureWith("missing.ready"))?.message).toMatch(
+      /ready expression never became true within 600ms \(.*missing.*\)$/s,
+    );
+  });
 });
 
 describe("cancelling init", () => {

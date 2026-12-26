@@ -15,3 +15,11 @@ no_surfaces: [opening, action, fixture]
 2. Add the plugin and `tauri.e2e.conf.json` to the app, as the README says → the app still builds.
 3. Write `e2e.config.ts` from the example of the README → `e2e doctor` accepts it.
 4. Leave out a required option, or set the port 9223 → the run stops before opening the app, and names the option.
+
+## Criteria
+
+- **C1** The published package installs in an empty folder, and `import("e2e-tauri")` works.
+- **C2** An app with the plugin and a `tauri.e2e.conf.json` of its own builds, and the tests find its page.
+- **C3** `e2e doctor` accepts a right configuration, and does not open the app.
+- **C4** A required option left out stops the run before the app opens, and the message names it.
+- **C5** The port 9223, of the app that is run by hand, is refused.
