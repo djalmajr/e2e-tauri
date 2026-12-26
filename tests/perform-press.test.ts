@@ -1988,6 +1988,14 @@ describe("clearing a field fires input after the clear", () => {
       const line = new FakeEl("p", env.log, { isContentEditable: true, rect: { x: 0, y: 0, width: 10, height: 0 } });
       env.document.body.append(editor);
       editor.append(line);
+      let height = 18;
+      let ranged: unknown;
+      Object.assign(env.document, { createRange: () => ({ selectNodeContents: (node: unknown) => { ranged = node; }, getBoundingClientRect: () => ({ height }) }) });
+      // As with `display: contents`: what it has is on the screen.
+      expect(await actOn("fill", line)).toEqual({ ok: true });
+      expect(ranged === line).toBe(true);
+      env.document.execCommandCalls.length = 0;
+      height = 0;
       expect(await actOn("fill", line)).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
       expect(env.document.execCommandCalls).toEqual([]);
       expect(await actOn("clear", line)).toEqual({ ok: true });
@@ -2058,7 +2066,9 @@ describe("clearing a field fires input after the clear", () => {
 
     test("the page has the focus for as long as the editor keeps it", async () => {
       let isInFront = false;
-      Object.setPrototypeOf(env.document, { hasFocus: () => isInFront });
+      let asked = 0;
+      // The answer of the webview, or one that the page put there.
+      Object.assign(env.document, { hasFocus: () => (asked++, isInFront) });
       const hasFocus = () => (env.document as unknown as { hasFocus(): boolean }).hasFocus();
       const field = new FakeEl("input", env.log, { value: "old" });
       const editor = editable();
@@ -2077,7 +2087,42 @@ describe("clearing a field fires input after the clear", () => {
       }
       expect(heard).toEqual([true, true]);
       isInFront = true;
+      asked = 0;
       expect(hasFocus()).toBe(true);
+      expect(asked).toBe(1);
+      // It is for the last editor that the test acted on.
+      isInFront = false;
+      editor.stamp("n0");
+      const other = editable();
+      env.document.body.append(other);
+      expect(await actOn("fill", other)).toEqual({ ok: true });
+      expect(hasFocus()).toBe(true);
+      editor.focus();
+      expect(hasFocus()).toBe(false);
+    });
+
+    test("when the page changes the editor after a key, the rest goes to the new one", async () => {
+      const old = editable();
+      const next = editable();
+      env.document.body.append(old);
+      env.document.body.append(next);
+      old.listeners.beforeinput = [(event) => {
+        if (event.data === "a") queueMicrotask(() => next.focus());
+      }];
+      expect(await actOn("fill", old)).toEqual({ ok: true });
+      const keysOf = (el: FakeEl) => typesOf(el, "keydown").map(({ key }) => key);
+      expect([keysOf(old), keysOf(next)]).toEqual([["a"], ["b"]]);
+    });
+
+    test("characters without width are deleted from the whole of an editor", async () => {
+      for (const [text, commands] of [["\u200b", 1], ["\n", 0], ["", 0]] as const) {
+        const editor = editable("div", text);
+        env.document.body.append(editor);
+        env.document.execCommandCalls.length = 0;
+        expect(await actOn("clear", editor)).toEqual({ ok: true });
+        expect(env.document.execCommandCalls.filter(({ command }) => command === "delete")).toHaveLength(commands);
+        env.document.body.textContent = "";
+      }
     });
 
     test("the editor can be more than one level up", async () => {

@@ -188,7 +188,7 @@ function keepSelection(doc: { defaultView?: unknown; execCommandCalls: Array<{ c
     removeEventListener: () => {},
     getSelection: () => ({ isCollapsed: true, selectAllChildren: (node: unknown) => add("selectAllChildren", node) }),
   });
-  Object.assign(doc, { dispatchEvent: (event: FakeEvent) => add(event.type, null) > 0 });
+  Object.assign(doc, { dispatchEvent: (event: FakeEvent) => add(event.type, null) > 0, hasFocus: () => true });
 }
 
 /** A same-origin frame document with its OWN window (distinct event
@@ -620,8 +620,15 @@ export class FakeEl {
     return false;
   }
 
-  get innerText(): string {
-    return this.textContent;
+  #innerText: { value: string | undefined } | undefined;
+
+  /** What was set, as `undefined` for an SVG, or all of its text: the fake draws nothing. */
+  get innerText(): string | undefined {
+    return this.#innerText ? this.#innerText.value : this.textContent;
+  }
+
+  set innerText(value: string | undefined) {
+    this.#innerText = { value };
   }
 
   /** Only `*`. */

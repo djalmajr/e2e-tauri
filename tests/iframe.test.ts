@@ -865,7 +865,7 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
 
   test("the page around a frame has the focus too, while an editor of the frame keeps it", async () => {
     const guest = makeFrameDoc();
-    for (const doc of [guest, env.document]) Object.setPrototypeOf(doc, { hasFocus: () => false });
+    for (const doc of [guest, env.document]) Object.assign(doc, { hasFocus: () => false });
     const editor = new FakeEl("div", env.log, { isContentEditable: true, tabIndex: 0, ownerDocument: guest }).stamp("n9");
     guest.body.append(editor);
     const frame = guestFrame(guest, env.document.body);
