@@ -38,13 +38,17 @@ export class BridgeTimeoutError extends BridgeError {}
  */
 export class LostAnswerError extends BridgeError {}
 
-/** Before a request is made again, so that one that fails at once is not made without end. */
-export const RETRY_PAUSE_MS = 100;
+/** The same, before the connection opened: nothing was sent. */
+export class NotSentError extends LostAnswerError {}
 
 /** The longest request. A page that is busy for longer gives no answer. */
 const REQUEST_MS = 4_500;
 /** How long the requests for outcomes wait in the page, all together. */
 const OUTCOME_WAIT_MS = 500;
+/** Before a request is made again, when the connection failed. */
+const RETRY_PAUSE_MS = 100;
+/** A connection that keeps failing for longer than this will not come back. */
+const FAILING_MS = 3_000;
 
 /** Runs scripts in the page, once each, through the requests of a client. */
 export class ScriptRunner {
@@ -61,20 +65,32 @@ export class ScriptRunner {
     signal?.throwIfAborted();
     const problem = syntaxError(script);
     if (problem !== undefined) throw new BridgeError(problem);
-    const deadline = performance.now() + timeoutMs;
+    const from = performance.now();
+    const deadline = from + timeoutMs;
     const id = randomUUID();
-    let outcome: Outcome | null;
+    let outcome: Outcome | null | undefined;
     /** Why nobody knows if the script started. */
     let doubt: string | undefined;
-    try {
-      outcome = (await this.#ask(startScript(script, id), Math.min(Math.ceil(timeoutMs), REQUEST_MS))) as Outcome | null;
-    } catch (err) {
-      if (err instanceof BridgeTimeoutError) throw err;
-      const { message } = err as Error;
-      if (!(err instanceof LostAnswerError)) throw new BridgeError(`script failed: ${message}`);
-      // The page knows if it ran.
-      doubt = message;
-      outcome = { pending: true };
+    while (outcome === undefined) {
+      const left = Math.max(1, Math.ceil(deadline - performance.now()));
+      try {
+        outcome = (await this.#ask(startScript(script, id), Math.min(left, REQUEST_MS))) as Outcome | null;
+      } catch (err) {
+        if (err instanceof BridgeTimeoutError) throw err;
+        const { message } = err as Error;
+        if (err instanceof NotSentError) {
+          await sleep(RETRY_PAUSE_MS);
+          signal?.throwIfAborted();
+          // Nothing was sent, so it can be sent, but never when its time is over.
+          if (performance.now() < Math.min(deadline, from + FAILING_MS)) continue;
+        }
+        if (err instanceof NotSentError || !(err instanceof LostAnswerError)) {
+          throw new BridgeError(`script failed: ${message}`);
+        }
+        // The page knows if it ran.
+        doubt = message;
+        outcome = { pending: true };
+      }
     }
     if (outcome && "pending" in outcome) {
       this.#waiting++;
@@ -98,11 +114,12 @@ export class ScriptRunner {
   ): Promise<Outcome> {
     const unknown = (reason: string) =>
       new BridgeTimeoutError(`the script ${doubt === undefined ? "started" : "may have started"}, and gave no answer${reason}`);
-    let lost = doubt;
+    /** The connection fails since then, and why. */
+    let failing = doubt === undefined ? undefined : { since: performance.now(), why: doubt };
     for (;;) {
       signal?.throwIfAborted();
       const left = Math.ceil(deadline - performance.now());
-      if (left <= 0) throw unknown(` within ${timeoutMs}ms${lost === undefined ? "" : `: ${lost}`}`);
+      if (left <= 0) throw unknown(` within ${timeoutMs}ms${failing ? `: ${failing.why}` : ""}`);
       // The bridge takes one script at a time: many that wait share the time.
       const waitMs = Math.min(left, Math.ceil(OUTCOME_WAIT_MS / this.#waiting));
       let outcome: Outcome | null;
@@ -112,12 +129,18 @@ export class ScriptRunner {
         // A page that was busy can be asked again.
         if (err instanceof BridgeTimeoutError) continue;
         const { message } = err as Error;
-        if (!(err instanceof LostAnswerError)) throw unknown(`: ${message}`);
-        lost = message;
+        failing = { since: failing?.since ?? performance.now(), why: message };
+        if (!(err instanceof LostAnswerError) || performance.now() - failing.since > FAILING_MS) {
+          throw unknown(`: ${message}`);
+        }
         await sleep(RETRY_PAUSE_MS);
         continue;
       }
-      if (outcome && "pending" in outcome) continue;
+      if (outcome && "pending" in outcome) {
+        // So it started, and the connection works.
+        doubt = failing = undefined;
+        continue;
+      }
       if (outcome === null || "lost" in outcome) {
         // Not in this page. It did not arrive, or it did in the page before.
         throw unknown(doubt === undefined ? ": another page loaded" : `: ${doubt}`);

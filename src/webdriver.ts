@@ -5,12 +5,11 @@
  * by script, so it uses none of the element commands.
  */
 import http from "node:http";
-import { setTimeout as sleep } from "node:timers/promises";
 import {
   BridgeError,
   BridgeTimeoutError,
   LostAnswerError,
-  RETRY_PAUSE_MS,
+  NotSentError,
   ScriptRunner,
   type TauriBridgeClient,
 } from "./bridge.ts";
@@ -128,24 +127,20 @@ export class WebDriverClient implements PageClient {
     if (this.closed) throw new BridgeError("WebDriver client is closed");
     const limit = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([this.#stop.signal, limit]);
-    let given: { readonly status: number; readonly text: string } | undefined;
-    while (given === undefined) {
-      try {
-        given = await send(this.#base + path, method, body, signal);
-      } catch (err) {
-        if (limit.aborted) {
-          throw new BridgeTimeoutError(`no answer to ${path} within ${timeoutMs}ms`);
-        }
-        if (this.closed) throw new BridgeError(`${path} got no answer: the client was closed`);
-        const { code, message, syscall } = err as NodeJS.ErrnoException;
-        const reason = `${path} got no answer: ${code ?? message}`;
-        if (!PASSING.has(code ?? "")) throw new BridgeError(reason);
-        // Without a connection nothing was sent, so it can be sent again.
-        if (syscall !== "connect") throw new LostAnswerError(reason);
-        await sleep(RETRY_PAUSE_MS);
+    let status: number;
+    let text: string;
+    try {
+      ({ status, text } = await send(this.#base + path, method, body, signal));
+    } catch (err) {
+      if (limit.aborted) {
+        throw new BridgeTimeoutError(`no answer to ${path} within ${timeoutMs}ms`);
       }
+      if (this.closed) throw new BridgeError(`${path} got no answer: the client was closed`);
+      const { code, message, syscall } = err as NodeJS.ErrnoException;
+      const reason = `${path} got no answer: ${code ?? message}`;
+      if (!PASSING.has(code ?? "")) throw new BridgeError(reason);
+      throw new (syscall === "connect" ? NotSentError : LostAnswerError)(reason);
     }
-    const { status, text } = given;
     let answer: { value?: unknown; error?: string } | null;
     try {
       answer = JSON.parse(text) as typeof answer;
