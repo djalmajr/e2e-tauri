@@ -40,6 +40,7 @@
 | C11 | test | unit | `tests/webdriver.test.ts` | `before a script arrives says that it may have started, and does not send it again` |  |
 | C11 | test | unit | `tests/webdriver.test.ts` | `after a script that answers ${kind} ran gives its answer, and does not run it again` |  |
 | C11 | test | unit | `tests/webdriver.test.ts` | `sends nothing after the time of the script is over, or after it was cancelled` |  |
+| C11 | test | unit | `tests/webdriver.test.ts` | `as it asks for ${name}, and loses the ${lost}, asks again` |  |
 
 ## understand-failure
 

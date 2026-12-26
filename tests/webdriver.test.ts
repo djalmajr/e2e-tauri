@@ -257,16 +257,22 @@ describe("an answer of the server", () => {
 describe("a connection that fails", () => {
   const TAP = "window.taps = (window.taps || 0) + 1";
   /**
-   * The server behind a way that loses things: `lose` says, of each script,
-   * if its request does not arrive, or if its answer does not come back.
+   * The server behind a way that loses things: `lose` says, of each request
+   * for `what`, if it does not arrive, or if its answer does not come back.
    */
-  const losing = async (lose: (request: number) => "request" | "answer" | undefined) => {
-    const { port, window } = startServer();
+  const losing = async (
+    lose: (request: number) => "request" | "answer" | undefined,
+    what = "POST /wdio/eval",
+    screenshot: () => Answer = () => Response.json({ value: "cG5n" }),
+  ) => {
+    const { port, window, asked } = startServer((of) =>
+      of === "GET /session/s1/screenshot" ? screenshot() : undefined,
+    );
     let requests = 0;
     const way = createServer((near) => {
       near.on("error", () => {});
       near.once("data", (request) => {
-        const lost = String(request).startsWith("POST /wdio/eval") ? lose(++requests) : undefined;
+        const lost = String(request).startsWith(`${what} HTTP`) ? lose(++requests) : undefined;
         if (lost === "request") return near.destroy();
         const far = connectTo(port, "127.0.0.1", () => far.write(request));
         far.on("error", () => near.destroy());
@@ -278,7 +284,7 @@ describe("a connection that fails", () => {
     await new Promise<void>((listening) => way.listen(0, "127.0.0.1", listening));
     servers.push({ stop: () => way.close() });
     const client = await connect((way.address() as { port: number }).port);
-    return { client, window, requests: () => requests, way };
+    return { client, window, asked, requests: () => requests, way };
   };
 
   for (const lost of ["request", "answer"] as const) {
@@ -403,6 +409,92 @@ describe("a connection that fails", () => {
     expect(error).toBeInstanceOf(BridgeTimeoutError);
     expect(error.message).toMatch(/^the script started, and gave no answer: \/wdio\/eval got no answer: /);
   });
+
+  /** What the engine asks without a script, and what each of them gives when nothing is lost. */
+  const picture = async (client: WebDriverClient) => String(await client.screenshot());
+  const size = (client: WebDriverClient) => client.resize(620, 540);
+  const windows = async (client: WebDriverClient) => (await client.listWindows()).length;
+  const PLAIN = [
+    ["a screenshot", "GET /session/s1/screenshot", picture, "png"],
+    ["the size of the window", "GET /session/s1/window/rect", size, undefined],
+    ["a resize", "POST /session/s1/window/rect", size, undefined],
+    ["a session", "POST /session", windows, 2],
+  ] as const;
+
+  for (const [name, what, call, gives] of PLAIN) {
+    for (const lost of ["request", "answer"] as const) {
+      test(`as it asks for ${name}, and loses the ${lost}, asks again`, async () => {
+        const { client, asked, requests } = await losing((request) => (request < 3 ? lost : undefined), what);
+        expect(await call(client)).toBe(gives as never);
+        client.close();
+        expect(requests()).toBe(3);
+        // The app got each one, or only the last, and always the same.
+        const got = asked.filter((one) => one.what === what);
+        expect(got.length).toBe(lost === "answer" ? 3 : 1);
+        for (const { body } of got) expect(body).toEqual(got[0]!.body);
+      });
+    }
+  }
+
+  test("that keeps losing a screenshot is an error that says why, after 3 s", async () => {
+    const { client } = await losing(() => "request", "GET /session/s1/screenshot");
+    const from = performance.now();
+    const error = await refusal(client.screenshot(20_000));
+    client.close();
+    expect(performance.now() - from).toBeGreaterThan(2_500);
+    expect(performance.now() - from).toBeLessThan(4_500);
+    expect(error).toBeInstanceOf(LostAnswerError);
+    expect(error.message).toMatch(/^\/session\/s1\/screenshot got no answer: /);
+  });
+
+  test("does not give a screenshot more time than it had", async () => {
+    const { client, requests } = await losing(() => "request", "GET /session/s1/screenshot");
+    const from = performance.now();
+    expect(await refusal(client.screenshot(300))).toBeInstanceOf(BridgeError);
+    client.close();
+    expect(performance.now() - from).toBeLessThan(1_000);
+    expect(requests()).toBeLessThan(5);
+
+    // The second one arrives, and has what is left.
+    const busy = await losing(
+      (request) => (request === 1 ? "request" : undefined),
+      "GET /session/s1/screenshot",
+      () => new Promise(() => {}),
+    );
+    const error = await refusal(busy.client.screenshot(300));
+    busy.client.close();
+    expect(error).toBeInstanceOf(BridgeTimeoutError);
+    expect(Number(/within (\d+)ms$/.exec(error.message)?.[1])).toBeLessThanOrEqual(200);
+  });
+
+  test("with ECONNREFUSED is an error of a screenshot at once", async () => {
+    const way = await closedWay("ECONNREFUSED", () => true);
+    const error = await refusal(way.client.screenshot());
+    way.end();
+    expect(error.message).toBe("/session got no answer: ECONNREFUSED");
+    expect(way.attempts.length).toBe(1);
+  });
+
+  for (const [step, what] of [
+    ["session", "POST /session"],
+    ["size", "GET /session/s1/window/rect"],
+    ["script", "POST /wdio/eval"],
+    ["last request", "POST /session/s1/window/rect"],
+  ] as const) {
+    test(`does not go on with a resize that lost its ${step} after the test ended`, async () => {
+      const run = new AbortController();
+      const reason = new Error("the test ended");
+      const { client, asked, requests } = await losing(() => {
+        run.abort(reason);
+        return "request";
+      }, what);
+      expect(await refusal(client.resize(620, 540, run.signal))).toBe(reason);
+      await Bun.sleep(300);
+      client.close();
+      expect(requests()).toBe(1);
+      expect(asked.some((one) => one.what === "POST /session/s1/window/rect")).toBe(false);
+    });
+  }
 
   test("twice, more than 3 s apart, does not end a script when it worked in between", async () => {
     const lost = () => Promise.reject(new LostAnswerError("lost"));
