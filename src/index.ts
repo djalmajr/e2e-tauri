@@ -183,7 +183,7 @@ const cancellable = async <T>(
 /** The time of the CLI for one operation, when it gives none. */
 const TEST_SCRIPT_MS = 30_000;
 
-/** A call of the test, which ends with the attempt. A script has the time of one operation. */
+/** A call of the test: it has the time of one operation, and ends with the attempt. */
 const inTest = async (
   context: EngineFixtureContext,
   run: (timeoutMs: number, signal: AbortSignal) => Promise<unknown>,
@@ -1085,7 +1085,10 @@ export function tauri(
               requireClient().emit(event, payload),
             press: async (key: string) => pressFocused(key),
             resize: async (width: number, height: number) =>
-              void (await inTest(context, (_, signal) => requireClient().resize(width, height, signal))),
+              void (await inTest(context, (timeoutMs, signal) =>
+                // The CLI says that the time is over, and does not abort its signal.
+                requireClient().resize(width, height, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])),
+              )),
           } satisfies TauriFixture,
           {
             evalJs: { kind: "resource" },

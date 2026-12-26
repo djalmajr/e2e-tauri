@@ -376,21 +376,29 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
       await engine.dispose!({} as never);
     });
 
-    test("ends a resize with the test, and hands it the signal", async () => {
+    test("ends a resize with the test, and with the time it has", async () => {
       const engine = engineOn(startPlugin(plugin).port);
       await engine.init!(info);
-      const run = new AbortController();
+      let run = new AbortController();
       const { resize } = fixtureOf(engine, () => ({ timeoutMs: 300, signal: run.signal }));
       const client = plugin === "bridge" ? TauriBridgeClient : WebDriverClient;
       const asked = spyOn(client.prototype, "resize").mockImplementation(() => new Promise<never>(() => {}));
       const waiting = timed(refusal(resize(620, 540)));
       setTimeout(() => run.abort(), 100);
       const { value, ms } = await waiting;
-      const calls = asked.mock.calls as unknown[][];
-      asked.mockRestore();
       expect(value).toMatchObject({ code: "CANCELLED" });
-      expect(ms).toBeLessThan(500);
-      expect(calls).toEqual([[620, 540, run.signal]]);
+      expect(ms).toBeLessThan(250);
+      const handed = () => (asked.mock.lastCall as unknown as [number, number, AbortSignal])[2];
+      expect(asked.mock.lastCall!.slice(0, 2)).toEqual([620, 540]);
+      expect(handed().aborted).toBe(true);
+
+      run = new AbortController();
+      void resize(480, 640);
+      expect(handed().aborted).toBe(false);
+      await Bun.sleep(400); // The CLI gave 300 ms, and says so by itself.
+      expect(handed().aborted).toBe(true);
+      expect(run.signal.aborted).toBe(false);
+      asked.mockRestore();
       await engine.dispose!({} as never);
     });
 

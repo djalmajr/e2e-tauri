@@ -475,19 +475,26 @@ describe("a connection that fails", () => {
     expect(way.attempts.length).toBe(1);
   });
 
-  test("does not make a resize again after the test ended", async () => {
-    const run = new AbortController();
-    const reason = new Error("the test ended");
-    const { client, asked, requests } = await losing(() => {
-      run.abort(reason);
-      return "request";
-    }, "POST /session/s1/window/rect");
-    expect(await refusal(client.resize(620, 540, run.signal))).toBe(reason);
-    await Bun.sleep(300);
-    client.close();
-    expect(requests()).toBe(1);
-    expect(asked.some(({ what }) => what === "POST /session/s1/window/rect")).toBe(false);
-  });
+  for (const [step, what] of [
+    ["session", "POST /session"],
+    ["size", "GET /session/s1/window/rect"],
+    ["script", "POST /wdio/eval"],
+    ["last request", "POST /session/s1/window/rect"],
+  ] as const) {
+    test(`does not go on with a resize that lost its ${step} after the test ended`, async () => {
+      const run = new AbortController();
+      const reason = new Error("the test ended");
+      const { client, asked, requests } = await losing(() => {
+        run.abort(reason);
+        return "request";
+      }, what);
+      expect(await refusal(client.resize(620, 540, run.signal))).toBe(reason);
+      await Bun.sleep(300);
+      client.close();
+      expect(requests()).toBe(1);
+      expect(asked.some((one) => one.what === "POST /session/s1/window/rect")).toBe(false);
+    });
+  }
 
   test("twice, more than 3 s apart, does not end a script when it worked in between", async () => {
     const lost = () => Promise.reject(new LostAnswerError("lost"));
