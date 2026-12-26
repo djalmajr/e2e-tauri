@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 import { connect as connectTo, createServer, type Socket } from "node:net";
-import { BridgeError, BridgeTimeoutError, TauriBridgeClient } from "../src/bridge.ts";
+import { BridgeError, BridgeTimeoutError, LostAnswerError, ScriptRunner, TauriBridgeClient } from "../src/bridge.ts";
 import { connectPage } from "../src/connect.ts";
 import { tauri } from "../src/index.ts";
 import * as script from "../src/script.ts";
@@ -323,14 +323,14 @@ describe("a connection that fails", () => {
     expect(error.message).toMatch(/^the script started, and gave no answer: \/wdio\/eval got no answer: (ECONNREFUSED|Connection)/);
   });
 
-  /** The connections of the next requests fail with `code` before they open, while `fails` says so. */
+  /** Connections fail with `code` before they open, when `fails` says so of an attempt. */
   const closedWay = async (code: string, fails: (attempt: number) => boolean) => {
     const { port, window, asked } = startServer();
     const client = await connect(port);
     const { request } = http;
-    let attempts = 0;
+    const attempts: number[] = [];
     const spy = spyOn(http, "request").mockImplementation(((...args: Parameters<typeof request>) => {
-      if (!fails(++attempts)) return request(...args);
+      if (!fails(attempts.push(performance.now()))) return request(...args);
       const sent = Object.assign(new EventEmitter(), { end() {} });
       setTimeout(() => sent.emit("error", Object.assign(new Error(code), { code, syscall: "connect" })));
       return sent;
@@ -340,19 +340,17 @@ describe("a connection that fails", () => {
       client.close();
     };
     const evals = () => asked.filter(({ what }) => what === "POST /wdio/eval").length;
-    return { client, window, evals, attempts: () => attempts, end };
+    return { client, window, evals, attempts, end };
   };
 
   // Nothing was sent, so even a script is sent again.
   for (const code of ["ETIMEDOUT", "ECONNRESET", "ECONNABORTED", "EPIPE"]) {
     test(`with ${code} before it opens is made again, with a pause between two`, async () => {
-      const from = performance.now();
-      const way = await closedWay(code, () => performance.now() - from < 450);
+      const way = await closedWay(code, (attempt) => attempt < 4);
       expect(await way.client.evalJs(TAP)).toBe(1);
       way.end();
-      expect([way.window.taps, way.evals()]).toEqual([1, 1]);
-      expect(way.attempts()).toBeGreaterThan(2);
-      expect(way.attempts()).toBeLessThan(8);
+      expect([way.window.taps, way.evals(), way.attempts.length]).toEqual([1, 1, 4]);
+      expect(way.attempts[3]! - way.attempts[0]!).toBeGreaterThan(250);
     });
   }
 
@@ -362,7 +360,7 @@ describe("a connection that fails", () => {
     way.end();
     expect(error).not.toBeInstanceOf(BridgeTimeoutError);
     expect(error.message).toBe("script failed: /wdio/eval got no answer: ECONNREFUSED");
-    expect(way.attempts()).toBe(1);
+    expect(way.attempts.length).toBe(1);
   });
 
   for (const [when, limit, most] of [["its time is over", 300, 700], ["it keeps failing", 20_000, 4_000]] as const) {
@@ -380,14 +378,15 @@ describe("a connection that fails", () => {
   test("sends nothing after the time of the script is over, or after it was cancelled", async () => {
     // The connection opens again while it waits to try again.
     for (const cancelled of [false, true]) {
-      const way = await closedWay("ETIMEDOUT", (attempt) => attempt === 1);
       const run = new AbortController();
       const reason = new Error("the test ended");
-      const error = refusal(way.client.evalJs(TAP, cancelled ? 5_000 : 50, run.signal));
-      await Bun.sleep(40);
-      if (cancelled) run.abort(reason);
-      if (cancelled) expect(await error).toBe(reason);
-      else expect((await error).message).toBe("script failed: /wdio/eval got no answer: ETIMEDOUT");
+      const way = await closedWay("ETIMEDOUT", (attempt) => {
+        if (cancelled) run.abort(reason);
+        return attempt === 1;
+      });
+      const error = await refusal(way.client.evalJs(TAP, cancelled ? 5_000 : 50, run.signal));
+      if (cancelled) expect(error).toBe(reason);
+      else expect(error.message).toBe("script failed: /wdio/eval got no answer: ETIMEDOUT");
       await Bun.sleep(200);
       way.end();
       expect([way.window.taps, way.evals()]).toEqual([undefined, 0]);
@@ -403,6 +402,26 @@ describe("a connection that fails", () => {
     expect(performance.now() - from).toBeLessThan(4_500);
     expect(error).toBeInstanceOf(BridgeTimeoutError);
     expect(error.message).toMatch(/^the script started, and gave no answer: \/wdio\/eval got no answer: /);
+  });
+
+  test("twice, more than 3 s apart, does not end a script when it worked in between", async () => {
+    const lost = () => Promise.reject(new LostAnswerError("lost"));
+    const inBetween = {
+      "the page answers": () => Promise.resolve({ pending: true }),
+      "the page is busy": () => Promise.reject(new BridgeTimeoutError("busy")),
+    };
+    const ends = Object.entries(inBetween).map(async ([name, works]) => {
+      const answers = [
+        async () => ({ pending: true }), // It started.
+        lost,
+        () => Bun.sleep(3_200).then(works),
+        lost,
+        async () => ({ json: '"over"' }),
+      ];
+      const scripts = new ScriptRunner(() => answers.shift()!());
+      return [name, await scripts.run("later()", 20_000).catch((err: Error) => err.message)];
+    });
+    expect(await Promise.all(ends)).toEqual(Object.keys(inBetween).map((name) => [name, "over"]));
   });
 
   test("after a script started is not to blame for the page that loads later", async () => {

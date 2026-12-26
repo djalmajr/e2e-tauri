@@ -126,8 +126,11 @@ export class ScriptRunner {
       try {
         outcome = (await this.#ask(outcomeScript(id, waitMs), Math.min(left, REQUEST_MS))) as Outcome | null;
       } catch (err) {
-        // A page that was busy can be asked again.
-        if (err instanceof BridgeTimeoutError) continue;
+        if (err instanceof BridgeTimeoutError) {
+          // The page was busy, and can be asked again. The connection works.
+          failing = undefined;
+          continue;
+        }
         const { message } = err as Error;
         failing = { since: failing?.since ?? performance.now(), why: message };
         if (!(err instanceof LostAnswerError) || performance.now() - failing.since > FAILING_MS) {
