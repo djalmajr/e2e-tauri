@@ -32,3 +32,4 @@ surfaces:
 - **C8** An app with another title is never driven.
 - **C9** With `app`, an app whose bridge listens to other machines is refused.
 - **C10** `afterReady` runs on every fresh page: at the start, and after each restart or reset.
+- **C11** Over WebDriver, a connection that fails for a moment does not end a test, and no script runs twice or late because of it.

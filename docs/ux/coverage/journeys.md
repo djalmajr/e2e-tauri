@@ -35,6 +35,9 @@
 | C8 | test | unit | `tests/engine-reads.test.ts` | `after a refused init, observe throws INVALID_STATE instead of reading the refused bridge` |  |
 | C9 | test | unit | `tests/managed-app.test.ts` | `another host is refused, with the fix` |  |
 | C10 | test | unit | `tests/after-ready.test.ts` | `runs once on init and again after each restart and reset reload` |  |
+| C11 | test | unit | `tests/webdriver.test.ts` | `as it asks for the outcome of a script, and loses the ${lost}, asks again` |  |
+| C11 | test | unit | `tests/webdriver.test.ts` | `after a script that answers ${kind} ran gives its answer, and does not run it again` |  |
+| C11 | test | unit | `tests/webdriver.test.ts` | `sends nothing after the time of the script is over, or after it was cancelled` |  |
 
 ## understand-failure
 
