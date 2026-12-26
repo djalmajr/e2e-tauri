@@ -349,6 +349,16 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     didEdit(el);
     return isIn;
   }
+  // WebKit sends a 'beforeinput' of its own with a command, and the page has
+  // heard of the change already: an editor would make it twice.
+  function runCommand(el, command, value) {
+    var view = winOf(el);
+    function hush(event) { if (event.isTrusted) event.stopImmediatePropagation(); }
+    view.addEventListener('beforeinput', hush, true);
+    try { return docOf(el).execCommand(command, false, value) === true; }
+    catch (e) { return false; }
+    finally { view.removeEventListener('beforeinput', hush, true); }
+  }
   function insertInField(el, ch) {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       var start = (typeof el.selectionStart === 'number') ? el.selectionStart : el.value.length;
@@ -364,12 +374,48 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       try { el.selectionStart = el.selectionEnd = start + ch.length; } catch (e) {}
       return true;
     }
-    var ok = false;
-    try { ok = docOf(el).execCommand('insertText', false, ch); } catch (e) { ok = false; }
     // No DOM-surgery fallback (see the header): execCommand itself
     // replaces the current selection. Hand-deleting that selection
     // first removes whole editor line nodes when it spans lines.
-    return ok === true;
+    return runCommand(el, 'insertText', ch);
+  }
+  // The editor that an element is in, such as one of its lines. The focus, the
+  // keys and the cursor are the editor's.
+  function editorOf(el) {
+    while (el !== docOf(el).body && el.parentElement && el.parentElement.isContentEditable === true) el = el.parentElement;
+    return el;
+  }
+  // A page behind other windows does not have the focus, and an editor can refuse
+  // a selection then. Who types has the window in front: the page says that it
+  // has the focus for as long as this editor keeps it.
+  function focusEditor(el) {
+    function answerIn(doc) {
+      // The page can have an answer of its own.
+      var asked = doc.hasFocus.asked || doc.hasFocus;
+      doc.hasFocus = function () { return asked.call(doc) || focusedEl() === el; };
+      doc.hasFocus.asked = asked;
+    }
+    for (var doc = docOf(el), host; doc; doc = host && docOf(host)) {
+      answerIn(doc);
+      host = frameHostOf(doc);
+    }
+    moveFocus(el);
+  }
+  // The command 'selectAll' takes the whole editor, whatever the element.
+  function selectAllOf(el) {
+    var root = el.getRootNode();
+    (root.getSelection ? root : winOf(el)).getSelection().selectAllChildren(el);
+    // The webview says it only after this script, and an editor that keeps the
+    // selection by itself would delete, or replace, what it had before.
+    docOf(el).dispatchEvent(new (evOf(el, 'Event'))('selectionchange'));
+  }
+  // An empty line has a line break at most, and characters without width, which
+  // some editors keep there. To delete it would join it with the line before,
+  // which the whole of an editor does not have.
+  function hasSomethingToDelete(el) {
+    return !(editorOf(el) === el ? /^\\n?$/ : /^[\\u200b\\ufeff]*\\n?$/).test(el.innerText)
+      || !!el.querySelector('img,svg,canvas,video,audio,iframe,object,embed,hr,table,input,textarea,select,button,progress,meter,[contenteditable=false]')
+      || Array.from(el.querySelectorAll('*')).some(function (child) { return !!child.shadowRoot; });
   }
   // Whether it is empty now. A page can take the deletion over.
   function clearValue(el) {
@@ -386,8 +432,11 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     var cleared = false;
     try {
-      docOf(el).execCommand('selectAll', false, null);
-      cleared = docOf(el).execCommand('delete', false, null) === true;
+      selectAllOf(el);
+      // Blink says nothing before it deletes, and an editor that writes the
+      // page by itself puts back what it did not delete.
+      cleared = !hasSomethingToDelete(el) || !fireInput(editorOf(el), 'beforeinput', 'deleteContentBackward', null)
+        || runCommand(el, 'delete', null);
     } catch (e) { cleared = false; }
     // No direct textContent wipe either: on an editor-backed
     // contenteditable that removes the editor's own line nodes and the
@@ -501,10 +550,12 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   var leftToType = '';
   function typed() { return leftToType ? { ok: true, left: leftToType } : { ok: true }; }
   function typeText(el, text, replace) {
-    moveFocus(el);
+    var part = el;
+    if (isCEEl(el)) focusEditor(el = editorOf(el));
+    else moveFocus(el);
     var isFocused = focusedEl() === el;
     if (replace) {
-      if (!clearValue(el)) return false;
+      if (!clearValue(part)) return false;
       // Only a clear the editor took is announced; a refused
       // contenteditable clear already returned UNSUPPORTED_CAPABILITY
       // via the caller and fakes no input. With zero following
@@ -512,27 +563,36 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       if (isCEEl(el)) announceClear(el);
     }
     var chars = Array.from(text);
-    for (var i = 0; i < chars.length; i++) {
-      // The page can lock the field, as when a code is complete. It can also be
-      // for a moment, which no script of the page ends while this one runs.
-      if (!isEditable(el)) {
-        if (isFocused) {
-          leftToType = chars.slice(i).join('');
-          globalThis.__e2eTauriLocked = el;
+    var i = 0;
+    function typeNext() {
+      while (i < chars.length) {
+        // The page can lock the field, as when a code is complete. It can also be
+        // for a moment, which no script of the page ends while this one runs.
+        if (!isEditable(el)) {
+          if (isFocused) {
+            leftToType = chars.slice(i).join('');
+            globalThis.__e2eTauriLocked = el;
+          }
+          return true;
         }
-        return true;
+        if (!typeChar(el, chars[i++])) return false;
+        // The keys go where the page puts the focus, as in a code with one field
+        // for each digit. Where no text goes, the rest is lost.
+        var now = focusedEl();
+        if (isFocused && now !== el) {
+          if (!takesText(now)) return true;
+          el = now;
+          typedSoFar = null;
+        }
+        if (isCEEl(el)) return afterEditor(typeNext);
       }
-      if (!typeChar(el, chars[i])) return false;
-      // The keys go where the page puts the focus, as in a code with one field
-      // for each digit. Where no text goes, the rest is lost.
-      var now = focusedEl();
-      if (!isFocused || now === el) continue;
-      if (!takesText(now)) return true;
-      el = now;
-      typedSoFar = null;
+      return true;
     }
-    return true;
+    return replace && isCEEl(el) ? afterEditor(typeNext) : typeNext();
   }
+  // An editor can write what it was told only when the script that told it ends.
+  function afterEditor(next) { return Promise.resolve().then(next); }
+  function whenDone(result, next) { return result && result.then ? result.then(next) : next(result); }
   function pressModsOf(parsed) {
     var mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
     var list = (parsed && parsed.modifiers) || [];
@@ -1515,8 +1575,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       if (!takesText(target)) return { ok: true, left: action.text };
     }
     if (!isEditable(target)) return err('NOT_ACTIONABLE', 'keyboard.type: no editable element has focus (activeElement is ' + (target ? target.tagName : 'none') + ')');
-    if (!typeText(target, String(action.text || ''), !!action.replace)) return err('UNSUPPORTED_CAPABILITY', 'keyboard.type: text insertion into this contenteditable was refused by the editor (insertText failed)');
-    return typed();
+    return whenDone(typeText(target, String(action.text || ''), !!action.replace), function (isTyped) {
+      return isTyped ? typed() : err('UNSUPPORTED_CAPABILITY', 'keyboard.type: text insertion into this contenteditable was refused by the editor (insertText failed)');
+    });
   }
   if (kind === 'keyboard-press') {
     var kt = focusedEl() || document.body;
@@ -1555,13 +1616,17 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return { ok: true };
     case 'fill':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
-      if (!typeText(el, String(action.value == null ? '' : action.value), true)) return err('UNSUPPORTED_CAPABILITY', 'fill: text insertion into this contenteditable was refused by the editor (insertText failed)');
-      return typed();
+      // The cursor would go to the line after it.
+      if (isCEEl(el) && editorOf(el) !== el && !el.getBoundingClientRect().height) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' has no height, so the cursor cannot be in it');
+      return whenDone(typeText(el, String(action.value == null ? '' : action.value), true), function (isTyped) {
+        return isTyped ? typed() : err('UNSUPPORTED_CAPABILITY', 'fill: text insertion into this contenteditable was refused by the editor (insertText failed)');
+      });
     case 'clear':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
-      moveFocus(el);
+      if (isCEEl(el)) focusEditor(editorOf(el));
+      else moveFocus(el);
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
-      if (isCEEl(el)) announceClear(el);
+      if (isCEEl(el)) announceClear(editorOf(el));
       return { ok: true };
     case 'press': {
       var pressTarget = el;

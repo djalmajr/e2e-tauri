@@ -666,6 +666,60 @@ test("a tap in an editor puts the caret, and two select the word", async ({ scre
   expect(await text()).toBe("aaaa Y cccc");
 });
 
+test("fill and clear act on one line of an editor, and on the whole of it", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend",
+      '<div id="editor" contenteditable role="textbox" aria-label="Editor"><p>one</p><p>two</p><p data-testid="three">three</p>'
+      + '<div contenteditable="false">fixed <span contenteditable="true">inside</span></div><p>last</p></div>');
+    const editor = document.querySelector("#editor");
+    // An editor that keeps the selection by itself, as most do, and hears of it here.
+    window.heard = [];
+    // CodeMirror takes no selection while the page does not have the focus, as behind other windows.
+    document.addEventListener("selectionchange", () => { if (document.hasFocus()) window.selected = String(getSelection()); });
+    editor.addEventListener("input", (event) => { if (event.isTrusted) heard.push(event.inputType + ":" + window.selected); });
+    return "ready";
+  })()`);
+  const read = () => tauri.evalJs(`[...document.querySelectorAll("#editor p, #editor span")].map((line) => line.textContent).join("|")`);
+  await screen.getByText("one", { exact: true }).tap();
+  await screen.getByText("two", { exact: true }).fill("2");
+  expect(await read()).toBe("one|2|three|inside|last");
+  expect(await tauri.evalJs(`heard[0]`)).toBe("deleteContentBackward:two");
+  await expect(screen.getByRole("textbox", "Editor")).toBeFocused();
+  await screen.getByText("three", { exact: true }).clear();
+  expect(await read()).toBe("one|2||inside|last");
+  // To delete in an empty line would join it with the one before.
+  const empty = screen.getByTestId("three");
+  await empty.clear();
+  expect(await read()).toBe("one|2||inside|last");
+  await empty.fill("3");
+  expect(await read()).toBe("one|2|3|inside|last");
+  await screen.getByText("inside", { exact: true }).fill("in");
+  expect(await read()).toBe("one|2|3|in|last");
+  await screen.getByRole("textbox", "Editor").fill("all");
+  expect(await tauri.evalJs(`document.querySelector("#editor").textContent`)).toBe("all");
+});
+
+test("an editor that writes the page by itself gets the whole text", async ({ screen, tauri }) => {
+  // As Lexical and Slate do: it stops the webview, and writes when the script ends.
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend", '<div id="editor" contenteditable role="textbox" aria-label="Editor">old</div>');
+    const editor = document.querySelector("#editor");
+    editor.addEventListener("beforeinput", (event) => {
+      event.preventDefault();
+      const text = event.inputType === "insertText" ? editor.textContent + event.data : "";
+      queueMicrotask(() => { editor.textContent = text; });
+    });
+    return "ready";
+  })()`);
+  const editor = screen.getByRole("textbox", "Editor");
+  await editor.fill("new text");
+  await expect(editor).toHaveText("new text");
+  await tauri.press("!");
+  await expect(editor).toHaveText("new text!");
+  await editor.clear();
+  expect(await tauri.evalJs(`document.querySelector("#editor").textContent`)).toBe("");
+});
+
 test("a tap puts the caret in an editor of a web component too", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     const host = document.createElement("div");

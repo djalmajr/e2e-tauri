@@ -180,6 +180,17 @@ export interface FakeFrameDocumentLike extends FakeDocumentLike {
   execCommand: (command: string, _ui?: boolean, value?: unknown) => boolean;
 }
 
+/** Writes what a script selects, and that it says so, among the commands. */
+function keepSelection(doc: { defaultView?: unknown; execCommandCalls: Array<{ command: string; value: unknown }> }): void {
+  const add = (command: string, value: unknown) => doc.execCommandCalls.push({ command, value });
+  Object.assign(doc.defaultView as object, {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getSelection: () => ({ isCollapsed: true, selectAllChildren: (node: unknown) => add("selectAllChildren", node) }),
+  });
+  Object.assign(doc, { dispatchEvent: (event: FakeEvent) => add(event.type, null) > 0, hasFocus: () => true });
+}
+
 /** A same-origin frame document with its OWN window (distinct event
  *  constructors, `frameElement` set by `attachFrameDocument`) and its
  *  own recording `execCommand` — never the host document's. */
@@ -209,6 +220,7 @@ export function makeFakeFrameDocument(
   };
   documentElement.ownerDocument = doc;
   body.ownerDocument = doc;
+  keepSelection(doc);
   return doc;
 }
 
@@ -608,12 +620,31 @@ export class FakeEl {
     return false;
   }
 
-  /** Only `[attribute="value"]`. */
+  #innerText: { value: string | undefined } | undefined;
+
+  /** What was set, as `undefined` for an SVG, or all of its text: the fake draws nothing. */
+  get innerText(): string | undefined {
+    return this.#innerText ? this.#innerText.value : this.textContent;
+  }
+
+  set innerText(value: string | undefined) {
+    this.#innerText = { value };
+  }
+
+  /** Only `*`. */
+  querySelectorAll(): FakeEl[] {
+    return this.children.flatMap((child) => [child, ...child.querySelectorAll()]);
+  }
+
+  /** Only `[attribute="value"]`, tag names, and lists of them. */
   querySelector(selector: string): FakeEl | null {
-    const [, name, value] = /^\[([\w-]+)="(.*)"\]$/.exec(selector) ?? [];
-    if (name === undefined) throw new Error(`not modeled: ${selector}`);
+    const tests = selector.split(",").map((one) => {
+      const [, tag, name, value] = /^(?:(\w+)|\[([\w-]+)="?(.*?)"?\])$/.exec(one) ?? [];
+      if (tag === undefined && name === undefined) throw new Error(`not modeled: ${one}`);
+      return (el: FakeEl) => (tag ? el.tagName === tag.toUpperCase() : el.getAttribute(name!) === value);
+    });
     for (const child of this.children) {
-      const found = child.getAttribute(name) === value ? child : child.querySelector(selector);
+      const found = tests.some((matches) => matches(child)) ? child : child.querySelector(selector);
       if (found) return found;
     }
     return null;
@@ -779,6 +810,7 @@ export function installFakeDom(): FakeDomEnv {
     getComputedStyle: fakeGetComputedStyle,
   };
   document.defaultView = window;
+  keepSelection(document);
   documentElement.ownerDocument = body.ownerDocument = document;
   // Other suites in the same `bun test` process (happy-dom registrators)
   // may leave these globals as non-writable accessors, so install and

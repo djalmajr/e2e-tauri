@@ -275,6 +275,7 @@ afterReady: async ({ invoke }) => {
 - `tauri.emit` reaches every window of the app, as `app.emit` in Rust does.
 - `tauri.resize` sets the size of the window. On macOS the page can be a title bar shorter.
 - `tauri.press("Tab")` sends a key to whatever has the focus. `press` on a locator focuses that element first.
+- `fill` and `clear` on one line of an editor change only that line. On the editor itself, they change all of it.
 - `screen.tapAt({ x, y })` taps a point of the page, such as the area around a dialog. It does not scroll.
 - `app.screenshot(label)` keeps a picture of the page in the results of the test, and gives its path. The CLI takes one when a test fails, and `expect(screen).toHaveScreenshot()` compares one with a stored picture. The window can be behind others.
 - Password fields do not show in a screenshot, nor do an `iframe`, `object` or `embed` whose page the engine cannot read, such as one from another origin: they are hidden while it is taken. What a component keeps in a closed shadow root does show, because the engine cannot see it.
@@ -285,7 +286,7 @@ afterReady: async ({ invoke }) => {
 - One window per target, and one worker: tests share the app and run one after another.
 - Actions are events sent to the page, not system input. Keys whose effect cannot be reproduced faithfully are refused with `UNSUPPORTED_CAPABILITY` instead of doing something else.
 - `hover` and taps send pointer events but do not turn on CSS `:hover`, so what only a `:hover` rule shows stays hidden.
-- On macOS, and on Windows over the bridge, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works.
+- On macOS, and on Windows over the bridge, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works. After `fill` or `clear` in an editor, `document.hasFocus()` is `true` for as long as the editor keeps the focus.
 - A tap gives a button or a checkbox the focus on macOS too, where a person's click takes the focus from the field and does not give it to them.
 - The name of an element leaves out what only CSS writes, with `::before` or `::after`.
 - Video, native menus, dialogs and the title bar are out of reach.

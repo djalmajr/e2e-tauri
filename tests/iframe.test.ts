@@ -824,7 +824,7 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(inputs[0]?.constructor).toBe(guest.defaultView.InputEvent);
   });
 
-  test("fill on a contenteditable inside a frame clears and inserts through the frame document only", () => {
+  test("fill on a contenteditable inside a frame clears and inserts through the frame document only", async () => {
     const guest = makeFrameDoc();
     const editor = new FakeEl("div", env.log, {
       isContentEditable: true,
@@ -834,7 +834,7 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     editor.appendText("old");
     guest.body.append(editor);
     guestFrame(guest, env.document.body);
-    const result = evalInFakeDom<Record<string, unknown>>(
+    const result = await evalInFakeDom<Record<string, unknown>>(
       performScript({
         refId: "n9",
         action: { kind: "fill", value: "hi" } as never,
@@ -842,12 +842,42 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     );
     expect(result).toEqual({ ok: true });
     expect(guest.execCommandCalls).toEqual([
-      { command: "selectAll", value: null },
+      { command: "selectAllChildren", value: editor },
+      { command: "selectionchange", value: null },
       { command: "delete", value: null },
       { command: "insertText", value: "h" },
       { command: "insertText", value: "i" },
     ]);
     expect(env.document.execCommandCalls).toEqual([]);
+  });
+
+  test("in a frame that is all editable, the keys go to its body", async () => {
+    const guest = makeFrameDoc();
+    guest.body.isContentEditable = guest.documentElement.isContentEditable = true;
+    const line = new FakeEl("p", env.log, { isContentEditable: true, ownerDocument: guest }).stamp("n9");
+    line.appendText("old");
+    guest.body.append(line);
+    guestFrame(guest, env.document.body);
+    expect(await evalInFakeDom<unknown>(performScript({ refId: "n9", action: { kind: "fill", value: "hi" } as never }))).toEqual({ ok: true });
+    expect(guest.body.dispatched.filter((e) => e.type === "keydown")).toHaveLength(2);
+    expect(guest.documentElement.dispatched).toEqual([]);
+  });
+
+  test("the page around a frame has the focus too, while an editor of the frame keeps it", async () => {
+    const guest = makeFrameDoc();
+    for (const doc of [guest, env.document]) Object.assign(doc, { hasFocus: () => false });
+    const editor = new FakeEl("div", env.log, { isContentEditable: true, tabIndex: 0, ownerDocument: guest }).stamp("n9");
+    guest.body.append(editor);
+    const frame = guestFrame(guest, env.document.body);
+    // The browser gives the focus to the frame around it too.
+    editor.listeners.focus = [() => Object.assign(env.document, { activeElement: frame })];
+    const field = new FakeEl("input", env.log);
+    env.document.body.append(field);
+    const answers = () => [guest, env.document].map((doc) => (doc as unknown as { hasFocus(): boolean }).hasFocus());
+    await evalInFakeDom<unknown>(performScript({ refId: "n9", action: { kind: "fill", value: "hi" } as never }));
+    expect(answers()).toEqual([true, true]);
+    field.focus();
+    expect(answers()).toEqual([false, false]);
   });
 
   test("a refusing frame execCommand fails the fill; the host execCommand is never consulted", () => {
@@ -871,7 +901,8 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(editor.textContent).toBe("first line");
     expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
     expect(guest.execCommandCalls).toEqual([
-      { command: "selectAll", value: null },
+      { command: "selectAllChildren", value: editor },
+      { command: "selectionchange", value: null },
       { command: "delete", value: null },
     ]);
     expect(env.document.execCommandCalls).toEqual([]);
