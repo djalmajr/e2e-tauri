@@ -2105,6 +2105,65 @@ describe("clearing a field fires input after the clear", () => {
       expect([before.value, field.value]).toEqual(["9", "5"]);
     });
 
+    // Mutation captured: looking for the focus only before the page had its turn.
+    test("the keys follow the focus that the page moves once a script ends", async () => {
+      const heard: string[] = [];
+      const listenTo = (el: FakeEl, name: string) => {
+        el.listeners.keydown = [(event) => heard.push(name + (event as unknown as { key: string }).key)];
+        return el;
+      };
+      for (const [name, last] of [
+        ["editor", listenTo(editable(), "new ")],
+        ["field", listenTo(new FakeEl("input", env.log, { value: "" }), "new ")],
+        ["button", listenTo(new FakeEl("button", env.log), "new ")],
+      ] as const) {
+        heard.length = 0;
+        const first = listenTo(editable(), "old ");
+        first.listeners.input = [(event) => {
+          if ((event as unknown as { data: string }).data === "a") void Promise.resolve().then(() => last.focus());
+        }];
+        env.document.body.append(first);
+        env.document.body.append(last);
+        first.stamp("n1");
+        const fill = performScript({ refId: "n1", action: { kind: "fill", value: "abc" } as never });
+        expect(await evalInFakeDom<unknown>(fill)).toEqual({ ok: true });
+        // Where no text goes, the rest is lost.
+        expect([name, ...heard]).toEqual([name, "old a", ...(name === "button" ? [] : ["new b", "new c"])]);
+        first.stamp("n0");
+        env.document.body.textContent = "";
+      }
+    });
+
+    // Mutation captured: losing the rest when the focus is nowhere for a moment.
+    test("what is left is handed back when the page takes the focus away for a moment", async () => {
+      for (const [isLocked, isLater] of [[true, true], [true, false], [false, true], [false, false]]) {
+        // The page still has the editor: it is waited for, and not taken back.
+        const editor = Object.assign(editable(), { isConnected: true });
+        editor.listeners.input = [(event) => {
+          if ((event as unknown as { data: string }).data !== "a") return;
+          const leave = () => {
+            if (isLocked) editor.isContentEditable = false;
+            editor.blur();
+          };
+          if (isLater) void Promise.resolve().then(leave);
+          else leave();
+        }];
+        env.document.body.append(editor);
+        editor.stamp("n1");
+        const type = (action: object) => evalInFakeDom<unknown>(performScript({ refId: "n1", action: action as never }));
+        expect(await type({ kind: "fill", value: "abc" })).toEqual({ ok: true, left: "bc" });
+        const rest = { kind: "keyboard-type", text: "bc", isRest: true };
+        expect(await type(rest)).toEqual({ ok: true, left: "bc" });
+        editor.isContentEditable = true;
+        expect(await type(rest)).toEqual({ ok: true, left: "bc" });
+        editor.focus();
+        expect(await type(rest)).toEqual({ ok: true });
+        expect(env.document.execCommandCalls.filter(({ command }) => command === "insertText").map(({ value }) => value).slice(-3)).toEqual(["a", "b", "c"]);
+        editor.stamp("n0");
+        env.document.body.textContent = "";
+      }
+    });
+
     test("characters without width are deleted from the whole of an editor", async () => {
       for (const [text, commands] of [["\u200b", 1], ["\n", 0], ["", 0]] as const) {
         const editor = editable("div", text);
