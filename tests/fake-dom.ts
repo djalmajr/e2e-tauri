@@ -184,6 +184,8 @@ export interface FakeFrameDocumentLike extends FakeDocumentLike {
 function keepSelection(doc: { defaultView?: unknown; execCommandCalls: Array<{ command: string; value: unknown }> }): void {
   const add = (command: string, value: unknown) => doc.execCommandCalls.push({ command, value });
   Object.assign(doc.defaultView as object, {
+    addEventListener: () => {},
+    removeEventListener: () => {},
     getSelection: () => ({ isCollapsed: true, selectAllChildren: (node: unknown) => add("selectAllChildren", node) }),
   });
   Object.assign(doc, { dispatchEvent: (event: FakeEvent) => add(event.type, null) > 0 });

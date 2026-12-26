@@ -674,7 +674,8 @@ test("fill and clear act on one line of an editor, and on the whole of it", asyn
     const editor = document.querySelector("#editor");
     // An editor that keeps the selection by itself, as most do, and hears of it here.
     window.heard = [];
-    document.addEventListener("selectionchange", () => { window.selected = String(getSelection()); });
+    // CodeMirror takes no selection while the page does not have the focus, as behind other windows.
+    document.addEventListener("selectionchange", () => { if (document.hasFocus()) window.selected = String(getSelection()); });
     editor.addEventListener("input", (event) => { if (event.isTrusted) heard.push(event.inputType + ":" + window.selected); });
     return "ready";
   })()`);

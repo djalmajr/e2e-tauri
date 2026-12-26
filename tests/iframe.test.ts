@@ -863,6 +863,23 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(guest.documentElement.dispatched).toEqual([]);
   });
 
+  test("the page around a frame has the focus too, while an editor of the frame keeps it", async () => {
+    const guest = makeFrameDoc();
+    for (const doc of [guest, env.document]) Object.setPrototypeOf(doc, { hasFocus: () => false });
+    const editor = new FakeEl("div", env.log, { isContentEditable: true, tabIndex: 0, ownerDocument: guest }).stamp("n9");
+    guest.body.append(editor);
+    const frame = guestFrame(guest, env.document.body);
+    // The browser gives the focus to the frame around it too.
+    editor.listeners.focus = [() => Object.assign(env.document, { activeElement: frame })];
+    const field = new FakeEl("input", env.log);
+    env.document.body.append(field);
+    const answers = () => [guest, env.document].map((doc) => (doc as unknown as { hasFocus(): boolean }).hasFocus());
+    await evalInFakeDom<unknown>(performScript({ refId: "n9", action: { kind: "fill", value: "hi" } as never }));
+    expect(answers()).toEqual([true, true]);
+    field.focus();
+    expect(answers()).toEqual([false, false]);
+  });
+
   test("a refusing frame execCommand fails the fill; the host execCommand is never consulted", () => {
     const guest = makeFrameDoc();
     guest.execCommandResult = false;

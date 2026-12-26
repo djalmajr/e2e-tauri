@@ -349,6 +349,16 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     didEdit(el);
     return isIn;
   }
+  // WebKit sends a 'beforeinput' of its own with a command, and the page has
+  // heard of the change already: an editor would make it twice.
+  function runCommand(el, command, value) {
+    var view = winOf(el);
+    function hush(event) { if (event.isTrusted) event.stopImmediatePropagation(); }
+    view.addEventListener('beforeinput', hush, true);
+    try { return docOf(el).execCommand(command, false, value) === true; }
+    catch (e) { return false; }
+    finally { view.removeEventListener('beforeinput', hush, true); }
+  }
   function insertInField(el, ch) {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       var start = (typeof el.selectionStart === 'number') ? el.selectionStart : el.value.length;
@@ -364,18 +374,29 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       try { el.selectionStart = el.selectionEnd = start + ch.length; } catch (e) {}
       return true;
     }
-    var ok = false;
-    try { ok = docOf(el).execCommand('insertText', false, ch); } catch (e) { ok = false; }
     // No DOM-surgery fallback (see the header): execCommand itself
     // replaces the current selection. Hand-deleting that selection
     // first removes whole editor line nodes when it spans lines.
-    return ok === true;
+    return runCommand(el, 'insertText', ch);
   }
   // The editor that an element is in, such as one of its lines. The focus, the
   // keys and the cursor are the editor's.
   function editorOf(el) {
     while (el !== docOf(el).body && el.parentElement && el.parentElement.isContentEditable === true) el = el.parentElement;
     return el;
+  }
+  // A page behind other windows does not have the focus, and an editor can refuse
+  // a selection then. Who types has the window in front: the page says that it
+  // has the focus for as long as this editor keeps it.
+  function focusEditor(el) {
+    function answerIn(doc) {
+      doc.hasFocus = function () { return Object.getPrototypeOf(doc).hasFocus.call(doc) || focusedEl() === el; };
+    }
+    for (var doc = docOf(el), host; doc; doc = host && docOf(host)) {
+      answerIn(doc);
+      host = frameHostOf(doc);
+    }
+    moveFocus(el);
   }
   // The command 'selectAll' takes the whole editor, whatever the element.
   function selectAllOf(el) {
@@ -411,7 +432,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       // Blink says nothing before it deletes, and an editor that writes the
       // page by itself puts back what it did not delete.
       cleared = !hasSomethingToDelete(el) || !fireInput(editorOf(el), 'beforeinput', 'deleteContentBackward', null)
-        || docOf(el).execCommand('delete', false, null) === true;
+        || runCommand(el, 'delete', null);
     } catch (e) { cleared = false; }
     // No direct textContent wipe either: on an editor-backed
     // contenteditable that removes the editor's own line nodes and the
@@ -526,8 +547,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   function typed() { return leftToType ? { ok: true, left: leftToType } : { ok: true }; }
   function typeText(el, text, replace) {
     var part = el;
-    if (isCEEl(el)) el = editorOf(el);
-    moveFocus(el);
+    if (isCEEl(el)) focusEditor(el = editorOf(el));
+    else moveFocus(el);
     var isFocused = focusedEl() === el;
     if (replace) {
       if (!clearValue(part)) return false;
@@ -1598,7 +1619,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       });
     case 'clear':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
-      moveFocus(isCEEl(el) ? editorOf(el) : el);
+      if (isCEEl(el)) focusEditor(editorOf(el));
+      else moveFocus(el);
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
       if (isCEEl(el)) announceClear(editorOf(el));
       return { ok: true };

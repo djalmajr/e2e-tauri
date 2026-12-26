@@ -2029,6 +2029,57 @@ describe("clearing a field fires input after the clear", () => {
       expect(seen).toEqual(["c", "c written", "d", "d written"]);
     });
 
+    test("the editor hears of each change once, though the webview says it too", async () => {
+      const editor = editable();
+      env.document.body.append(editor);
+      type Listener = (event: object) => void;
+      const listening = new Set<Listener>();
+      const stopped: string[] = [];
+      const said = (command: string, isTrusted: boolean) => ({ isTrusted, stopImmediatePropagation: () => stopped.push(`${command} ${isTrusted}`) });
+      Object.assign(env.document.defaultView as object, {
+        addEventListener: (type: string, listener: Listener, capture: boolean) => type === "beforeinput" && capture && listening.add(listener),
+        removeEventListener: (type: string, listener: Listener, capture: boolean) => type === "beforeinput" && capture && listening.delete(listener),
+      });
+      let isBroken = false;
+      Object.assign(env.document, {
+        execCommand: (command: string) => {
+          for (const isTrusted of [true, false]) listening.forEach((listener) => listener(said(command, isTrusted)));
+          if (isBroken) throw new Error("no command");
+          return true;
+        },
+      });
+      expect(await actOn("fill", editor)).toEqual({ ok: true });
+      expect(stopped).toEqual(["delete true", "insertText true", "insertText true"]);
+      expect(listening.size).toBe(0);
+      isBroken = true;
+      expect(await actOn("clear", editor)).toMatchObject({ __e2eError: "UNSUPPORTED_CAPABILITY" });
+      expect(listening.size).toBe(0);
+    });
+
+    test("the page has the focus for as long as the editor keeps it", async () => {
+      let isInFront = false;
+      Object.setPrototypeOf(env.document, { hasFocus: () => isInFront });
+      const hasFocus = () => (env.document as unknown as { hasFocus(): boolean }).hasFocus();
+      const field = new FakeEl("input", env.log, { value: "old" });
+      const editor = editable();
+      const heard: boolean[] = [];
+      editor.listeners.focus = [() => heard.push(hasFocus())];
+      env.document.body.append(field);
+      env.document.body.append(editor);
+      expect(await actOn("fill", field)).toEqual({ ok: true });
+      expect(hasFocus()).toBe(false);
+      field.stamp("n0");
+      for (const kind of ["clear", "fill"] as const) {
+        expect(await actOn(kind, editor)).toEqual({ ok: true });
+        expect(hasFocus()).toBe(true);
+        field.focus();
+        expect(hasFocus()).toBe(false);
+      }
+      expect(heard).toEqual([true, true]);
+      isInFront = true;
+      expect(hasFocus()).toBe(true);
+    });
+
     test("the editor can be more than one level up", async () => {
       const editor = editable();
       const list = editable("ul", "");
