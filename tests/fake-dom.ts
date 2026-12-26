@@ -622,6 +622,11 @@ export class FakeEl {
     return this.textContent;
   }
 
+  /** Only `*`. */
+  querySelectorAll(): FakeEl[] {
+    return this.children.flatMap((child) => [child, ...child.querySelectorAll()]);
+  }
+
   /** Only `[attribute="value"]`, tag names, and lists of them. */
   querySelector(selector: string): FakeEl | null {
     const tests = selector.split(",").map((one) => {

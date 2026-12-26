@@ -698,6 +698,27 @@ test("fill and clear act on one line of an editor, and on the whole of it", asyn
   expect(await tauri.evalJs(`document.querySelector("#editor").textContent`)).toBe("all");
 });
 
+test("an editor that writes the page by itself gets the whole text", async ({ screen, tauri }) => {
+  // As Lexical and Slate do: it stops the webview, and writes when the script ends.
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend", '<div id="editor" contenteditable role="textbox" aria-label="Editor">old</div>');
+    const editor = document.querySelector("#editor");
+    editor.addEventListener("beforeinput", (event) => {
+      event.preventDefault();
+      const text = event.inputType === "insertText" ? editor.textContent + event.data : "";
+      queueMicrotask(() => { editor.textContent = text; });
+    });
+    return "ready";
+  })()`);
+  const editor = screen.getByRole("textbox", "Editor");
+  await editor.fill("new text");
+  await expect(editor).toHaveText("new text");
+  await tauri.press("!");
+  await expect(editor).toHaveText("new text!");
+  await editor.clear();
+  expect(await tauri.evalJs(`document.querySelector("#editor").textContent`)).toBe("");
+});
+
 test("a tap puts the caret in an editor of a web component too", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     const host = document.createElement("div");

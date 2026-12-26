@@ -267,14 +267,14 @@ describe("press defaults (executed in-page source)", () => {
     expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
   });
 
-  test("keyboard.type into an accepting contenteditable inserts and announces once per char", () => {
+  test("keyboard.type into an accepting contenteditable inserts and announces once per char", async () => {
     const editor = new FakeEl("div", env.log, {
       isContentEditable: true,
       tabIndex: 0,
     }).stamp("n1");
     env.document.body.append(editor);
     editor.focus();
-    const result = evalInFakeDom<Record<string, unknown>>(
+    const result = await evalInFakeDom<Record<string, unknown>>(
       performScript({
         refId: "root",
         action: { kind: "keyboard-type", text: "xy", replace: false } as never,
@@ -1891,14 +1891,14 @@ describe("clearing a field fires input after the clear", () => {
     expect(ta.dispatched.filter((e) => e.type === "input")).toHaveLength(1);
   });
 
-  test("fill('') on an accepting contenteditable clears via execCommand and announces input", () => {
+  test("fill('') on an accepting contenteditable clears via execCommand and announces input", async () => {
     const editor = new FakeEl("div", env.log, {
       isContentEditable: true,
       tabIndex: 0,
     }).stamp("n1");
     editor.appendText("old");
     env.document.body.append(editor);
-    expect(fillOn("n1", "")).toEqual({ ok: true });
+    expect(await fillOn("n1", "")).toEqual({ ok: true });
     expect(env.document.execCommandCalls).toEqual([
       { command: "selectAllChildren", value: editor },
       { command: "selectionchange", value: null },
@@ -1921,12 +1921,12 @@ describe("clearing a field fires input after the clear", () => {
     };
     const typesOf = (el: FakeEl, type: string) => el.dispatched.filter((e) => e.type === type);
 
-    test("fill replaces that part only, and the keys go to the editor", () => {
+    test("fill replaces that part only, and the keys go to the editor", async () => {
       const editor = editable();
       const line = editable("p");
       env.document.body.append(editor);
       editor.append(line);
-      expect(actOn("fill", line)).toEqual({ ok: true });
+      expect(await actOn("fill", line)).toEqual({ ok: true });
       expect(env.document.execCommandCalls).toEqual([
         { command: "selectAllChildren", value: line },
         { command: "selectionchange", value: null },
@@ -1940,12 +1940,12 @@ describe("clearing a field fires input after the clear", () => {
       expect(line.dispatched).toEqual([]);
     });
 
-    test("clear empties that part only, and the editor hears of it", () => {
+    test("clear empties that part only, and the editor hears of it", async () => {
       const editor = editable();
       const line = editable("p");
       env.document.body.append(editor);
       editor.append(line);
-      expect(actOn("clear", line)).toEqual({ ok: true });
+      expect(await actOn("clear", line)).toEqual({ ok: true });
       expect(env.document.execCommandCalls).toEqual([
         { command: "selectAllChildren", value: line },
         { command: "selectionchange", value: null },
@@ -1956,84 +1956,133 @@ describe("clearing a field fires input after the clear", () => {
       expect(line.dispatched).toEqual([]);
     });
 
-    test("a part that is empty has nothing to delete, which would join it with the one before", () => {
-      const commandsOf = (kind: "fill" | "clear", text: string, child?: FakeEl) => {
+    test("a part that is empty has nothing to delete, which would join it with the one before", async () => {
+      const commandsOf = async (kind: "fill" | "clear", text: string, child?: FakeEl) => {
         const editor = editable();
         const line = editable("p", text);
         if (child) line.append(child);
         env.document.body.append(editor);
         editor.append(line);
         env.document.execCommandCalls.length = 0;
-        expect(actOn(kind, line)).toEqual({ ok: true });
+        expect(await actOn(kind, line)).toEqual({ ok: true });
         env.document.body.textContent = "";
         return env.document.execCommandCalls.slice(2).map(({ command }) => command);
       };
       const typed = ["insertText", "insertText"];
-      for (const text of ["", "\n"]) {
-        expect(commandsOf("fill", text)).toEqual(typed);
-        expect(commandsOf("clear", text)).toEqual([]);
+      // Some editors keep a character without width in an empty line.
+      for (const text of ["", "\n", "\ufeff\n", "\u200b"]) {
+        expect(await commandsOf("fill", text)).toEqual(typed);
+        expect(await commandsOf("clear", text)).toEqual([]);
       }
       // Two lines, a space that is kept, or something without text.
-      for (const text of ["\n\n", "\u00a0"]) expect(commandsOf("fill", text)).toEqual(["delete", ...typed]);
-      expect(commandsOf("clear", "", new FakeEl("img", env.log))).toEqual(["delete"]);
+      for (const text of ["\n\n", "\u00a0"]) expect(await commandsOf("fill", text)).toEqual(["delete", ...typed]);
+      const drawn = new FakeEl("my-drawing", env.log);
+      drawn.appendToShadow(new FakeEl("p", env.log));
+      for (const thing of [new FakeEl("img", env.log), new FakeEl("progress", env.log), drawn]) expect(await commandsOf("clear", "", thing)).toEqual(["delete"]);
       const fixed = new FakeEl("span", env.log, { attrs: { contenteditable: "false" } });
-      expect(commandsOf("clear", "", fixed)).toEqual(["delete"]);
+      expect(await commandsOf("clear", "", fixed)).toEqual(["delete"]);
     });
 
-    test("the editor can be more than one level up", () => {
+    test("fill is refused on a line without height, where no cursor can be", async () => {
+      const editor = editable();
+      const line = new FakeEl("p", env.log, { isContentEditable: true, rect: { x: 0, y: 0, width: 10, height: 0 } });
+      env.document.body.append(editor);
+      editor.append(line);
+      expect(await actOn("fill", line)).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+      expect(env.document.execCommandCalls).toEqual([]);
+      expect(await actOn("clear", line)).toEqual({ ok: true });
+      // The whole of an empty editor can have none, and takes the cursor.
+      const whole = new FakeEl("div", env.log, { isContentEditable: true, tabIndex: 0, rect: { x: 0, y: 0, width: 10, height: 0 } });
+      editor.stamp("n0");
+      line.stamp("n0");
+      env.document.body.append(whole);
+      expect(await actOn("fill", whole)).toEqual({ ok: true });
+    });
+
+    test("an editor that deletes by itself is told, and nothing else is deleted", async () => {
+      const editor = editable();
+      env.document.body.append(editor);
+      const heard: unknown[] = [];
+      editor.listeners.beforeinput = [(event) => {
+        heard.push(event.inputType);
+        if (event.inputType === "deleteContentBackward") event.preventDefault();
+      }];
+      expect(await actOn("fill", editor)).toEqual({ ok: true });
+      expect(heard).toEqual(["deleteContentBackward", "insertText", "insertText"]);
+      expect(env.document.execCommandCalls.map(({ command }) => command)).toEqual(["selectAllChildren", "selectionchange", "insertText", "insertText"]);
+    });
+
+    test("an editor writes each change before the next key", async () => {
+      const editor = editable();
+      env.document.body.append(editor);
+      const seen: string[] = [];
+      editor.listeners.beforeinput = [(event) => {
+        const what = String(event.data ?? "delete");
+        seen.push(what);
+        queueMicrotask(() => seen.push(`${what} written`));
+      }];
+      await actOn("fill", editor);
+      expect(seen).toEqual(["delete", "delete written", "a", "a written", "b", "b written"]);
+      seen.length = 0;
+      editor.focus();
+      await evalInFakeDom(performScript({ refId: "root", action: { kind: "keyboard-type", text: "cd" } as never }));
+      expect(seen).toEqual(["c", "c written", "d", "d written"]);
+    });
+
+    test("the editor can be more than one level up", async () => {
       const editor = editable();
       const list = editable("ul", "");
       const item = editable("li");
       env.document.body.append(editor);
       editor.append(list);
       list.append(item);
-      expect(actOn("fill", item)).toEqual({ ok: true });
+      expect(await actOn("fill", item)).toEqual({ ok: true });
       expect(typesOf(editor, "keydown")).toHaveLength(2);
       expect(list.dispatched).toEqual([]);
     });
 
-    test("a field inside an editor keeps its own keys", () => {
+    test("a field inside an editor keeps its own keys", async () => {
       const editor = editable();
       const field = new FakeEl("input", env.log, { isContentEditable: true, value: "old" });
       env.document.body.append(editor);
       editor.append(field);
-      expect(actOn("fill", field)).toEqual({ ok: true });
+      expect(await actOn("fill", field)).toEqual({ ok: true });
       expect(field.value).toBe("ab");
       expect(typesOf(field, "keydown")).toHaveLength(2);
       Object.assign(env.document, { activeElement: null });
-      expect(actOn("clear", field)).toEqual({ ok: true });
+      expect(await actOn("clear", field)).toEqual({ ok: true });
       expect(field.value).toBe("");
       expect(env.document.activeElement).toBe(field);
       expect(editor.dispatched).toEqual([]);
       expect(env.document.execCommandCalls).toEqual([]);
     });
 
-    test("an editable part inside a fixed one is an editor of its own", () => {
+    test("an editable part inside a fixed one is an editor of its own", async () => {
       const outer = editable();
       const fixed = new FakeEl("div", env.log);
       const inner = editable();
       env.document.body.append(outer);
       outer.append(fixed);
       fixed.append(inner);
-      expect(actOn("fill", inner)).toEqual({ ok: true });
+      expect(await actOn("fill", inner)).toEqual({ ok: true });
       expect(env.document.execCommandCalls[0]).toEqual({ command: "selectAllChildren", value: inner });
       expect(env.document.activeElement).toBe(inner);
       expect(typesOf(inner, "keydown")).toHaveLength(2);
       expect(outer.dispatched).toEqual([]);
     });
 
-    test("in a page that is all editable, the editor is the body", () => {
+    test("in a page that is all editable, the editor is the body", async () => {
       const { body, documentElement } = env.document;
       body.isContentEditable = documentElement.isContentEditable = true;
       const line = editable("p");
       body.append(line);
-      expect(actOn("fill", line)).toEqual({ ok: true });
+      expect(await actOn("fill", line)).toEqual({ ok: true });
       expect(typesOf(body, "keydown")).toHaveLength(2);
       expect(documentElement.dispatched).toEqual([]);
     });
 
     for (const hasOwn of [false, true]) {
-      test(`in a web component, the selection is that of its ${hasOwn ? "root" : "window, when the root has none"}`, () => {
+      test(`in a web component, the selection is that of its ${hasOwn ? "root" : "window, when the root has none"}`, async () => {
         const host = new FakeEl("div", env.log);
         env.document.body.append(host);
         const editor = editable();
@@ -2043,7 +2092,7 @@ describe("clearing a field fires input after the clear", () => {
         const own: unknown[] = [];
         const root = editor.getRootNode() as unknown as Record<string, unknown>;
         if (hasOwn) root.getSelection = () => ({ selectAllChildren: (node: unknown) => own.push(node) });
-        actOn("clear", line);
+        await actOn("clear", line);
         expect(own.map((node) => node === line)).toEqual(hasOwn ? [true] : []);
         expect(env.document.execCommandCalls.map(({ command }) => command)).toEqual([...(hasOwn ? [] : ["selectAllChildren"]), "selectionchange", "delete"]);
       });

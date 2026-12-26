@@ -824,7 +824,7 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(inputs[0]?.constructor).toBe(guest.defaultView.InputEvent);
   });
 
-  test("fill on a contenteditable inside a frame clears and inserts through the frame document only", () => {
+  test("fill on a contenteditable inside a frame clears and inserts through the frame document only", async () => {
     const guest = makeFrameDoc();
     const editor = new FakeEl("div", env.log, {
       isContentEditable: true,
@@ -834,7 +834,7 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     editor.appendText("old");
     guest.body.append(editor);
     guestFrame(guest, env.document.body);
-    const result = evalInFakeDom<Record<string, unknown>>(
+    const result = await evalInFakeDom<Record<string, unknown>>(
       performScript({
         refId: "n9",
         action: { kind: "fill", value: "hi" } as never,
@@ -851,14 +851,14 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(env.document.execCommandCalls).toEqual([]);
   });
 
-  test("in a frame that is all editable, the keys go to its body", () => {
+  test("in a frame that is all editable, the keys go to its body", async () => {
     const guest = makeFrameDoc();
     guest.body.isContentEditable = guest.documentElement.isContentEditable = true;
     const line = new FakeEl("p", env.log, { isContentEditable: true, ownerDocument: guest }).stamp("n9");
     line.appendText("old");
     guest.body.append(line);
     guestFrame(guest, env.document.body);
-    expect(evalInFakeDom<unknown>(performScript({ refId: "n9", action: { kind: "fill", value: "hi" } as never }))).toEqual({ ok: true });
+    expect(await evalInFakeDom<unknown>(performScript({ refId: "n9", action: { kind: "fill", value: "hi" } as never }))).toEqual({ ok: true });
     expect(guest.body.dispatched.filter((e) => e.type === "keydown")).toHaveLength(2);
     expect(guest.documentElement.dispatched).toEqual([]);
   });
