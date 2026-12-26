@@ -26,10 +26,10 @@ surfaces:
 - **C2** With `launch`, your command opens the app, and the end sends it SIGTERM, for it to close the app. On Windows, the end closes it with everything it started.
 - **C3** In `attach`, the storage is clear before the first test, and the app stays open after the last.
 - **C4** With `app` and a port in use, nothing is built or opened, and the message names the port.
-- **C5** Ctrl-C in the middle of a run closes the app and what it started.
-- **C6** Closing the terminal in the middle of a run closes the app and what it started.
+- **C5** Ctrl-C in the middle of a run closes the app and what it started. With `launch` on macOS and Linux, your command is told, and closes the app.
+- **C6** Closing the terminal in the middle of a run closes the app and what it started. With `launch` on macOS and Linux, your command is told, and closes the app.
 - **C7** In any order of opening, cancelling, interrupting and ending, nothing that the engine opened is left running, and the port is free.
 - **C8** An app with another title is never driven.
 - **C9** With `app`, an app whose bridge listens to other machines is refused.
 - **C10** `afterReady` runs on every fresh page: at the start, and after each restart or reset.
-- **C11** Over WebDriver, a connection that fails for a moment does not end a test, and no script runs twice or late because of it.
+- **C11** Over WebDriver, a connection that fails for a moment is tried again. No script runs twice or late because of it, and one that may not have arrived is an error that says so.
