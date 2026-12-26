@@ -669,7 +669,7 @@ test("a tap in an editor puts the caret, and two select the word", async ({ scre
 test("fill and clear act on one line of an editor, and on the whole of it", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     document.body.insertAdjacentHTML("beforeend",
-      '<div id="editor" contenteditable role="textbox" aria-label="Editor"><p>one</p><p>two</p><p>three</p>'
+      '<div id="editor" contenteditable role="textbox" aria-label="Editor"><p>one</p><p>two</p><p data-testid="three">three</p>'
       + '<div contenteditable="false">fixed <span contenteditable="true">inside</span></div><p>last</p></div>');
     const editor = document.querySelector("#editor");
     // An editor that keeps the selection by itself, as most do, and hears of it here.
@@ -686,8 +686,14 @@ test("fill and clear act on one line of an editor, and on the whole of it", asyn
   await expect(screen.getByRole("textbox", "Editor")).toBeFocused();
   await screen.getByText("three", { exact: true }).clear();
   expect(await read()).toBe("one|2||inside|last");
+  // To delete in an empty line would join it with the one before.
+  const empty = screen.getByTestId("three");
+  await empty.clear();
+  expect(await read()).toBe("one|2||inside|last");
+  await empty.fill("3");
+  expect(await read()).toBe("one|2|3|inside|last");
   await screen.getByText("inside", { exact: true }).fill("in");
-  expect(await read()).toBe("one|2||in|last");
+  expect(await read()).toBe("one|2|3|in|last");
   await screen.getByRole("textbox", "Editor").fill("all");
   expect(await tauri.evalJs(`document.querySelector("#editor").textContent`)).toBe("all");
 });

@@ -385,6 +385,11 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     // selection by itself would delete, or replace, what it had before.
     docOf(el).dispatchEvent(new (evOf(el, 'Event'))('selectionchange'));
   }
+  // An empty line has a line break at most. To delete it would join the line
+  // with the one before.
+  function hasSomethingToDelete(el) {
+    return !/^\\n?$/.test(el.innerText) || !!el.querySelector('img,svg,canvas,video,audio,iframe,object,embed,hr,table,input,textarea,select,button,[contenteditable=false]');
+  }
   // Whether it is empty now. A page can take the deletion over.
   function clearValue(el) {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -401,7 +406,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var cleared = false;
     try {
       selectAllOf(el);
-      cleared = docOf(el).execCommand('delete', false, null) === true;
+      cleared = !hasSomethingToDelete(el) || docOf(el).execCommand('delete', false, null) === true;
     } catch (e) { cleared = false; }
     // No direct textContent wipe either: on an editor-backed
     // contenteditable that removes the editor's own line nodes and the

@@ -618,12 +618,19 @@ export class FakeEl {
     return false;
   }
 
-  /** Only `[attribute="value"]`. */
+  get innerText(): string {
+    return this.textContent;
+  }
+
+  /** Only `[attribute="value"]`, tag names, and lists of them. */
   querySelector(selector: string): FakeEl | null {
-    const [, name, value] = /^\[([\w-]+)="(.*)"\]$/.exec(selector) ?? [];
-    if (name === undefined) throw new Error(`not modeled: ${selector}`);
+    const tests = selector.split(",").map((one) => {
+      const [, tag, name, value] = /^(?:(\w+)|\[([\w-]+)="?(.*?)"?\])$/.exec(one) ?? [];
+      if (tag === undefined && name === undefined) throw new Error(`not modeled: ${one}`);
+      return (el: FakeEl) => (tag ? el.tagName === tag.toUpperCase() : el.getAttribute(name!) === value);
+    });
     for (const child of this.children) {
-      const found = child.getAttribute(name) === value ? child : child.querySelector(selector);
+      const found = tests.some((matches) => matches(child)) ? child : child.querySelector(selector);
       if (found) return found;
     }
     return null;
