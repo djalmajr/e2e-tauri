@@ -37,6 +37,10 @@ type Mode =
 
 let server: ReturnType<typeof Bun.serve> | null = null;
 
+/** The script as the engine wrote it, inside what the client adds. */
+const ownScript = (sent: string) =>
+  /\}\)\((?:async )?\(\) => \{ (?:return \(([^]*)\n\); |([^]*)\n)\}, "[-\w]+"\); \}\)\(\)$/.exec(sent)?.slice(1).find((text) => text !== undefined) ?? sent;
+
 const READER_MARKER = "__e2eTauriNextId";
 
 function startFakeBridge(mode: Mode): {
@@ -64,11 +68,17 @@ function startFakeBridge(mode: Mode): {
           command: string;
           args?: { script?: string };
         };
-        const script = msg.args?.script ?? "";
+        const script = ownScript(msg.args?.script ?? "");
         const reply = (data: unknown) =>
-          ws.send(JSON.stringify({ id: msg.id, success: true, data }));
+          ws.send(
+            JSON.stringify({
+              id: msg.id,
+              success: true,
+              data: msg.command === "execute_js" ? { json: JSON.stringify(data) } : data,
+            }),
+          );
         const fail = (error: string) =>
-          reply({ __mcp_error__: error });
+          ws.send(JSON.stringify({ id: msg.id, success: true, data: { __mcp_error__: error } }));
         if (msg.command === "list_windows") {
           state.windowCalls += 1;
           if (
@@ -405,7 +415,7 @@ describe("locate/observe timeout classification", () => {
       2_000,
     );
     const slowErr = await slowClient
-      .evalJs("reader __e2eTauriNextId", 200)
+      .evalJs("reader.__e2eTauriNextId", 200)
       .catch((e: unknown) => e);
     expect(slowErr).toBeInstanceOf(BridgeTimeoutError);
     slowClient.close();
@@ -418,7 +428,7 @@ describe("locate/observe timeout classification", () => {
       2_000,
     );
     const pageErr = await wordyClient
-      .evalJs("reader __e2eTauriNextId", 2_000)
+      .evalJs("reader.__e2eTauriNextId", 2_000)
       .catch((e: unknown) => e);
     expect(pageErr).toBeInstanceOf(BridgeError);
     expect(pageErr).not.toBeInstanceOf(BridgeTimeoutError);

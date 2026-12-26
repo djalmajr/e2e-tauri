@@ -31,11 +31,14 @@ async function pageThatScrolls(
     websocket: {
       message(ws, raw) {
         const { id, command, args } = JSON.parse(String(raw));
-        const reply = (data: unknown) => ws.send(JSON.stringify({ id, success: true, data }));
+        const reply = (value: unknown) => {
+          const data = command === "execute_js" ? { json: JSON.stringify(value) } : value;
+          ws.send(JSON.stringify({ id, success: true, data }));
+        };
         const script: string = args?.script ?? "";
         if (command === "list_windows") {
           reply([{ label: "main", title: "Sample App (e2e)" }]);
-        } else if (script === SCROLL_HEARD_SOURCE) {
+        } else if (script.includes(SCROLL_HEARD_SOURCE)) {
           const heard = onAsk(++asked);
           if (heard === true) steps.push("heard");
           if (heard !== "silence") reply(heard);

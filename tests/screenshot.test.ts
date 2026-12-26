@@ -84,8 +84,13 @@ const plugins = {
           const reply = (body: object) => ws.send(JSON.stringify({ id, ...body }));
           if (command === "list_windows") return void reply({ success: true, data: [WINDOW] });
           if (command === "execute_js") {
-            const value = answer(args.script);
-            return void reply(value === NO_ANSWER ? { success: false, error: value } : { success: true, data: value });
+            const own = [HIDE_SCRIPT, SHOW_SCRIPT].find((one) => args.script.includes(one)) ?? args.script;
+            const value = answer(own);
+            return void reply(
+              value === NO_ANSWER
+                ? { success: false, error: value }
+                : { success: true, data: { json: JSON.stringify(value) } },
+            );
           }
           page.asked.push("screenshot");
           expect([command, args]).toEqual(["capture_native_screenshot", { format: "png", windowLabel: "main" }]);

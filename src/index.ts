@@ -30,6 +30,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { HIDE_SCRIPT, SHOW_SCRIPT } from "./screenshot.ts";
+import { expressionError } from "./script.ts";
 import {
   parsePressKey,
   performScript,
@@ -138,12 +139,12 @@ const within = (bounds: Bounds, limitMs: number): Bounds => ({
 });
 
 /** What bounds a single step. */
-type Budget = Pick<OperationContext, "timeoutMs"> | undefined;
+type Budget = Partial<Pick<OperationContext, "timeoutMs" | "signal">> | undefined;
 
 /** The rest of an operation, for its next step. */
-const leftOf = ({ deadline }: Bounds): Budget => {
+const leftOf = ({ signal, deadline }: Bounds): Budget => {
   const timeoutMs = deadline - Date.now();
-  if (timeoutMs > 0) return { timeoutMs };
+  if (timeoutMs > 0) return { timeoutMs, signal };
   throw new EngineError(
     "OPERATION_TIMEOUT",
     "tauri engine: no time left in the operation budget",
@@ -177,6 +178,18 @@ const cancellable = async <T>(
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
+};
+
+/** The time of the CLI for one operation, when it gives none. */
+const TEST_SCRIPT_MS = 30_000;
+
+/** A script of the test: it has the time of one operation, and ends with the attempt. */
+const inTest = async (
+  context: EngineFixtureContext,
+  run: (timeoutMs: number, signal: AbortSignal) => Promise<unknown>,
+): Promise<unknown> => {
+  const { timeoutMs, signal } = context.operation();
+  return cancellable(signal, () => run(timeoutMs > 0 ? timeoutMs : TEST_SCRIPT_MS, signal));
 };
 
 /** A directory name no earlier run took, two in one millisecond included. */
@@ -249,14 +262,15 @@ export function tauri(
       | "ACTION_MAY_HAVE_COMMITTED"
       | "OPERATION_TIMEOUT" = "ENGINE_FAILURE",
   ): Promise<unknown> => {
-    const budget = context?.timeoutMs;
-    const timeoutMs =
-      budget !== undefined && budget > 0
-        ? Math.min(budget, 4_500)
-        : 4_500;
+    const { timeoutMs, signal } = context ?? {};
     try {
-      return await requireClient().evalJs(script, timeoutMs);
+      return await requireClient().evalJs(
+        script,
+        timeoutMs !== undefined && timeoutMs > 0 && timeoutMs < Infinity ? timeoutMs : 4_500,
+        signal,
+      );
     } catch (err) {
+      if (!(err instanceof BridgeTimeoutError)) throwIfCancelled(signal);
       if (err instanceof EngineError) throw err;
       const message = (err as Error).message;
       // Structured signal only: BridgeTimeoutError is raised solely by
@@ -266,7 +280,7 @@ export function tauri(
         if (timeoutCode === "OPERATION_TIMEOUT") {
           throw new EngineError(
             "OPERATION_TIMEOUT",
-            `tauri page read timed out after ${timeoutMs}ms: ${message}`,
+            `tauri page read timed out: ${message}`,
             { retryable: false, cause: err },
           );
         }
@@ -299,7 +313,7 @@ export function tauri(
     cancellable(bounds.signal, async () => {
       const left = bounds.deadline - Date.now();
       if (left <= 0) throw new Error("no time left in the operation budget");
-      return requireClient().evalJs(script, Math.min(limitMs, left));
+      return requireClient().evalJs(script, Math.min(limitMs, left), bounds.signal);
     });
 
   /** `evalWithin`, asked again while a busy page gives no answer. */
@@ -315,7 +329,7 @@ export function tauri(
   };
 
   /**
-   * The answer to a read. One request is cut at 4.5 s, the bridge's limit,
+   * The answer to a read. Its request is cut at 4.5 s, the bridge's limit,
    * which a busy page can exceed. A read changes nothing, so it is sent again
    * while the operation has time.
    */
@@ -387,9 +401,8 @@ export function tauri(
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const mark = `window.__e2eTauriPageMark = ${JSON.stringify(token)}; ${afterMark}`;
     const marking = within(bounds, MARK_MS);
-    // The bridge's execute_js does not reliably return the script's
-    // completion value, so confirm the mark by reading it back. A page that
-    // was loading by itself can take the place of the one that was marked.
+    // A page that was loading by itself can take the place of the one that was
+    // marked, so confirm the mark by reading it back.
     for (;;) {
       const readBack = await markAndReadBack(mark, bounds);
       if (readBack === token) break;
@@ -404,7 +417,6 @@ export function tauri(
     }
     try {
       // Marked once more: that page can come just now, and is not the fresh one.
-      // One expression, or the bridge returns before the reload.
       await evalWithin(`(() => { ${mark} return ${reopenScript(openedAt)}; })()`, bounds, 4_500);
     } catch {
       // A reload dispatch can interrupt its own script_result round-trip;
@@ -497,6 +509,8 @@ export function tauri(
     const controller = new AbortController();
     const onAbort = () => controller.abort(signal?.reason);
     signal?.addEventListener("abort", onAbort, { once: true });
+    const hookDeadline = Date.now() + timeoutMs;
+    const left = () => Math.max(1, hookDeadline - Date.now());
     const timer = setTimeout(
       () => controller.abort(new Error(`did not finish within ${timeoutMs}ms`)),
       timeoutMs,
@@ -515,8 +529,8 @@ export function tauri(
     });
     const running = (async () =>
       hook({
-        evalJs: async (script) => page().evalJs(script),
-        invoke: async (command, args = {}) => page().invoke(command, args),
+        evalJs: async (script) => page().evalJs(script, left(), controller.signal),
+        invoke: async (command, args = {}) => page().invoke(command, args, left(), controller.signal),
         signal: controller.signal,
       }))();
     const textOf = (err: unknown) =>
@@ -773,6 +787,10 @@ export function tauri(
     async init(info) {
       client?.close();
       client = null;
+      const problem = expressionError(resolved.ready);
+      if (problem !== undefined) {
+        throw new EngineError("INVALID_STATE", `tauri engine: ready has a ${problem}`, { retryable: false });
+      }
       const deadline = Date.now() + resolved.readyTimeoutMs;
       let lastError = "";
       let connected: PageClient | null = null;
@@ -1054,13 +1072,10 @@ export function tauri(
         context.fixture(
           "tauri",
           {
-            evalJs: async (script: string) => {
-              return requireClient().evalJs(script);
-            },
-            invoke: async (
-              command: string,
-              args: Record<string, unknown> = {},
-            ) => requireClient().invoke(command, args),
+            evalJs: (script: string) =>
+              inTest(context, (timeoutMs, signal) => requireClient().evalJs(script, timeoutMs, signal)),
+            invoke: (command: string, args: Record<string, unknown> = {}) =>
+              inTest(context, (timeoutMs, signal) => requireClient().invoke(command, args, timeoutMs, signal)),
             emit: async (event: string, payload: unknown = null) =>
               requireClient().emit(event, payload),
             press: async (key: string) => pressFocused(key),

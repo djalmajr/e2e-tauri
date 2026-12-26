@@ -145,7 +145,7 @@ An app that cannot move to Tauri 2.13 can use [`tauri-plugin-mcp-bridge`](https:
   The plugin listens on every network interface unless you set `bind_address`. With the `app` option, the engine refuses to test an app that does.
 - Add `"mcp-bridge:default"` to the permissions in your capability file, and set `"withGlobalTauri": true` under `app` in `tauri.conf.json`.
 
-What is different over the bridge: after a script that gives no answer, the next one can wait up to 5 seconds. On Linux and Windows, the answer of a script or an action that sends its own page away can be lost, which fails the test although it happened. On Windows, a page behind other windows does not see itself as focused. On macOS, a screenshot brings a window that is fully covered to the front, unless the app runs with `TAURI_MCP_NO_FOREGROUND=1`.
+What is different over the bridge: it runs one script at a time, so one that keeps the page busy holds the next. One that waits for a promise only holds it for a moment. On Linux and Windows, the answer of a script or an action that sends its own page away can be lost, which fails the test although it happened. On Windows, a page behind other windows does not see itself as focused. On macOS, a screenshot brings a window that is fully covered to the front, unless the app runs with `TAURI_MCP_NO_FOREGROUND=1`.
 
 If your app has the bridge for something else, such as an AI assistant, and WebDriver for the tests, register the bridge only when `TAURI_WEBDRIVER_PORT` is not set. In a test run, both would want the same port.
 
@@ -279,7 +279,9 @@ afterReady: async ({ invoke }) => {
 - `screen.tapAt({ x, y })` taps a point of the page, such as the area around a dialog. It does not scroll.
 - `app.screenshot(label)` keeps a picture of the page in the results of the test, and gives its path. The CLI takes one when a test fails, and `expect(screen).toHaveScreenshot()` compares one with a stored picture. The window can be behind others.
 - Password fields do not show in a screenshot, nor do an `iframe`, `object` or `embed` whose page the engine cannot read, such as one from another origin: they are hidden while it is taken. What a component keeps in a closed shadow root does show, because the engine cannot see it.
-- `evalJs` returns the value of a script that is one expression. Wrap one that has a `;` inside, or it may return `null` without an error: `evalJs("(() => { const n = 1; return n; })()")`.
+- `evalJs` gives the value of a script that is one expression. One with more than that gives what it returns, or `null`: `evalJs("const n = 1; return n;")`.
+- A script that waits for a promise, and a command of `invoke`, can take as long as the `actionTimeout` of the CLI, which is 30 seconds unless you change it. In `afterReady`, it can take what is left of `readyTimeoutMs`. The page has to stay free meanwhile: one that is busy for 4.5 seconds as a script starts fails it.
+- A script with a syntax error fails before it reaches the page, and the message says the line.
 
 ## Limits
 

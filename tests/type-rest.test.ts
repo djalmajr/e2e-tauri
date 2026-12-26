@@ -26,7 +26,10 @@ async function typing(answers: (string | undefined)[], lockedFor?: string, refus
     websocket: {
       message(ws, raw) {
         const { id, command, args } = JSON.parse(String(raw));
-        const reply = (data: unknown) => ws.send(JSON.stringify({ id, success: true, data }));
+        const reply = (value: unknown) => {
+          const data = command === "execute_js" ? { json: JSON.stringify(value) } : value;
+          ws.send(JSON.stringify({ id, success: true, data }));
+        };
         const script: string = args?.script ?? "";
         const action = /"action":(\{[^}]*\})/.exec(script)?.[1];
         if (command === "list_windows") {

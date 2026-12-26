@@ -76,7 +76,7 @@ function startFakeBridge(mode: Mode): ServerHandle {
             return;
           }
           ws.send(
-            JSON.stringify({ id: msg.id, success: true, data: "object" }),
+            JSON.stringify({ id: msg.id, success: true, data: { json: '"object"' } }),
           );
           return;
         }
@@ -132,7 +132,7 @@ describe("TauriBridgeClient against a fake bridge (ephemeral port)", () => {
     await client.invoke("list_notes");
     await client.resize(620, 540);
     client.close();
-    expect(fake.args[1]).toEqual({ script: "1", windowLabel: "settings" });
+    expect(fake.args[1]).toEqual({ script: expect.stringContaining("return (1"), windowLabel: "settings" });
     expect(fake.args[2]).toMatchObject({ windowLabel: "settings" });
     expect(fake.args[3]).toEqual({ width: 620, height: 540, logical: true, windowId: "settings" });
   });

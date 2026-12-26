@@ -108,6 +108,34 @@ test("scripts sent together each get their own answer", async ({ tauri }) => {
   expect(answers.map((answer) => (answer as [number])[0])).toEqual(numbers);
 });
 
+test("a script can wait for longer than one request, and holds nothing", async ({ tauri }) => {
+  const from = Date.now();
+  const waiting = tauri.evalJs(`new Promise((done) => setTimeout(done, 6_000, "over"))`);
+  expect(Array.isArray(await tauri.invoke("list_notes"))).toBe(true);
+  expect(await tauri.evalJs("1 + 1")).toBe(2);
+  expect(Date.now() - from).toBeLessThan(4_000);
+  expect(await waiting).toBe("over");
+  // Nor does it leave something behind that holds the next one.
+  const after = Date.now();
+  expect(await tauri.evalJs("2 + 2")).toBe(4);
+  expect(Date.now() - after).toBeLessThan(2_000);
+});
+
+test("a script that fails after a while says its error", async ({ tauri }) => {
+  const error = await tauri
+    .evalJs(`new Promise((_, fail) => setTimeout(() => fail(new Error("too bad")), 5_000))`)
+    .catch((err: Error) => err);
+  expect((error as Error).message).toContain("too bad");
+});
+
+test("a script with a syntax error fails at once, and says the line", async ({ tauri }) => {
+  const from = Date.now();
+  const error = await tauri.evalJs("const n = 1;\nn +* 2;").catch((err: Error) => err);
+  expect(Date.now() - from).toBeLessThan(1_000);
+  expect((error as Error).message).toContain("line 2");
+  expect((error as Error).message).toContain("n +* 2;");
+});
+
 test("a screenshot shows the page, and nothing of a password", async ({ app, tauri }) => {
   const picture = async (label: string) => readFileSync(await app.screenshot(label));
   // Four places: the page, a component, a frame, and a frame of another origin.

@@ -4,9 +4,8 @@
  * window and sets the time limit in each request. The engine makes its actions
  * by script, so it uses none of the element commands.
  */
-import { randomUUID } from "node:crypto";
 import { request } from "node:http";
-import { BridgeError, BridgeTimeoutError, type TauriBridgeClient } from "./bridge.ts";
+import { BridgeError, BridgeTimeoutError, ScriptRunner, type TauriBridgeClient } from "./bridge.ts";
 import type { BridgeWindowInfo } from "./options.ts";
 
 /** What the engine asks of the app, whatever plugin it has. */
@@ -19,78 +18,12 @@ export type PageClient = Pick<
 const ANSWER_GRACE_MS = 500;
 /** The server itself waits 10 s for the window. */
 const SESSION_MS = 11_000;
-/** Outcomes the page keeps after it gave them. */
-const KEPT_RUNS = 200;
 
-const parses = (body: string): boolean => {
-  try {
-    new Function(body);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-/**
- * The script as a function. As over the bridge, an expression gives its value,
- * and statements none. Only one that waits is `async`: the others give their
- * value at once.
- */
-export function scriptFunction(script: string): string {
-  const open = /\bawait\b/.test(script) ? "async () => {" : "() => {";
-  const expression = `${open} return (${script.trim().replace(/;+$/, "")}\n); }`;
-  return parses(`return ${expression}`) ? expression : `${open} ${script}\n}`;
-}
-
-/** What the page says of a script. `lost`: it knows nothing of it. */
-type Outcome = { json: string } | { failed: string } | { pending: true } | { lost: true };
-
-const PAGE_SOURCE = `
-  const runs = window.__e2eTauriRuns || (window.__e2eTauriRuns = { byId: new Map(), given: [] });
-  const give = (id, outcome) => {
-    runs.given.push(id);
-    if (runs.given.length > ${KEPT_RUNS}) runs.byId.delete(runs.given.shift());
-    done({ ok: true, value: outcome });
-  };`;
-
-/**
- * Runs a script, and answers before it returns to the page: with the outcome,
- * or, for one that waits, that it has started. On macOS the plugin sends a
- * script again when WebKit loses the answer, also to the next page. An answer
- * given this soon is on its way before the page can go, so a script that comes
- * again did not run, unless this page knows it.
- */
-export function startScript(script: string, id: string): string {
-  return `const __e2eTauriScript = ${scriptFunction(script)};
-((script, id, done) => {${PAGE_SOURCE}
-  const valueOf = (value) => ({ json: JSON.stringify(value) || "null" });
-  const errorOf = (error) => ({ failed: String((error && error.message) || error) });
-  let run = runs.byId.get(id);
-  if (!run) {
-    run = {};
-    runs.byId.set(id, run);
-    try {
-      const value = script();
-      if (value && typeof value.then === "function") {
-        run.waiting = Promise.resolve(value).then(valueOf).catch(errorOf);
-      } else {
-        run.outcome = valueOf(value);
-      }
-    } catch (error) {
-      run.outcome = errorOf(error);
-    }
-  }
-  if (run.outcome) give(id, run.outcome); else done({ ok: true, value: { pending: true } });
-})(__e2eTauriScript, ${JSON.stringify(id)}, arguments[arguments.length - 1]);`;
-}
-
-/** Waits for a script that has started. It can be asked twice. */
-export function outcomeScript(id: string): string {
-  return `((id, done) => {${PAGE_SOURCE}
-  const run = runs.byId.get(id);
-  if (run) run.waiting.then((outcome) => give(id, outcome)); else done({ ok: true, value: { lost: true } });
-})(${JSON.stringify(id)}, arguments[arguments.length - 1]);`;
-}
+/** The script that answers the server with what `expression` gives, at once unless it is a promise. */
+export const answering = (expression: string): string => `((value, done) => {
+  const answer = (value) => done({ ok: true, value });
+  if (typeof value.then === "function") value.then(answer); else answer(value);
+})(${expression}, arguments[arguments.length - 1]);`;
 
 /**
  * One request, over a connection of its own. Not with `fetch`: on macOS, that of
@@ -139,6 +72,19 @@ export class WebDriverClient implements PageClient {
   readonly windowLabel: string;
   readonly #base: string;
   readonly #stop = new AbortController();
+  readonly #scripts = new ScriptRunner((expression, timeoutMs) =>
+    this.#ask(
+      "POST",
+      "/wdio/eval",
+      {
+        script: answering(expression),
+        window_label: this.windowLabel,
+        timeout_ms: timeoutMs,
+        element_refs: false,
+      },
+      timeoutMs + ANSWER_GRACE_MS,
+    ),
+  );
   #session: string | null = null;
 
   private constructor(base: string, windowLabel: string) {
@@ -243,47 +189,9 @@ export class WebDriverClient implements PageClient {
     return labels.map((label) => (label === this.windowLabel ? { label, title } : { label }));
   }
 
-  async evalJs(script: string, timeoutMs = 4_500): Promise<unknown> {
-    const deadline = performance.now() + timeoutMs;
-    const id = randomUUID();
-    let outcome: Outcome;
-    try {
-      outcome = await this.#run(startScript(script, id), timeoutMs);
-    } catch (err) {
-      if (err instanceof BridgeTimeoutError) throw err;
-      throw new BridgeError(`script failed: ${(err as Error).message}`);
-    }
-    if ("pending" in outcome) outcome = await this.#outcomeOf(id, deadline);
-    if ("json" in outcome) return JSON.parse(outcome.json);
-    throw new BridgeError(`script failed: ${"failed" in outcome ? outcome.failed : "no outcome"}`);
-  }
-
-  /** It has started: without its outcome, nobody knows what it did. */
-  async #outcomeOf(id: string, deadline: number): Promise<Outcome> {
-    let reason = "another page loaded";
-    try {
-      const left = Math.max(1, Math.ceil(deadline - performance.now()));
-      const outcome = await this.#run(outcomeScript(id), left);
-      if (!("lost" in outcome)) return outcome;
-    } catch (err) {
-      if (err instanceof BridgeTimeoutError) throw err;
-      reason = (err as Error).message;
-    }
-    throw new BridgeTimeoutError(`the script started, and gave no answer: ${reason}`);
-  }
-
-  async #run(script: string, timeoutMs: number): Promise<Outcome> {
-    return (await this.#ask(
-      "POST",
-      "/wdio/eval",
-      {
-        script,
-        window_label: this.windowLabel,
-        timeout_ms: timeoutMs,
-        element_refs: false,
-      },
-      timeoutMs + ANSWER_GRACE_MS,
-    )) as Outcome;
+  /** `timeoutMs` is for the whole script, also when it waits. */
+  async evalJs(script: string, timeoutMs = 4_500, signal?: AbortSignal): Promise<unknown> {
+    return this.#scripts.run(script, timeoutMs, signal);
   }
 
   /** Invoke a Tauri command from inside the webview. */
@@ -291,14 +199,16 @@ export class WebDriverClient implements PageClient {
     command: string,
     args: Record<string, unknown> = {},
     timeoutMs = 4_500,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     try {
       return await this.evalJs(
         `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
         timeoutMs,
+        signal,
       );
     } catch (err) {
-      if (err instanceof BridgeTimeoutError) throw err;
+      if (err instanceof BridgeTimeoutError || signal?.aborted) throw err;
       throw new BridgeError(`tauri invoke ${command} failed: ${(err as Error).message}`);
     }
   }

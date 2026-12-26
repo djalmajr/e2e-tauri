@@ -1,0 +1,121 @@
+/** What both clients send to the page to run a script once, and what it answers. */
+import { Script } from "node:vm";
+
+/** Outcomes the page keeps after it gave them. */
+const KEPT_RUNS = 200;
+
+/** What the page says of a script. `lost`: it knows nothing of it. */
+export type Outcome = { json: string } | { failed: string } | { pending: true } | { lost: true };
+
+const openOf = (script: string) => (/\bawait\b/.test(script) ? "async () => {" : "() => {");
+const asExpression = (script: string) => `${openOf(script)} return (${script}\n); }`;
+const asStatements = (script: string) => `${openOf(script)} ${script}\n}`;
+
+interface Problem {
+  readonly line: number;
+  readonly message: string;
+}
+
+/** `text` has the script in it from its first line on, so the lines are the same. */
+function problemOf(text: string): Problem | undefined {
+  try {
+    new Script(`(${text})`, { filename: "script" });
+    return undefined;
+  } catch (err) {
+    const { message, stack } = err as Error;
+    return { line: Number(/^script:(\d+)/.exec(stack ?? "")?.[1] ?? 1), message };
+  }
+}
+
+function describe({ line, message }: Problem, script: string): string {
+  const lines = script.trimEnd().split("\n");
+  // What is missing at the end is noticed after it, in what the client adds.
+  const at = Math.min(line, lines.length);
+  return `syntax error in line ${at} of the script: ${message}\n  ${lines[at - 1]!.trim().slice(0, 200)}`;
+}
+
+const withoutEnd = (script: string) => script.trimEnd().replace(/;+$/, "");
+
+/**
+ * The script as a function: an expression gives its value, and statements what
+ * they `return`. Only one that waits is `async`: the others give their value at
+ * once.
+ */
+export function scriptFunction(script: string): string {
+  const expression = asExpression(withoutEnd(script));
+  return problemOf(expression) ? asStatements(script) : expression;
+}
+
+/** Why the script cannot run, or `undefined`. */
+export function syntaxError(script: string): string | undefined {
+  const statements = problemOf(asStatements(script));
+  if (!statements) return undefined;
+  const expression = problemOf(asExpression(withoutEnd(script)));
+  if (!expression) return undefined;
+  // The wrong one of the two stops early, as at the `:` of an object.
+  return describe(expression.line > statements.line ? expression : statements, script);
+}
+
+/** The same, for one that can only be an expression. */
+export function expressionError(script: string): string | undefined {
+  const problem = problemOf(asExpression(script));
+  return problem && describe(problem, script);
+}
+
+const PAGE_SOURCE = `
+  const runs = window.__e2eTauriRuns || (window.__e2eTauriRuns = { byId: new Map(), given: [] });
+  const give = (id, outcome) => {
+    runs.given.push(id);
+    if (runs.given.length > ${KEPT_RUNS}) runs.byId.delete(runs.given.shift());
+    return outcome;
+  };`;
+
+/**
+ * An expression that runs a script and gives its outcome or, for one that
+ * waits, that it has started. It never gives a promise: the answer has to leave
+ * before the page can go. On macOS the WebDriver plugin sends a script again
+ * when WebKit loses the answer, also to the next page. So one that comes again
+ * did not run, unless this page knows it.
+ */
+export function startScript(script: string, id: string): string {
+  return `((script, id) => {${PAGE_SOURCE}
+  const valueOf = (value) => ({ json: JSON.stringify(value) || "null" });
+  const errorOf = (error) => {
+    try {
+      const text = (error && error.message) || (typeof error === "object" && JSON.stringify(error)) || error;
+      return { failed: String(text) };
+    } catch (e) {
+      return { failed: "an error that has no text" };
+    }
+  };
+  let run = runs.byId.get(id);
+  if (!run) {
+    run = {};
+    runs.byId.set(id, run);
+    try {
+      const value = script();
+      if (value && typeof value.then === "function") {
+        run.waiting = Promise.resolve(value).then(valueOf).catch(errorOf);
+      } else {
+        run.outcome = valueOf(value);
+      }
+    } catch (error) {
+      run.outcome = errorOf(error);
+    }
+  }
+  return run.outcome ? give(id, run.outcome) : { pending: true };
+})(${scriptFunction(script)}, ${JSON.stringify(id)})`;
+}
+
+/**
+ * An expression that gives the outcome of a script that has started, or
+ * `pending` after `waitMs`. It can be asked again.
+ */
+export function outcomeScript(id: string, waitMs: number): string {
+  return `((id) => {${PAGE_SOURCE}
+  const run = runs.byId.get(id);
+  if (!run) return { lost: true };
+  const later = new Promise((done) => setTimeout(done, ${waitMs}, { pending: true }));
+  return Promise.race([run.waiting, later]).then((outcome) => (outcome.pending ? outcome : give(id, outcome)));
+})(${JSON.stringify(id)})`;
+}
