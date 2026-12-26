@@ -371,6 +371,20 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     // first removes whole editor line nodes when it spans lines.
     return ok === true;
   }
+  // The editor that an element is in, such as one of its lines. The focus, the
+  // keys and the cursor are the editor's.
+  function editorOf(el) {
+    while (el !== docOf(el).body && el.parentElement && el.parentElement.isContentEditable === true) el = el.parentElement;
+    return el;
+  }
+  // The command 'selectAll' takes the whole editor, whatever the element.
+  function selectAllOf(el) {
+    var root = el.getRootNode();
+    (root.getSelection ? root : winOf(el)).getSelection().selectAllChildren(el);
+    // The webview says it only after this script, and an editor that keeps the
+    // selection by itself would delete, or replace, what it had before.
+    docOf(el).dispatchEvent(new (evOf(el, 'Event'))('selectionchange'));
+  }
   // Whether it is empty now. A page can take the deletion over.
   function clearValue(el) {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -386,7 +400,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     var cleared = false;
     try {
-      docOf(el).execCommand('selectAll', false, null);
+      selectAllOf(el);
       cleared = docOf(el).execCommand('delete', false, null) === true;
     } catch (e) { cleared = false; }
     // No direct textContent wipe either: on an editor-backed
@@ -501,10 +515,12 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   var leftToType = '';
   function typed() { return leftToType ? { ok: true, left: leftToType } : { ok: true }; }
   function typeText(el, text, replace) {
+    var part = el;
+    if (isCEEl(el)) el = editorOf(el);
     moveFocus(el);
     var isFocused = focusedEl() === el;
     if (replace) {
-      if (!clearValue(el)) return false;
+      if (!clearValue(part)) return false;
       // Only a clear the editor took is announced; a refused
       // contenteditable clear already returned UNSUPPORTED_CAPABILITY
       // via the caller and fakes no input. With zero following
@@ -1559,9 +1575,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return typed();
     case 'clear':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
-      moveFocus(el);
+      moveFocus(isCEEl(el) ? editorOf(el) : el);
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
-      if (isCEEl(el)) announceClear(el);
+      if (isCEEl(el)) announceClear(editorOf(el));
       return { ok: true };
     case 'press': {
       var pressTarget = el;

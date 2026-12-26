@@ -180,6 +180,15 @@ export interface FakeFrameDocumentLike extends FakeDocumentLike {
   execCommand: (command: string, _ui?: boolean, value?: unknown) => boolean;
 }
 
+/** Writes what a script selects, and that it says so, among the commands. */
+function keepSelection(doc: { defaultView?: unknown; execCommandCalls: Array<{ command: string; value: unknown }> }): void {
+  const add = (command: string, value: unknown) => doc.execCommandCalls.push({ command, value });
+  Object.assign(doc.defaultView as object, {
+    getSelection: () => ({ isCollapsed: true, selectAllChildren: (node: unknown) => add("selectAllChildren", node) }),
+  });
+  Object.assign(doc, { dispatchEvent: (event: FakeEvent) => add(event.type, null) > 0 });
+}
+
 /** A same-origin frame document with its OWN window (distinct event
  *  constructors, `frameElement` set by `attachFrameDocument`) and its
  *  own recording `execCommand` — never the host document's. */
@@ -209,6 +218,7 @@ export function makeFakeFrameDocument(
   };
   documentElement.ownerDocument = doc;
   body.ownerDocument = doc;
+  keepSelection(doc);
   return doc;
 }
 
@@ -779,6 +789,7 @@ export function installFakeDom(): FakeDomEnv {
     getComputedStyle: fakeGetComputedStyle,
   };
   document.defaultView = window;
+  keepSelection(document);
   documentElement.ownerDocument = body.ownerDocument = document;
   // Other suites in the same `bun test` process (happy-dom registrators)
   // may leave these globals as non-writable accessors, so install and

@@ -666,6 +666,32 @@ test("a tap in an editor puts the caret, and two select the word", async ({ scre
   expect(await text()).toBe("aaaa Y cccc");
 });
 
+test("fill and clear act on one line of an editor, and on the whole of it", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend",
+      '<div id="editor" contenteditable role="textbox" aria-label="Editor"><p>one</p><p>two</p><p>three</p>'
+      + '<div contenteditable="false">fixed <span contenteditable="true">inside</span></div><p>last</p></div>');
+    const editor = document.querySelector("#editor");
+    // An editor that keeps the selection by itself, as most do, and hears of it here.
+    window.heard = [];
+    document.addEventListener("selectionchange", () => { window.selected = String(getSelection()); });
+    editor.addEventListener("input", (event) => { if (event.isTrusted) heard.push(event.inputType + ":" + window.selected); });
+    return "ready";
+  })()`);
+  const read = () => tauri.evalJs(`[...document.querySelectorAll("#editor p, #editor span")].map((line) => line.textContent).join("|")`);
+  await screen.getByText("one", { exact: true }).tap();
+  await screen.getByText("two", { exact: true }).fill("2");
+  expect(await read()).toBe("one|2|three|inside|last");
+  expect(await tauri.evalJs(`heard[0]`)).toBe("deleteContentBackward:two");
+  await expect(screen.getByRole("textbox", "Editor")).toBeFocused();
+  await screen.getByText("three", { exact: true }).clear();
+  expect(await read()).toBe("one|2||inside|last");
+  await screen.getByText("inside", { exact: true }).fill("in");
+  expect(await read()).toBe("one|2||in|last");
+  await screen.getByRole("textbox", "Editor").fill("all");
+  expect(await tauri.evalJs(`document.querySelector("#editor").textContent`)).toBe("all");
+});
+
 test("a tap puts the caret in an editor of a web component too", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     const host = document.createElement("div");

@@ -842,7 +842,8 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     );
     expect(result).toEqual({ ok: true });
     expect(guest.execCommandCalls).toEqual([
-      { command: "selectAll", value: null },
+      { command: "selectAllChildren", value: editor },
+      { command: "selectionchange", value: null },
       { command: "delete", value: null },
       { command: "insertText", value: "h" },
       { command: "insertText", value: "i" },
@@ -871,7 +872,8 @@ describe("own-window dispatch, own-document execCommand, cross-boundary Tab", ()
     expect(editor.textContent).toBe("first line");
     expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
     expect(guest.execCommandCalls).toEqual([
-      { command: "selectAll", value: null },
+      { command: "selectAllChildren", value: editor },
+      { command: "selectionchange", value: null },
       { command: "delete", value: null },
     ]);
     expect(env.document.execCommandCalls).toEqual([]);

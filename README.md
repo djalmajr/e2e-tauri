@@ -275,6 +275,7 @@ afterReady: async ({ invoke }) => {
 - `tauri.emit` reaches every window of the app, as `app.emit` in Rust does.
 - `tauri.resize` sets the size of the window. On macOS the page can be a title bar shorter.
 - `tauri.press("Tab")` sends a key to whatever has the focus. `press` on a locator focuses that element first.
+- `fill` and `clear` on one line of an editor change only that line. On the editor itself, they change all of it.
 - `screen.tapAt({ x, y })` taps a point of the page, such as the area around a dialog. It does not scroll.
 - `app.screenshot(label)` keeps a picture of the page in the results of the test, and gives its path. The CLI takes one when a test fails, and `expect(screen).toHaveScreenshot()` compares one with a stored picture. The window can be behind others.
 - Password fields do not show in a screenshot, nor do an `iframe`, `object` or `embed` whose page the engine cannot read, such as one from another origin: they are hidden while it is taken. What a component keeps in a closed shadow root does show, because the engine cannot see it.

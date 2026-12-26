@@ -1900,12 +1900,98 @@ describe("clearing a field fires input after the clear", () => {
     env.document.body.append(editor);
     expect(fillOn("n1", "")).toEqual({ ok: true });
     expect(env.document.execCommandCalls).toEqual([
-      { command: "selectAll", value: null },
+      { command: "selectAllChildren", value: editor },
+      { command: "selectionchange", value: null },
       { command: "delete", value: null },
     ]);
     const inputs = editor.dispatched.filter((e) => e.type === "input");
     expect(inputs).toHaveLength(1);
     expect(inputs[0]?.inputType).toBe("deleteContentBackward");
+  });
+
+  describe("on a part of an editor", () => {
+    const actOn = (kind: "fill" | "clear", part: FakeEl) =>
+      evalInFakeDom<Record<string, unknown>>(
+        performScript({ refId: part.stamp("n1") && "n1", action: (kind === "fill" ? { kind, value: "ab" } : { kind }) as never }),
+      );
+    const editable = (tag = "div") => new FakeEl(tag, env.log, { isContentEditable: true, tabIndex: tag === "div" ? 0 : undefined });
+    const typesOf = (el: FakeEl, type: string) => el.dispatched.filter((e) => e.type === type);
+
+    test("fill replaces that part only, and the keys go to the editor", () => {
+      const editor = editable();
+      const line = editable("p");
+      env.document.body.append(editor);
+      editor.append(line);
+      expect(actOn("fill", line)).toEqual({ ok: true });
+      expect(env.document.execCommandCalls).toEqual([
+        { command: "selectAllChildren", value: line },
+        { command: "selectionchange", value: null },
+        { command: "delete", value: null },
+        { command: "insertText", value: "a" },
+        { command: "insertText", value: "b" },
+      ]);
+      expect(env.document.activeElement).toBe(editor);
+      expect(typesOf(editor, "keydown")).toHaveLength(2);
+      expect(typesOf(editor, "input")).toHaveLength(3);
+      expect(line.dispatched).toEqual([]);
+    });
+
+    test("clear empties that part only, and the editor hears of it", () => {
+      const editor = editable();
+      const line = editable("p");
+      env.document.body.append(editor);
+      editor.append(line);
+      expect(actOn("clear", line)).toEqual({ ok: true });
+      expect(env.document.execCommandCalls).toEqual([
+        { command: "selectAllChildren", value: line },
+        { command: "selectionchange", value: null },
+        { command: "delete", value: null },
+      ]);
+      expect(env.document.activeElement).toBe(editor);
+      expect(typesOf(editor, "input").map((e) => e.inputType)).toEqual(["deleteContentBackward"]);
+      expect(line.dispatched).toEqual([]);
+    });
+
+    test("an editable part inside a fixed one is an editor of its own", () => {
+      const outer = editable();
+      const fixed = new FakeEl("div", env.log);
+      const inner = editable();
+      env.document.body.append(outer);
+      outer.append(fixed);
+      fixed.append(inner);
+      expect(actOn("fill", inner)).toEqual({ ok: true });
+      expect(env.document.execCommandCalls[0]).toEqual({ command: "selectAllChildren", value: inner });
+      expect(env.document.activeElement).toBe(inner);
+      expect(typesOf(inner, "keydown")).toHaveLength(2);
+      expect(outer.dispatched).toEqual([]);
+    });
+
+    test("in a page that is all editable, the editor is the body", () => {
+      const { body, documentElement } = env.document;
+      body.isContentEditable = documentElement.isContentEditable = true;
+      const line = editable("p");
+      body.append(line);
+      expect(actOn("fill", line)).toEqual({ ok: true });
+      expect(typesOf(body, "keydown")).toHaveLength(2);
+      expect(documentElement.dispatched).toEqual([]);
+    });
+
+    for (const hasOwn of [false, true]) {
+      test(`in a web component, the selection is that of its ${hasOwn ? "root" : "window, when the root has none"}`, () => {
+        const host = new FakeEl("div", env.log);
+        env.document.body.append(host);
+        const editor = editable();
+        const line = editable("p");
+        editor.append(line);
+        host.appendToShadow(editor);
+        const own: unknown[] = [];
+        const root = editor.getRootNode() as unknown as Record<string, unknown>;
+        if (hasOwn) root.getSelection = () => ({ selectAllChildren: (node: unknown) => own.push(node) });
+        actOn("clear", line);
+        expect(own.map((node) => node === line)).toEqual(hasOwn ? [true] : []);
+        expect(env.document.execCommandCalls.map(({ command }) => command)).toEqual([...(hasOwn ? [] : ["selectAllChildren"]), "selectionchange", "delete"]);
+      });
+    }
   });
 
   test("fill('') on a refusing contenteditable is UNSUPPORTED and fakes no input", () => {
