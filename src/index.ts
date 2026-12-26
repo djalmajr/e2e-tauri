@@ -644,18 +644,22 @@ export function tauri(
   /**
    * Wait until the page has heard of the scroll that `perform` started. A page
    * that draws no frame, as behind a locked screen, does not stop the action.
+   * Whether it showed all that time, and drew nothing.
    */
-  const waitForScroll = async (operation: Bounds): Promise<void> => {
-    const { signal, deadline } = within(operation, SCROLL_HEARD_MS);
+  const waitForScroll = async (operation: Bounds, limitMs: number): Promise<boolean> => {
+    const { signal, deadline } = within(operation, limitMs);
     let hiddenFrom = Infinity;
+    let wasHidden = false;
     while (Date.now() < Math.min(deadline, hiddenFrom + HIDDEN_PAGE_MS)) {
       await sleep(10);
       const heard = await cancellable(signal, () =>
         evalBounded(SCROLL_HEARD_SOURCE, leftOf(operation), "OPERATION_TIMEOUT"),
       );
-      if (heard === true) return;
+      if (heard === true) return false;
       hiddenFrom = heard === "hidden" ? Math.min(hiddenFrom, Date.now()) : Infinity;
+      wasHidden ||= heard === "hidden";
     }
+    return !wasHidden;
   };
 
   /**
@@ -693,6 +697,7 @@ export function tauri(
   ): Promise<void> => {
     const bounds = boundsOf(context ?? {});
     let budget: Budget = context;
+    let isStill = false;
     for (let scrolls = 0; ; scrolls++) {
       const result = await evalBounded(
         performScript({ ...payload, scrolled: scrolls === MAX_SCROLLS }),
@@ -701,7 +706,7 @@ export function tauri(
       );
       throwIfActionError(result, ref);
       if (!(result as { scrolled?: boolean }).scrolled) return typeRest(result, bounds);
-      await waitForScroll(bounds);
+      isStill = await waitForScroll(bounds, isStill ? HIDDEN_PAGE_MS : SCROLL_HEARD_MS);
       budget = leftOf(bounds);
     }
   };

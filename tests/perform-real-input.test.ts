@@ -423,7 +423,8 @@ describe("room", () => {
       const to = tag === "body" ? env.document.body : add(tag, attrs, "value" in attrs ? { value: attrs.value } : {});
       const before = to.value;
       from.addEventListener("input", () => { env.document.activeElement = to; });
-      expect(act(from, { kind: "fill", value: "abc" })).toEqual({ ok: true });
+      // Without a focus, the page is given a moment to choose one.
+      expect(act(from, { kind: "fill", value: "abc" })).toEqual(tag === "body" ? { ok: true, left: "bc" } : { ok: true });
       expect([tag, from.value, to.value]).toEqual([tag, "a", before]);
     }
   });
