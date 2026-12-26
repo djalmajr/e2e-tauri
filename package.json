@@ -1,6 +1,6 @@
 {
   "name": "e2e-tauri",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Independent engine that lets the e2e CLI drive a real Tauri 2 app through the WebDriver plugin of WebdriverIO",
   "keywords": ["e2e", "e2e-testing", "tauri", "tauri-plugin-wdio-webdriver", "testing", "webdriver"],
   "homepage": "https://github.com/djalmajr/e2e-tauri#readme",
