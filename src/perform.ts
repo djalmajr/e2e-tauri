@@ -576,16 +576,19 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
           return true;
         }
         if (!typeChar(el, chars[i++])) return false;
-        // The keys go where the page puts the focus, as in a code with one field
-        // for each digit. Where no text goes, the rest is lost.
-        var now = focusedEl();
-        if (isFocused && now !== el) {
-          if (!takesText(now)) return true;
-          el = now;
-          typedSoFar = null;
-        }
-        if (isCEEl(el)) return afterEditor(typeNext);
+        if (!followFocus()) return true;
+        if (isCEEl(el)) return afterEditor(function () { return !followFocus() || typeNext(); });
       }
+      return true;
+    }
+    // The keys go where the page puts the focus, as in a code with one field for
+    // each digit. Where no text goes, the rest is lost.
+    function followFocus() {
+      var now = focusedEl();
+      if (!isFocused || now === el) return true;
+      if (!takesText(now)) return false;
+      el = now;
+      typedSoFar = null;
       return true;
     }
     return replace && isCEEl(el) ? afterEditor(typeNext) : typeNext();
@@ -1616,8 +1619,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return { ok: true };
     case 'fill':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
-      // The cursor would go to the line after it.
-      if (isCEEl(el) && editorOf(el) !== el && !el.getBoundingClientRect().height) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' has no height, so the cursor cannot be in it');
+      // Its text would go to the line after it, in Chromium, once it is empty.
+      if (isCEEl(el) && editorOf(el) !== el && !el.getBoundingClientRect().height) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' has no height of its own, so its text could go to the line after it');
       return whenDone(typeText(el, String(action.value == null ? '' : action.value), true), function (isTyped) {
         return isTyped ? typed() : err('UNSUPPORTED_CAPABILITY', 'fill: text insertion into this contenteditable was refused by the editor (insertText failed)');
       });

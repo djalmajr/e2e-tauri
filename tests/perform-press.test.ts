@@ -2105,6 +2105,35 @@ describe("clearing a field fires input after the clear", () => {
       expect([before.value, field.value]).toEqual(["9", "5"]);
     });
 
+    // Mutation captured: looking for the focus only before the page had its turn.
+    test("the keys follow the focus that the page moves once a script ends", async () => {
+      const heard: string[] = [];
+      const listenTo = (el: FakeEl, name: string) => {
+        el.listeners.keydown = [(event) => heard.push(name + (event as unknown as { key: string }).key)];
+        return el;
+      };
+      for (const [name, last] of [
+        ["editor", listenTo(editable(), "new ")],
+        ["field", listenTo(new FakeEl("input", env.log, { value: "" }), "new ")],
+        ["button", listenTo(new FakeEl("button", env.log), "new ")],
+      ] as const) {
+        heard.length = 0;
+        const first = listenTo(editable(), "old ");
+        first.listeners.input = [(event) => {
+          if ((event as unknown as { data: string }).data === "a") void Promise.resolve().then(() => last.focus());
+        }];
+        env.document.body.append(first);
+        env.document.body.append(last);
+        first.stamp("n1");
+        const fill = performScript({ refId: "n1", action: { kind: "fill", value: "abc" } as never });
+        expect(await evalInFakeDom<unknown>(fill)).toEqual({ ok: true });
+        // Where no text goes, the rest is lost.
+        expect([name, ...heard]).toEqual([name, "old a", ...(name === "button" ? [] : ["new b", "new c"])]);
+        first.stamp("n0");
+        env.document.body.textContent = "";
+      }
+    });
+
     test("characters without width are deleted from the whole of an editor", async () => {
       for (const [text, commands] of [["\u200b", 1], ["\n", 0], ["", 0]] as const) {
         const editor = editable("div", text);

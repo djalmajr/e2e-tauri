@@ -121,6 +121,35 @@ test("a page that draws no frame does not stop it", async () => {
   }
 });
 
+// Mutation captured: the whole wait for each scroll of a page that draws nothing.
+test("a page that drew nothing in the whole of a wait does not get another one", async () => {
+  const { steps, hover } = await pageThatScrolls(() => false, { scrolls: Infinity });
+  const started = performance.now();
+  await hover(20_000);
+  expect(steps).toEqual(["scrolled", "scrolled", "scrolled", "acted"]);
+  // 3 s, then half a second for each of the other two.
+  expect(performance.now() - started).toBeGreaterThan(3_900);
+  expect(performance.now() - started).toBeLessThan(5_500);
+}, 15_000);
+
+// Mutation captured: a short wait after one that ended because the page was hidden,
+// and after one in which the page drew again.
+test("a page that shows, or draws, again gets the whole wait again", async () => {
+  for (const before of [["hidden"], [false, true]] as const) {
+    let from = Infinity;
+    const { steps, hover } = await pageThatScrolls(() => {
+      const scroll = steps.filter((step) => step === "scrolled").length;
+      if (scroll <= before.length) return before[scroll - 1]!;
+      // Later than the short wait lasts.
+      from = Math.min(from, performance.now());
+      return performance.now() - from > 900;
+    }, { scrolls: before.length + 1 });
+    await hover(10_000);
+    expect(steps.slice(-3)).toEqual(["scrolled", "heard", "acted"]);
+    server?.stop(true);
+  }
+}, 10_000);
+
 // Mutation captured: keeping the short time of a hidden page once it shows.
 test("a page that shows again gets the time of one that shows", async () => {
   const started = performance.now();
