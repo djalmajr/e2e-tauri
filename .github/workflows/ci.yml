@@ -83,6 +83,14 @@ jobs:
         run: ${{ matrix.display }} bun run test:example
         env:
           E2E_TAURI_MODE: launch
+      # The same binary, open before the tests and left open by them, with each
+      # plugin.
+      - name: Test an app that is already open
+        shell: bash
+        run: |
+          for plugin in webdriver bridge; do
+            E2E_TAURI_PLUGIN=$plugin ${{ matrix.session }} ${{ matrix.display }} bun run test:attach
+          done
       # On Linux, with a D-Bus session: without one, as above, each window takes
       # many seconds to open.
       - name: Test the second window of an app with two
