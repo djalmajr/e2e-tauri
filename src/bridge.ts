@@ -8,6 +8,7 @@
  * outcome in requests of its own.
  */
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { BridgeWindowInfo } from "./options.ts";
 import { type Outcome, outcomeScript, startScript, syntaxError } from "./script.ts";
 
@@ -24,12 +25,21 @@ interface PendingRequest {
 export class BridgeError extends Error {}
 
 /**
- * Raised only when the time is over, or when a script started and its outcome
+ * Raised only when the time is over, or when a script started, or may have, and its outcome
  * is not known — a structured signal, distinct from a page/bridge error whose text merely mentions
  * a timeout. Callers classify `instanceof BridgeTimeoutError`, never
  * the message wording.
  */
 export class BridgeTimeoutError extends BridgeError {}
+
+/**
+ * The connection failed after the request was sent, and the app may still be
+ * there. Nobody knows if the request arrived.
+ */
+export class LostAnswerError extends BridgeError {}
+
+/** Before a request is made again, so that one that fails at once is not made without end. */
+export const RETRY_PAUSE_MS = 100;
 
 /** The longest request. A page that is busy for longer gives no answer. */
 const REQUEST_MS = 4_500;
@@ -54,16 +64,22 @@ export class ScriptRunner {
     const deadline = performance.now() + timeoutMs;
     const id = randomUUID();
     let outcome: Outcome | null;
+    /** Why nobody knows if the script started. */
+    let doubt: string | undefined;
     try {
       outcome = (await this.#ask(startScript(script, id), Math.min(Math.ceil(timeoutMs), REQUEST_MS))) as Outcome | null;
     } catch (err) {
       if (err instanceof BridgeTimeoutError) throw err;
-      throw new BridgeError(`script failed: ${(err as Error).message}`);
+      const { message } = err as Error;
+      if (!(err instanceof LostAnswerError)) throw new BridgeError(`script failed: ${message}`);
+      // The page knows if it ran.
+      doubt = message;
+      outcome = { pending: true };
     }
     if (outcome && "pending" in outcome) {
       this.#waiting++;
       try {
-        outcome = await this.#outcomeOf(id, deadline, timeoutMs, signal);
+        outcome = await this.#outcomeOf(id, deadline, timeoutMs, signal, doubt);
       } finally {
         this.#waiting--;
       }
@@ -73,13 +89,20 @@ export class ScriptRunner {
   }
 
   /** It has started: without its outcome, nobody knows what it did. */
-  async #outcomeOf(id: string, deadline: number, timeoutMs: number, signal?: AbortSignal): Promise<Outcome> {
+  async #outcomeOf(
+    id: string,
+    deadline: number,
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+    doubt: string | undefined,
+  ): Promise<Outcome> {
     const unknown = (reason: string) =>
-      new BridgeTimeoutError(`the script started, and gave no answer${reason}`);
+      new BridgeTimeoutError(`the script ${doubt === undefined ? "started" : "may have started"}, and gave no answer${reason}`);
+    let lost = doubt;
     for (;;) {
       signal?.throwIfAborted();
       const left = Math.ceil(deadline - performance.now());
-      if (left <= 0) throw unknown(` within ${timeoutMs}ms`);
+      if (left <= 0) throw unknown(` within ${timeoutMs}ms${lost === undefined ? "" : `: ${lost}`}`);
       // The bridge takes one script at a time: many that wait share the time.
       const waitMs = Math.min(left, Math.ceil(OUTCOME_WAIT_MS / this.#waiting));
       let outcome: Outcome | null;
@@ -88,10 +111,17 @@ export class ScriptRunner {
       } catch (err) {
         // A page that was busy can be asked again.
         if (err instanceof BridgeTimeoutError) continue;
-        throw unknown(`: ${(err as Error).message}`);
+        const { message } = err as Error;
+        if (!(err instanceof LostAnswerError)) throw unknown(`: ${message}`);
+        lost = message;
+        await sleep(RETRY_PAUSE_MS);
+        continue;
       }
       if (outcome && "pending" in outcome) continue;
-      if (outcome === null || "lost" in outcome) throw unknown(": another page loaded");
+      if (outcome === null || "lost" in outcome) {
+        // Not in this page. It did not arrive, or it did in the page before.
+        throw unknown(doubt === undefined ? ": another page loaded" : `: ${doubt}`);
+      }
       return outcome;
     }
   }

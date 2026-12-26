@@ -4,8 +4,16 @@
  * window and sets the time limit in each request. The engine makes its actions
  * by script, so it uses none of the element commands.
  */
-import { request } from "node:http";
-import { BridgeError, BridgeTimeoutError, ScriptRunner, type TauriBridgeClient } from "./bridge.ts";
+import http from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  BridgeError,
+  BridgeTimeoutError,
+  LostAnswerError,
+  RETRY_PAUSE_MS,
+  ScriptRunner,
+  type TauriBridgeClient,
+} from "./bridge.ts";
 import type { BridgeWindowInfo } from "./options.ts";
 
 /** What the engine asks of the app, whatever plugin it has. */
@@ -18,6 +26,8 @@ export type PageClient = Pick<
 const ANSWER_GRACE_MS = 500;
 /** The server itself waits 10 s for the window. */
 const SESSION_MS = 11_000;
+/** A connection that fails with one of these can work the next time. With `ECONNREFUSED`, the app is gone. */
+const PASSING = new Set(["ETIMEDOUT", "ECONNRESET", "ECONNABORTED", "EPIPE"]);
 
 /** The script that answers the server with what `expression` gives, at once unless it is a promise. */
 export const answering = (expression: string): string => `((value, done) => {
@@ -38,7 +48,7 @@ function send(
 ): Promise<{ readonly status: number; readonly text: string }> {
   const content = body === undefined ? undefined : JSON.stringify(body);
   return new Promise((resolve, reject) => {
-    const sent = request(url, {
+    const sent = http.request(url, {
       method,
       agent: false,
       signal,
@@ -118,18 +128,24 @@ export class WebDriverClient implements PageClient {
     if (this.closed) throw new BridgeError("WebDriver client is closed");
     const limit = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([this.#stop.signal, limit]);
-    let status: number;
-    let text: string;
-    try {
-      ({ status, text } = await send(this.#base + path, method, body, signal));
-    } catch (err) {
-      if (limit.aborted) {
-        throw new BridgeTimeoutError(`no answer to ${path} within ${timeoutMs}ms`);
+    let given: { readonly status: number; readonly text: string } | undefined;
+    while (given === undefined) {
+      try {
+        given = await send(this.#base + path, method, body, signal);
+      } catch (err) {
+        if (limit.aborted) {
+          throw new BridgeTimeoutError(`no answer to ${path} within ${timeoutMs}ms`);
+        }
+        if (this.closed) throw new BridgeError(`${path} got no answer: the client was closed`);
+        const { code, message, syscall } = err as NodeJS.ErrnoException;
+        const reason = `${path} got no answer: ${code ?? message}`;
+        if (!PASSING.has(code ?? "")) throw new BridgeError(reason);
+        // Without a connection nothing was sent, so it can be sent again.
+        if (syscall !== "connect") throw new LostAnswerError(reason);
+        await sleep(RETRY_PAUSE_MS);
       }
-      if (this.closed) throw new BridgeError(`${path} got no answer: the client was closed`);
-      const { code, message } = err as NodeJS.ErrnoException;
-      throw new BridgeError(`${path} got no answer: ${code ?? message}`);
     }
+    const { status, text } = given;
     let answer: { value?: unknown; error?: string } | null;
     try {
       answer = JSON.parse(text) as typeof answer;
