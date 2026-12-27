@@ -1,0 +1,421 @@
+/**
+ * An element that is `inert`, or behind an open modal dialog: a person cannot
+ * use it, so an action waits for it, and then fails. What can be reached here
+ * was measured with a real pointer and the focus in WebKit and Chromium.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { EngineError } from "e2e/engine";
+import { tauri } from "../src/index.ts";
+import { parsePressKey, performScript } from "../src/perform.ts";
+import {
+  FakeEl,
+  attachFrameDocument,
+  evalInFakeDom,
+  installFakeDom,
+  makeFakeFrameDocument,
+  type FakeDocumentLike,
+  type FakeDomEnv,
+} from "./fake-dom.ts";
+
+const INERT = { ok: true, unreachable: "is inside an inert subtree" };
+const BEHIND = { ok: true, unreachable: "is behind an open modal dialog" };
+const DONE = { ok: true };
+
+type Answer = Record<string, unknown>;
+type Extra = Record<string, unknown>;
+const ACTIONS: Extra[] = [
+  { kind: "tap" },
+  { kind: "doubleTap" },
+  { kind: "secondaryTap" },
+  { kind: "hover" },
+  { kind: "focus" },
+  { kind: "fill", value: "new" },
+  { kind: "clear" },
+  { kind: "press", key: "x" },
+];
+
+describe("in the page", () => {
+  let env: FakeDomEnv;
+  beforeEach(() => {
+    env = installFakeDom();
+  });
+  afterEach(() => {
+    env.restore();
+  });
+
+  function add(tag: string, parent: FakeEl = env.document.body, extra: Extra = {}, y = 0): FakeEl {
+    const el = new FakeEl(tag, env.log, {
+      ownerDocument: parent.ownerDocument as FakeDocumentLike,
+      rect: { x: 0, y, width: 100, height: 40 },
+    });
+    return parent.append(Object.assign(el, extra));
+  }
+  const modal = (parent?: FakeEl, y = 0) => add("dialog", parent, { modal: true }, y);
+  function frameIn(parent: FakeEl = env.document.body, extra: Extra = {}) {
+    const doc = makeFakeFrameDocument(env.log);
+    const frame = attachFrameDocument(add("iframe", parent, extra), doc);
+    return { frame, body: doc.body, doc };
+  }
+
+  let stamps = 0;
+  function act(el: FakeEl, action: Extra): Answer {
+    const refId = `n${++stamps}`;
+    el.stamp(refId);
+    const key = action.kind === "press" ? { parsedKey: parsePressKey(String(action.key)) } : {};
+    return evalInFakeDom(performScript({ refId, action: action as never, ...key }));
+  }
+  const focus = (el: FakeEl) => act(el, { kind: "focus" });
+  const hover = (el: FakeEl) => act(el, { kind: "hover" });
+
+  for (const action of ACTIONS) {
+    test(`${action.kind} sends nothing until the element can be reached`, () => {
+      const box = add("div");
+      // Out of the window, so that a pointer would scroll to it.
+      const el = add("input", box, { value: "old", selectionStart: 3, selectionEnd: 3 }, 900);
+      const dialog = add("dialog");
+      const had = add("button", dialog);
+      had.focus();
+      const outcome = () => [env.log, el.scrollIntoViewCalls, el.focusCalls, el.value, env.document.activeElement === had];
+      const nothing = [[], [], [], "old", true];
+
+      box.inert = true;
+      expect(act(el, action)).toEqual(INERT);
+      expect(outcome()).toEqual(nothing);
+
+      box.inert = false;
+      dialog.modal = true;
+      expect(act(el, action)).toEqual(BEHIND);
+      expect(outcome()).toEqual(nothing);
+
+      dialog.modal = false;
+      expect(act(el, action).unreachable).toBeUndefined();
+      expect(outcome()).not.toEqual(nothing);
+    });
+  }
+
+  test("what contains the dialog can be reached, and Escape on <body> closes it", () => {
+    const main = add("main");
+    const aside = add("aside");
+    const dialog = modal(main);
+    for (const el of [main, env.document.body, env.document.documentElement, dialog]) {
+      expect(hover(el)).toEqual(DONE);
+    }
+    expect(hover(aside)).toEqual(BEHIND);
+    let closed = 0;
+    Object.assign(dialog, { close: () => closed++ });
+    expect(act(env.document.body, { kind: "press", key: "Escape" })).toEqual(DONE);
+    expect(closed).toBe(1);
+  });
+
+  test("a modal dialog is out of the inertness around it, and not of its own", () => {
+    const around = add("div", undefined, { inert: true });
+    const dialog = modal(around);
+    const part = add("div", dialog);
+    const el = add("button", part);
+    expect(focus(el)).toEqual(DONE);
+    expect(focus(add("button", around))).toEqual(INERT);
+    part.inert = true;
+    expect(focus(el)).toEqual(INERT);
+    part.inert = false;
+    dialog.inert = true;
+    expect(focus(el)).toEqual(INERT);
+    dialog.inert = false;
+    // Opened with show(), it is a part of the page as any other.
+    dialog.modal = false;
+    expect(focus(el)).toEqual(INERT);
+  });
+
+  test("Tab goes on in a dialog whose place in the page is inert", () => {
+    const dialog = modal(add("div", undefined, { inert: true }));
+    const [first, second] = [add("button", dialog), add("button", dialog)];
+    first.focus();
+    expect(act(first, { kind: "press", key: "Tab" })).toEqual(DONE);
+    expect(env.document.activeElement).toBe(second);
+  });
+
+  test("of two dialogs, only the one that opened last can be reached, wherever it is in the page", () => {
+    const [first, last] = [modal(), modal()].map((dialog) => add("button", dialog)) as [FakeEl, FakeEl];
+    for (const [upper, lower] of [[first, last], [last, first]] as const) {
+      // A dialog takes the focus as it opens.
+      env.document.activeElement = upper;
+      expect([hover(upper), hover(lower)]).toEqual([DONE, BEHIND]);
+    }
+  });
+
+  test("with the focus nowhere, the dialog on top is the one that the pointer reaches", () => {
+    const upper = modal(undefined, 50);
+    // Out of the window, and the last of the page.
+    const lower = modal(undefined, 700);
+    env.document.activeElement = env.document.body;
+    expect(hover(add("button", upper, {}, 50))).toEqual(DONE);
+    expect(hover(add("button", lower, {}, 700))).toEqual(BEHIND);
+  });
+
+  test("a dialog opened from inside another leaves the rest of that one behind", () => {
+    const lower = modal();
+    const before = add("button", lower);
+    const upper = modal(add("div", lower, { inert: true }));
+    const inside = add("button", upper);
+    inside.focus();
+    expect(focus(inside)).toEqual(DONE);
+    expect(focus(before)).toEqual(BEHIND);
+  });
+
+  test("a frame is as reachable as its place in the page", () => {
+    const { body, frame } = frameIn();
+    const el = add("button", body);
+    const dialog = modal();
+    expect(focus(el)).toEqual(BEHIND);
+    // Neither does a dialog in the frame get out of what is around the frame.
+    const own = modal(body);
+    const inOwn = add("button", own);
+    expect(focus(inOwn)).toEqual(BEHIND);
+    dialog.modal = false;
+    expect(focus(inOwn)).toEqual(DONE);
+    expect(focus(el)).toEqual(BEHIND);
+    frame.inert = true;
+    expect(focus(inOwn)).toEqual(INERT);
+
+    const within = frameIn(modal());
+    expect(focus(add("button", within.body))).toEqual(DONE);
+  });
+
+  test("a dialog in a frame leaves the page around it in reach", () => {
+    const { body, doc } = frameIn();
+    const [lower, upper] = [modal(body), modal(body)].map((dialog) => add("button", dialog)) as [FakeEl, FakeEl];
+    doc.activeElement = lower;
+    expect(hover(add("button"))).toEqual(DONE);
+    // Each document has its own focus, whichever has that of the page.
+    env.document.activeElement = env.document.body;
+    expect([hover(lower), hover(upper)]).toEqual([DONE, BEHIND]);
+  });
+
+  test("a dialog in a frame does not hide the one of the page that the frame is in", () => {
+    const outside = add("button");
+    const { body, frame, doc } = frameIn(modal());
+    const inside = add("button", modal(body));
+    doc.activeElement = inside;
+    env.document.activeElement = frame;
+    expect([hover(inside), hover(outside)]).toEqual([DONE, BEHIND]);
+  });
+
+  test("a popover outside the dialog is behind it", () => {
+    const popover = add("div", undefined, { popover: "auto", popoverOpen: true });
+    const dialog = modal();
+    expect(hover(add("button", popover))).toEqual(BEHIND);
+    expect(hover(add("button", add("div", dialog, { popover: "auto", popoverOpen: true })))).toEqual(DONE);
+  });
+
+  test("a component is where it is shown: in its slot, and in the page of its host", () => {
+    const host = add("x-dialog");
+    const dialog = host.appendToShadow(new FakeEl("dialog", env.log));
+    dialog.modal = true;
+    const slot = add("slot", dialog);
+    const slotted = add("button", host);
+    slotted.assignedSlot = slot;
+    expect(focus(slotted)).toEqual(DONE);
+    expect(focus(add("button", host))).toEqual(BEHIND);
+    dialog.modal = false;
+    slot.inert = true;
+    expect(focus(slotted)).toEqual(INERT);
+    slot.inert = false;
+    host.inert = true;
+    expect(focus(add("button", dialog))).toEqual(INERT);
+  });
+
+  test("what only looks like one of these does not stop an action", () => {
+    const el = add("button");
+    add("dialog", undefined, { open: true });
+    // ':modal' matches an element in fullscreen too.
+    add("div", undefined, { modal: true });
+    expect(focus(el)).toEqual(DONE);
+    // A library that makes the rest of the page inert.
+    add("main", undefined, { inert: true });
+    const role = add("div");
+    role.setAttribute("role", "dialog");
+    expect(focus(add("button", role))).toEqual(DONE);
+    // The attribute does nothing on an SVG, which has no such property.
+    const svg = add("svg");
+    svg.setAttribute("inert", "");
+    expect(focus(add("button", svg))).toEqual(DONE);
+  });
+
+  test("a webview that does not know :modal stops nothing", () => {
+    const dialog = modal();
+    dialog.matches = (selector) => {
+      throw new SyntaxError(selector);
+    };
+    expect(focus(add("button"))).toEqual(DONE);
+  });
+
+  test("press on an active option asks about the field that hears the keys", () => {
+    const dialog = modal();
+    const option = add("div");
+    option.setAttribute("id", "row");
+    option.setAttribute("role", "option");
+    const owner = add("input", dialog);
+    owner.setAttribute("aria-activedescendant", "row");
+    const press = () => act(option, { kind: "press", key: "ArrowDown" });
+    expect(press()).toEqual(DONE);
+    expect(owner.dispatched.map(({ type }) => type)).toContain("keydown");
+    const { length } = env.log;
+    owner.inert = true;
+    expect(press()).toEqual(INERT);
+    expect(env.log.length).toBe(length);
+  });
+
+  test("a disabled element is refused at once, also behind a dialog", () => {
+    modal();
+    const el = add("input", undefined, { disabled: true });
+    for (const kind of ["tap", "doubleTap", "secondaryTap", "fill", "clear", "press", "focus"]) {
+      expect([kind, act(el, { kind, key: "x", value: "new" }).__e2eError]).toEqual([kind, "NOT_ACTIONABLE"]);
+    }
+    expect(env.log).toEqual([]);
+  });
+
+  test("scrolling, a tap at a point and the keys without an element do not ask", () => {
+    const el = add("button", add("div", undefined, { inert: true }));
+    modal(undefined, 500);
+    expect(act(el, { kind: "scrollIntoView" })).toEqual(DONE);
+    expect(el.scrollIntoViewCalls.length).toBe(1);
+    expect(act(el, { kind: "swipe", direction: "down" })).toEqual(DONE);
+    const send = (payload: Extra) =>
+      evalInFakeDom<Answer>(performScript({ refId: "root", ...payload } as never));
+    expect(send({ action: { kind: "tap" }, point: { x: 5, y: 5 } })).toEqual(DONE);
+    expect(el.clickCount).toBe(1);
+    env.document.activeElement = el;
+    expect(send({ action: { kind: "keyboard-press" }, parsedKey: parsePressKey("Enter") })).toEqual(DONE);
+    expect(el.clickCount).toBe(2);
+  });
+});
+
+describe("the engine", () => {
+  const opened: Array<() => unknown> = [];
+  afterEach(async () => {
+    for (const close of opened.splice(0).reverse()) await close();
+  });
+
+  /** An engine on a page that gives these answers to an action, the last one for good. */
+  async function pageThatAnswers(...answers: (Answer | "silence")[]) {
+    const asked: number[] = [];
+    /** Whether each question said to act without another scroll. */
+    const forced: boolean[] = [];
+    let onAsk = () => {};
+    let delayMs = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request, self) => (self.upgrade(request) ? undefined : new Response("no")),
+      websocket: {
+        message(ws, raw) {
+          const { id, command, args } = JSON.parse(String(raw));
+          const reply = (value: unknown) => {
+            const data = command === "execute_js" ? { json: JSON.stringify(value) } : value;
+            ws.send(JSON.stringify({ id, success: true, data }));
+          };
+          if (command === "list_windows") return reply([{ label: "main", title: "Sample App (e2e)" }]);
+          if (!String(args?.script).includes('"refId":"n1"')) return reply(true);
+          asked.push(performance.now());
+          forced.push(args.script.includes('"scrolled":true'));
+          const answer = answers.length > 1 ? answers.shift() : answers[0];
+          if (answer !== "silence") setTimeout(reply, delayMs, answer);
+          onAsk();
+        },
+      },
+    });
+    opened.push(() => server.stop(true));
+    const engine = tauri({
+      mode: "attach",
+      bridgePort: server.port!,
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+    });
+    await engine.init!({ signal: new AbortController().signal, log: () => {} } as never);
+    const run = new AbortController();
+    return {
+      asked,
+      forced,
+      answerAfter: (ms: number) => {
+        delayMs = ms;
+      },
+      cancelOn: (time: number) => {
+        onAsk = () => void (asked.length === time && run.abort());
+      },
+      perform: (action: Extra = { kind: "tap" }, timeoutMs = 5_000) =>
+        engine.perform!({ id: "n1", revision: "" }, action as never, { timeoutMs, signal: run.signal } as never),
+    };
+  }
+  const failure = (work: Promise<unknown>) =>
+    work.then(
+      () => ({ code: "no failure", message: "" }),
+      ({ code, message }: EngineError) => ({ code: String(code), message }),
+    );
+
+  test("acts once the element can be reached, and only once", async () => {
+    const page = await pageThatAnswers(INERT, BEHIND, DONE);
+    await page.perform();
+    await Bun.sleep(120);
+    expect(page.asked.length).toBe(3);
+    // Not in a hurry: the page has to go on meanwhile.
+    expect(page.asked[2]! - page.asked[0]!).toBeGreaterThan(80);
+  });
+
+  test("fails when the time is over, and says why", async () => {
+    await Promise.all(ACTIONS.map(async (action, index) => {
+      const answer = index % 2 ? INERT : BEHIND;
+      const page = await pageThatAnswers(answer);
+      const started = performance.now();
+      expect(await failure(page.perform(action, 400))).toEqual({
+        code: "NOT_ACTIONABLE",
+        message: `${action.kind}: node n1 ${answer.unreachable}`,
+      });
+      expect(performance.now() - started).toBeGreaterThan(300);
+      expect(page.asked.at(-1)! - started).toBeLessThan(400);
+      const { length } = page.asked;
+      expect(length).toBeGreaterThan(1);
+      await Bun.sleep(120);
+      expect(page.asked.length).toBe(length);
+    }));
+  });
+
+  test("says the last reason, and not the first", async () => {
+    const page = await pageThatAnswers(INERT, BEHIND);
+    expect((await failure(page.perform(undefined, 300))).message).toContain("behind an open modal dialog");
+  });
+
+  test("a wait does not take the place of a scroll", async () => {
+    const scrolled = { ok: true, scrolled: true };
+    const page = await pageThatAnswers(INERT, INERT, INERT, INERT, scrolled, BEHIND, DONE);
+    await page.perform();
+    expect(page.forced).toEqual(Array(7).fill(false));
+  });
+
+  test("a page that is slow to answer is not asked without time for it", async () => {
+    const page = await pageThatAnswers(INERT);
+    page.answerAfter(150);
+    expect((await failure(page.perform(undefined, 500))).code).toBe("NOT_ACTIONABLE");
+    expect(page.asked.length).toBeGreaterThan(1);
+  });
+
+  test("a question without an answer may have been the action", async () => {
+    const page = await pageThatAnswers(INERT, "silence");
+    expect((await failure(page.perform(undefined, 300))).code).toBe("ACTION_MAY_HAVE_COMMITTED");
+  });
+
+  test("a question after a wait has only what is left of the time", async () => {
+    const page = await pageThatAnswers(...Array(25).fill(INERT), "silence");
+    const started = performance.now();
+    expect((await failure(page.perform(undefined, 2_000))).code).toBe("ACTION_MAY_HAVE_COMMITTED");
+    expect(performance.now() - started).toBeLessThan(2_700);
+  });
+
+  test("asks nothing more once the test is cancelled", async () => {
+    const page = await pageThatAnswers(INERT);
+    page.cancelOn(2);
+    const started = performance.now();
+    expect((await failure(page.perform())).code).toBe("CANCELLED");
+    expect(performance.now() - started).toBeLessThan(2_000);
+    await Bun.sleep(120);
+    expect(page.asked.length).toBe(2);
+  });
+});

@@ -1543,8 +1543,11 @@ describe("Tab honours a modal focus trap", () => {
   });
 });
 
-describe("sweep: other focus-moving actions never focus an inert subtree", () => {
-  test("tap inside an inert subtree does not focus the inert button", () => {
+describe("sweep: other focus-moving actions never reach an inert subtree", () => {
+  /** Nothing was done yet: the engine asks again. */
+  const INERT = { ok: true, unreachable: "is inside an inert subtree" };
+
+  test("tap inside an inert subtree sends nothing, and the focus stays", () => {
     const input = new FakeEl("input", env.log, {
       attrs: { type: "text" },
       value: "x",
@@ -1558,18 +1561,19 @@ describe("sweep: other focus-moving actions never focus an inert subtree", () =>
     const result = evalInFakeDom<Record<string, unknown>>(
       performScript({ refId: "n1", action: { kind: "tap" } }),
     );
-    expect(result).toEqual({ ok: true });
-    expect(env.document.activeElement).toBe(env.document.body);
-    expect(env.document.activeElement).not.toBe(btn);
+    expect(result).toEqual(INERT);
+    expect(btn.dispatched).toEqual([]);
+    expect(env.document.activeElement).toBe(input);
   });
 
-  test("focus action on a button inside an inert subtree is NOT_ACTIONABLE", () => {
+  test("focus action on a button inside an inert subtree sends nothing", () => {
     const wrap = new FakeEl("div", env.log, { inert: true });
     const btn = new FakeEl("button", env.log).stamp("n1");
     wrap.append(btn);
     env.document.body.append(wrap);
     const result = focusOn();
-    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(result).toEqual(INERT);
+    expect(btn.focusCalls).toEqual([]);
     expect(env.document.activeElement).not.toBe(btn);
   });
 });

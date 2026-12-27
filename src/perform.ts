@@ -128,6 +128,11 @@ import type {
  * receive global shortcuts or scrolling keys, e.g. the tree's
  * `navigation` landmark, are addressed this way by suites).
  *
+ * An action on an element that no person could reach, inside an `inert`
+ * subtree or behind an open modal dialog, sends nothing (`outOfReach`): the
+ * engine asks again until its time is over. For `press` on an active
+ * descendant, it is the owner that has to be in reach.
+ *
  * An action at a point (`performAt`) goes to what `elementFromPoint` finds
  * there, inside shadow roots and same-origin frames, and never scrolls.
  *
@@ -205,6 +210,8 @@ export interface PerformPayload {
  * Returns `{ok:true}` or `{__e2eError, message}`; the engine maps the
  * sentinel to an `EngineError`. `{ok:true, scrolled:true}` is a pointer action
  * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again.
+ * `{ok:true, unreachable}` did nothing, and has the reason: the element is
+ * `inert` or behind a modal dialog. It is sent again until it can be reached.
  * `{ok:true, left}` is a typing that the page stopped by locking the field: what
  * is left can be sent again as a `keyboard-type` with `isRest`.
  */
@@ -235,8 +242,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     } catch (e) {}
     return null;
   }
-  function focusedEl() {
-    var a = document.activeElement;
+  // In the page, or in the document of one of its frames.
+  function focusedEl(doc) {
+    var a = (doc || document).activeElement;
     var guard = 0;
     while (a && guard++ < 16) {
       var d = a.tagName === 'IFRAME' ? frameDocOf(a) : a.shadowRoot;
@@ -819,11 +827,14 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     }
     return false;
   }
+  // An open modal dialog is out of the inertness of what is around it in its
+  // document, though not of its own, nor of that of the frames it is in. Only the
+  // property counts: the attribute does nothing on an SVG.
   function hasInertSelfOrAncestor(el) {
-    if (!el) return false;
+    var free = null;
     return walkSelfAndAncestors(el, function (cur) {
-      if (cur.inert === true) return true;
-      try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert')) return true; } catch (e) {}
+      if (cur.inert === true && docOf(cur) !== free) return true;
+      if (isModal(cur)) free = docOf(cur);
       return false;
     });
   }
@@ -868,12 +879,12 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
   }
   // The modal dialog that is open: the one with the focus, or the one on top,
   // which is the only one that the pointer reaches. When it reaches none, as
-  // with pointer-events: none, the last one of the page.
+  // with pointer-events: none, the last one of the page. Only those in 'all' count.
   function openModal(el, all) {
     function modalOf(inner) {
       var found = null;
       walkSelfAndAncestors(inner, function (cur) {
-        if (isModal(cur)) found = cur;
+        if (isModal(cur) && all.indexOf(cur) >= 0) found = cur;
         return !!found;
       });
       return found;
@@ -896,6 +907,25 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return cur === modal;
     });
     return behind;
+  }
+  // Why a person cannot reach the element now, or nothing when it can be. Only
+  // the dialog on top counts, which took the focus as it opened. What contains it
+  // can be reached: Escape on <body> closes it.
+  function whyUnreachable(el) {
+    if (hasInertSelfOrAncestor(el)) return 'is inside an inert subtree';
+    var modals = collectAll().filter(isModal);
+    for (var cur = el; cur; cur = frameHostOf(docOf(cur))) {
+      var doc = docOf(cur);
+      var own = modals.filter(function (modal) { return docOf(modal) === doc; });
+      var top = own.length ? openModal(focusedEl(doc), own) : null;
+      if (top && isBehind(cur, top) && !walkSelfAndAncestors(top, function (around) { return around === cur; })) return 'is behind an open modal dialog';
+    }
+    return '';
+  }
+  // The answer for an element that cannot be reached yet, with nothing sent to it.
+  function outOfReach(el) {
+    var reason = whyUnreachable(el);
+    return reason ? { ok: true, unreachable: reason } : null;
   }
   // The group of a radio takes one stop: the one that is checked, or else the
   // first that Tab meets. From one of the group, Tab leaves the group.
@@ -1610,15 +1640,17 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
     }
   }
-  if ((kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'hover') && !payload.scrolled && !isTouchable(el) && bringIntoView(el)) return { ok: true, scrolled: true };
+  var waiting = null;
   switch (kind) {
     case 'tap':
     case 'doubleTap':
     case 'secondaryTap':
     case 'hover':
+      if ((waiting = outOfReach(el))) return waiting;
+      if (!payload.scrolled && !isTouchable(el) && bringIntoView(el)) return { ok: true, scrolled: true };
       return actWithPointer(el);
     case 'focus':
-      if (hasInertSelfOrAncestor(el)) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' is inside an inert subtree and cannot receive focus');
+      if ((waiting = outOfReach(el))) return el.disabled === true ? err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled') : waiting;
       moveFocus(el);
       if (el.getRootNode().activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
@@ -1628,6 +1660,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       return { ok: true };
     case 'fill':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
+      if ((waiting = outOfReach(el))) return waiting;
       // Its text would go to the line after it, in Chromium, once it is empty.
       if (isCEEl(el) && editorOf(el) !== el && !el.getBoundingClientRect().height) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' has no height of its own, so its text could go to the line after it');
       return whenDone(typeText(el, String(action.value == null ? '' : action.value), true), function (isTyped) {
@@ -1635,6 +1668,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
       });
     case 'clear':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
+      if ((waiting = outOfReach(el))) return waiting;
       if (isCEEl(el)) focusEditor(editorOf(el));
       else moveFocus(el);
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
@@ -1649,7 +1683,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
         // Any other non-focusable target dispatches to itself as
         // at baseline (shortcut/scroll containers).
       }
-      if (!hasInertSelfOrAncestor(pressTarget)) moveFocus(pressTarget);
+      if ((waiting = outOfReach(pressTarget))) return waiting;
+      moveFocus(pressTarget);
       return execPress(pressTarget, payload.parsedKey);
     }
     case 'swipe':
