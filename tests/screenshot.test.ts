@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { tauri } from "../src/index.ts";
 import { HIDE_SCRIPT, SHOW_SCRIPT } from "../src/screenshot.ts";
+import { FakeEl, installFakeDom, serveFakePage } from "./fake-dom.ts";
 
 /** A PNG header says 960x1280: two image pixels for each of the page. */
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000003c0000005000806000000", "hex");
@@ -266,3 +267,34 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
     });
   });
 }
+
+test("a password field behind a dialog is hidden and counted, though the tree leaves it out", async () => {
+  const env = installFakeDom();
+  try {
+    const field = env.document.body.append(new FakeEl("input", env.log, { attrs: { type: "password" } }));
+    env.document.body.append(Object.assign(new FakeEl("dialog", env.log), { modal: true }));
+    const shown: string[] = [];
+    // What the picture would show of it, asked as the page is about to be shown again.
+    server = serveFakePage((script) => {
+      if (script.includes(SHOW_SCRIPT)) shown.push(field.style.getPropertyValue("opacity"));
+      return undefined;
+    });
+    const engine = tauri({
+      mode: "attach",
+      bridgePort: server.port as number,
+      expectedTitle: WINDOW.title,
+      ready: "true",
+    });
+    await engine.init!({ log: () => {}, projectRoot: dir } as never);
+    const seen = await engine.observe!(context(), { pixels: true });
+    await engine.dispose!({} as never);
+    expect(JSON.stringify(seen.root)).toContain('"dialog"');
+    expect(JSON.stringify(seen.root)).not.toContain('"secure"');
+    expect(seen.maskedRegionCount).toBe(1);
+    expect(shown).toEqual(["0"]);
+    expect(seen.pixels).toBeDefined();
+    expect(field.style.getPropertyValue("opacity")).toBe("");
+  } finally {
+    env.restore();
+  }
+});

@@ -81,4 +81,5 @@
 | C8 | test | example | `examples/minimal/tests/notes.e2e.ts` | `${kind} opens the page at its first address` | Restart and reset |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a disabled field takes no action` |  |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `what is behind a dialog or inert is out of reach, until it is not` |  |
+| C9 | test | unit | `tests/agent-screen.test.ts` | `observe leaves out what locate finds` | The screen of an agent |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `what is refused reaches the test` |  |

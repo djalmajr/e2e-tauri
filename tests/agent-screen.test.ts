@@ -1,0 +1,269 @@
+/**
+ * The screen of an agent leaves out what no person can reach: what is `inert`,
+ * or behind the modal dialog on top. A locator of a test finds all of it. What
+ * is left out here is what Chromium leaves out of its accessibility tree.
+ */
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { SemanticNode } from "e2e/engine";
+import { tauri } from "../src/index.ts";
+import { type ReaderPayload, readerScript } from "../src/reader.ts";
+import { HIDE_SCRIPT, SHOW_SCRIPT } from "../src/screenshot.ts";
+import {
+  FakeEl,
+  attachFrameDocument,
+  evalInFakeDom,
+  installFakeDom,
+  makeFakeFrameDocument,
+  serveFakePage,
+  type FakeDomEnv,
+} from "./fake-dom.ts";
+
+let env: FakeDomEnv;
+const opened: Array<() => unknown> = [];
+beforeEach(() => {
+  env = installFakeDom();
+});
+afterEach(async () => {
+  for (const close of opened.splice(0).reverse()) await close();
+  env.restore();
+});
+
+/** An element with a test id, by which the tests below name it. */
+function make(id: string, tag: string, doc = env.document.body.ownerDocument, extra: Record<string, unknown> = {}) {
+  const el = new FakeEl(tag, env.log, { attrs: { "data-testid": id }, ownerDocument: doc });
+  return Object.assign(el, extra);
+}
+function add(id: string, tag = "button", parent: FakeEl = env.document.body, extra = {}): FakeEl {
+  return parent.append(make(id, tag, parent.ownerDocument, extra));
+}
+const modal = (id: string, parent?: FakeEl) => add(id, "dialog", parent, { modal: true });
+function frameIn(id: string, parent?: FakeEl, extra = {}) {
+  const doc = makeFakeFrameDocument(env.log);
+  const frame = attachFrameDocument(add(id, "iframe", parent, extra), doc);
+  return { frame, doc, body: doc.body };
+}
+
+const idsOf = (nodes: readonly SemanticNode[] = []): string[] =>
+  nodes.flatMap((node) => [...(node.testId ? [node.testId] : []), ...idsOf(node.children)]);
+const read = (onlyReachable?: boolean, cap = 800) =>
+  evalInFakeDom<ReaderPayload>(readerScript(cap, onlyReachable));
+/** What an agent gets. */
+const screen = () => idsOf(read(true).nodes);
+/** What a locator looks in. */
+const all = () => idsOf(read().nodes);
+
+test("what is inert is left out, and a locator still finds it", () => {
+  add("before");
+  const section = add("section", "section", undefined, { inert: true });
+  add("inside", "button", add("part", "div", section));
+  add("after");
+  expect(screen()).toEqual(["before", "after"]);
+  expect(all()).toEqual(["before", "section", "part", "inside", "after"]);
+  section.inert = false;
+  expect(screen()).toEqual(all());
+});
+
+test("what is behind the dialog is left out until it closes, and a locator still finds it", () => {
+  add("before");
+  const dialog = modal("dialog");
+  add("inside", "button", add("part", "div", dialog));
+  add("after");
+  expect(screen()).toEqual(["dialog", "part", "inside"]);
+  expect(all()).toEqual(["before", "dialog", "part", "inside", "after"]);
+  dialog.modal = false;
+  expect(screen()).toEqual(all());
+});
+
+test("what contains the dialog is left out with its text, and the dialog in it stays", () => {
+  env.document.body.appendText("Words of the page");
+  const main = add("main", "main");
+  main.appendText("Words around");
+  add("inside", "button", modal("dialog", add("article", "article", main)));
+  expect(screen()).toEqual(["dialog", "inside"]);
+  expect(JSON.stringify(read(true).nodes)).not.toContain("Words");
+  expect(JSON.stringify(read().nodes)).toContain("Words of the page");
+});
+
+test("a dialog stays when what is around it is inert, and not when it is inert itself", () => {
+  const around = add("around", "main", undefined, { inert: true });
+  add("beside", "button", around);
+  const dialog = modal("dialog", around);
+  const part = add("part", "div", dialog);
+  add("inside", "button", part);
+  expect(screen()).toEqual(["dialog", "part", "inside"]);
+  part.inert = true;
+  expect(screen()).toEqual(["dialog"]);
+  dialog.inert = true;
+  expect(screen()).toEqual([]);
+});
+
+test("of two dialogs only the one that opened last stays, whatever the order in the page", () => {
+  const inOne = add("in one", "button", modal("one"));
+  const inTwo = add("in two", "button", modal("two"));
+  // A dialog takes the focus as it opens.
+  inOne.focus();
+  expect(screen()).toEqual(["one", "in one"]);
+  inTwo.focus();
+  expect(screen()).toEqual(["two", "in two"]);
+});
+
+test("a dialog opened from inside another leaves the rest of that one out", () => {
+  const lower = modal("lower");
+  add("beside", "button", lower);
+  add("inside", "button", modal("upper", lower)).focus();
+  expect(screen()).toEqual(["upper", "inside"]);
+});
+
+test("an open popover is left out when it is outside the dialog, and stays inside it", () => {
+  add("in outer", "button", add("outer", "div", undefined, { popoverOpen: true }));
+  const dialog = modal("dialog");
+  add("in inner", "button", add("inner", "div", dialog, { popoverOpen: true }));
+  expect(screen()).toEqual(["dialog", "inner", "in inner"]);
+});
+
+test("a frame that is behind or inert is left out with all it holds, also an open dialog", () => {
+  const { frame, body } = frameIn("frame");
+  add("in frame", "button", body);
+  add("in its dialog", "button", modal("its dialog", body));
+  const dialog = modal("dialog");
+  expect(screen()).toEqual(["dialog"]);
+  dialog.modal = false;
+  frame.inert = true;
+  expect(screen()).toEqual(["dialog"]);
+  frame.inert = false;
+  expect(screen()).toEqual(["frame", "its dialog", "in its dialog", "dialog"]);
+});
+
+test("a dialog in a frame leaves out the rest of that frame only", () => {
+  add("before");
+  const { body } = frameIn("frame");
+  add("in frame", "button", body);
+  modal("its dialog", body);
+  const other = frameIn("other");
+  add("in other", "button", other.body);
+  add("after");
+  expect(screen()).toEqual(["before", "frame", "its dialog", "other", "in other", "after"]);
+});
+
+test("a frame in the dialog is read, and the page around it is still behind", () => {
+  add("before");
+  const { body } = frameIn("frame", modal("dialog"));
+  add("in frame", "button", body);
+  modal("its dialog", body);
+  add("after");
+  expect(screen()).toEqual(["dialog", "frame", "its dialog"]);
+});
+
+test("what a slot shows in the dialog of a component stays", () => {
+  const host = add("host", "x-dialog");
+  const dialog = host.appendToShadow(make("dialog", "dialog", undefined, { modal: true }));
+  host.appendToShadow(make("beside", "button"));
+  const slot = add("slot", "slot", dialog);
+  add("slotted", "button", host).assignedSlot = slot;
+  add("in no slot", "button", host);
+  expect(screen().sort()).toEqual(["dialog", "slot", "slotted"]);
+  slot.inert = true;
+  expect(screen()).toEqual(["dialog"]);
+});
+
+test("a dialog that is not modal, one by its role only and a fullscreen element leave out nothing", () => {
+  add("page");
+  add("in open", "button", add("open", "dialog", undefined, { open: true }));
+  const role = add("by role", "div");
+  role.setAttribute("role", "dialog");
+  role.setAttribute("aria-modal", "true");
+  // ':modal' matches an element in fullscreen too.
+  add("in fullscreen", "button", add("fullscreen", "div", undefined, { modal: true }));
+  expect(screen()).toEqual(["page", "open", "in open", "by role", "fullscreen", "in fullscreen"]);
+});
+
+test("a name keeps the text of what is left out", () => {
+  const button = add("save", "button", modal("dialog"));
+  button.appendText("Save");
+  const icon = add("hint", "span", button, { inert: true });
+  icon.appendText(" all");
+  const names = (nodes: readonly SemanticNode[]) => JSON.stringify(nodes).match(/"name":"Save all"/g)?.length;
+  expect(names(read(true).nodes)).toBe(1);
+  expect(names(read().nodes)).toBe(1);
+  expect(screen()).toEqual(["dialog", "save"]);
+});
+
+test("what is left out does not count toward the limit of nodes", () => {
+  for (let i = 0; i < 20; i++) add(`page ${i}`);
+  add("inside", "button", modal("dialog"));
+  add("inert", "div", undefined, { inert: true });
+  const { nodes, truncated } = read(true, 2);
+  expect([idsOf(nodes), truncated]).toEqual([["dialog", "inside"], false]);
+  expect(read(true, 1).truncated).toBe(true);
+  expect(read(false, 2).truncated).toBe(true);
+});
+
+test("nor does its depth, unless the dialog could be there", () => {
+  let deep = add("top", "div");
+  for (let i = 0; i < 60; i++) deep = add(`deep ${i}`, "div", deep);
+  expect(read(true).truncated).toBe(true);
+  const dialog = modal("dialog");
+  expect(read(true).truncated).toBe(false);
+  dialog.modal = false;
+  modal("deep dialog", deep);
+  // An agent has to know that the empty screen is not all there is.
+  const { nodes, truncated } = read(true);
+  expect([idsOf(nodes), truncated]).toEqual([[], true]);
+});
+
+test("the dialog on top is worked out once in each read", () => {
+  let asked = 0;
+  modal("dialog");
+  // The focus is nowhere, so the pointer has to say which one is on top.
+  const page = env.document.body.ownerDocument!;
+  const { elementFromPoint } = page;
+  page.elementFromPoint = (x, y) => (asked++, elementFromPoint(x, y));
+  for (let i = 0; i < 50; i++) add(`page ${i}`);
+  expect(screen()).toEqual(["dialog"]);
+  // The dialog, and again in what it holds until there is nothing more inside.
+  expect(asked).toBeLessThanOrEqual(2);
+});
+
+async function engineOn(answer?: (script: string) => unknown) {
+  const server = serveFakePage(answer);
+  opened.push(() => server.stop(true));
+  const engine = tauri({
+    mode: "attach",
+    bridgePort: server.port!,
+    expectedTitle: "Sample App (e2e)",
+    ready: "true",
+  });
+  const signal = new AbortController().signal;
+  await engine.init!({ signal, log: () => {} } as never);
+  opened.push(() => engine.dispose!({} as never));
+  return { engine, context: { timeoutMs: 5_000, signal } as never };
+}
+
+test("observe leaves out what locate finds", async () => {
+  add("page");
+  add("inside", "button", modal("dialog"));
+  const { engine, context } = await engineOn();
+  expect(idsOf([(await engine.observe!(context)).root])).toEqual(["dialog", "inside"]);
+  const button = { kind: "query", query: { kind: "role", value: { kind: "string", value: "button", exact: true } } };
+  expect(idsOf(await engine.locate!(button as never, context))).toEqual(["page", "inside"]);
+});
+
+test("the second read of observe leaves it out too", async () => {
+  add("page");
+  const dialog = modal("dialog");
+  const secret = add("secret", "input", dialog);
+  secret.setAttribute("type", "password");
+  let pictures = 0;
+  // The field leaves before the first picture, which asks for another tree.
+  const { engine, context } = await engineOn((script) => {
+    if (script.includes(HIDE_SCRIPT)) {
+      pictures++;
+      dialog.children.length = 0;
+      return 0;
+    }
+    return script.includes(SHOW_SCRIPT) ? true : undefined;
+  });
+  const seen = await engine.observe!(context, { pixels: true });
+  expect(pictures).toBe(2);
+  expect(idsOf([seen.root])).toEqual(["dialog"]);
+});
