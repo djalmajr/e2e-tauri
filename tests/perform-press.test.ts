@@ -1239,7 +1239,8 @@ describe("tap focus default (defocus blur)", () => {
     expect(env.document.activeElement).toBe(btn);
   });
 
-  test("blur is synthesized exactly once when focus() fired no blur (WebKitGTK build)", () => {
+  test("blur is synthesized exactly once when focus() fired no blur (WebKitGTK 2.54)", () => {
+    FakeEl.focusEvents = BEHIND_ON_LINUX;
     const { input } = focusedInputWithButton();
     let blurs = 0;
     input.handlers.blur = () => {
