@@ -218,6 +218,8 @@ const MAX_SCROLLS = 3;
 const MARK_MS = 2_000;
 /** How long a field that the page locked in the middle of the typing can stay so. */
 const UNLOCKED_MS = 250;
+/** How often an element that cannot be reached is asked for again. */
+const REACH_MS = 50;
 
 interface Screenshot {
   /** How many fields and frames were hidden. */
@@ -710,16 +712,37 @@ export function tauri(
     context?: OperationContext,
   ): Promise<void> => {
     const bounds = boundsOf(context ?? {});
+    const reach = within(bounds, context?.timeoutMs ?? TEST_SCRIPT_MS);
     let budget: Budget = context;
     let isStill = false;
-    for (let scrolls = 0; ; scrolls++) {
+    let scrolls = 0;
+    for (;;) {
+      const asked = Date.now();
       const result = await evalBounded(
         performScript({ ...payload, scrolled: scrolls === MAX_SCROLLS }),
         budget,
         "ACTION_MAY_HAVE_COMMITTED",
       );
       throwIfActionError(result, ref);
-      if (!(result as { scrolled?: boolean }).scrolled) return typeRest(result, bounds);
+      const { scrolled, unreachable } = result as { scrolled?: boolean; unreachable?: string };
+      if (unreachable !== undefined) {
+        // No question starts without time for its answer, as this page gives it:
+        // one that is cut short could not say that nothing was done.
+        const answerMs = Date.now() - asked;
+        const left = reach.deadline - Date.now() - Math.max(REACH_MS, 2 * answerMs);
+        if (left <= 0) {
+          throw new EngineError(
+            "NOT_ACTIONABLE",
+            `${payload.action.kind}: node ${ref.id} ${unreachable}`,
+            { retryable: false },
+          );
+        }
+        await cancellable(bounds.signal, () => sleep(Math.min(REACH_MS, left)));
+        budget = leftOf(bounds);
+        continue;
+      }
+      if (!scrolled) return typeRest(result, bounds);
+      scrolls++;
       isStill = await waitForScroll(bounds, isStill ? HIDDEN_PAGE_MS : SCROLL_HEARD_MS);
       budget = leftOf(bounds);
     }

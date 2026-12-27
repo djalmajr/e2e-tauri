@@ -580,6 +580,8 @@ describe("reader context threads through a non-interesting wrapper", () => {
 });
 
 describe("host inert/visibility propagates into frame contents", () => {
+  /** Nothing was done yet: the engine asks again. */
+  const INERT = { ok: true, unreachable: "is inside an inert subtree" };
   function inertGuestFrame() {
     const guest = makeFrameDoc();
     const btn = new FakeEl("button", env.log, {
@@ -598,7 +600,8 @@ describe("host inert/visibility propagates into frame contents", () => {
     const result = evalInFakeDom<Record<string, unknown>>(
       performScript({ refId: "n9", action: { kind: "focus" } as never }),
     );
-    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(result).toEqual(INERT);
+    expect(btn.focusCalls).toEqual([]);
     expect(guest.activeElement).not.toBe(btn);
   });
 
@@ -613,7 +616,8 @@ describe("host inert/visibility propagates into frame contents", () => {
     const result = evalInFakeDom<Record<string, unknown>>(
       performScript({ refId: "n9", action: { kind: "focus" } as never }),
     );
-    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(result).toEqual(INERT);
+    expect(btn.focusCalls).toEqual([]);
     expect(guest.activeElement).not.toBe(btn);
   });
 
@@ -695,18 +699,20 @@ describe("host inert/visibility propagates into frame contents", () => {
     expect(env.document.activeElement).toBe(after);
   });
 
-  test("tap does not move focus into an inert-wrapped guest button", () => {
+  test("tap sends nothing to an inert-wrapped guest button", () => {
     const { guest, btn } = inertGuestFrame();
     const result = evalInFakeDom<Record<string, unknown>>(
       performScript({ refId: "n9", action: { kind: "tap" } as never }),
     );
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual(INERT);
+    expect(env.log).toEqual([]);
     expect(guest.activeElement).not.toBe(btn);
   });
 
-  test("press does not pre-focus an inert-wrapped guest button", () => {
+  test("press sends nothing to an inert-wrapped guest button", () => {
     const { guest, btn } = inertGuestFrame();
-    expect(pressOn("n9", "Enter")).toEqual({ ok: true });
+    expect(pressOn("n9", "Enter")).toEqual(INERT);
+    expect(env.log).toEqual([]);
     expect(guest.activeElement).not.toBe(btn);
   });
 });

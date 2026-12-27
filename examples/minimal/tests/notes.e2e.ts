@@ -418,6 +418,46 @@ test("a disabled field takes no action", async ({ screen, tauri }) => {
   await expect(field).toHaveValue("");
 });
 
+test("what is behind a dialog or inert is out of reach, until it is not", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend", \`<button id="under">Under</button>
+      <input id="behind" aria-label="Behind" value="old"><output aria-label="Heard"></output>
+      <dialog aria-label="Notice"><button>Fine</button></dialog>\`);
+    const heard = document.querySelector("output[aria-label=Heard]");
+    for (const type of ["click", "keydown", "input"]) {
+      for (const id of ["under", "behind"]) {
+        document.getElementById(id).addEventListener(type, () => (heard.textContent += type + " "));
+      }
+    }
+    document.querySelector("dialog[aria-label=Notice]").showModal();
+    return "ready";
+  })()`);
+  const under = screen.getByRole("button", "Under");
+  const field = screen.getByRole("textbox", "Behind");
+  const heard = () => tauri.evalJs(`document.querySelector("output[aria-label=Heard]").textContent`);
+  const refusal = (action: Promise<unknown>) =>
+    action.then(() => "accepted", (error: unknown) => String(error));
+
+  const timeout = 1_000;
+  expect(await refusal(under.tap({ timeout }))).toContain("behind an open modal dialog");
+  expect(await refusal(under.press("Enter", { timeout }))).toContain("behind an open modal dialog");
+  expect(await refusal(field.fill("new", { timeout }))).toContain("behind an open modal dialog");
+  expect(await heard()).toBe("");
+
+  // A page takes a moment to close its dialog, and to give the rest back.
+  await tauri.evalJs(`(() => {
+    document.getElementById("behind").inert = true;
+    setTimeout(() => document.querySelector("dialog[aria-label=Notice]").close(), 300);
+    return "closing";
+  })()`);
+  await under.tap();
+  expect(await heard()).toBe("click ");
+  expect(await refusal(field.press("x", { timeout }))).toContain("inside an inert subtree");
+  await tauri.evalJs(`setTimeout(() => (document.getElementById("behind").inert = false), 300), "soon"`);
+  await field.fill("new");
+  await expect(field).toHaveValue("new");
+});
+
 // Fails when nothing of the window is on the screen: the system then stops the
 // page, and whatever waits for an animation waits forever.
 test("the page draws its animations during the run", async ({
