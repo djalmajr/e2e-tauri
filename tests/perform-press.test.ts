@@ -4,7 +4,8 @@ import {
   performScript,
   SCROLL_HEARD_SOURCE,
 } from "../src/perform.ts";
-import { READER_SOURCE } from "../src/reader.ts";
+import type { SemanticNode } from "e2e/engine";
+import { READER_SOURCE, readerScript, type ReaderPayload } from "../src/reader.ts";
 import {
   FakeEl,
   FakeEvent,
@@ -988,6 +989,164 @@ describe("pointer position (executed in-page source)", () => {
       rect.x = 500;
     };
     expect(act("tap", btn).at(-1)).toEqual(["click", 130, 50]);
+  });
+
+  // What each says and takes was measured in WebKit.
+  describe("a control that something around it disables", () => {
+    const TYPED = { kind: "fill", value: "new", sensitive: false } as const;
+    const ACTIONS = [TYPED, { kind: "press", key: "x" }, { kind: "clear" }, { kind: "tap" }, { kind: "focus" }] as const;
+    /** A field, inside each of the elements given, from the outside in. */
+    function inside(...around: FakeEl[]): FakeEl {
+      let at: FakeEl = env.document.body;
+      for (const el of around) at = at.append(el);
+      return at.append(new FakeEl("input", env.log, { value: "old" })).stamp("n1");
+    }
+    const el = (tag: string, attrs: Record<string, string> = {}, disabled = false) => new FakeEl(tag, env.log, { attrs, disabled });
+    const send = (action: object & { kind: string; key?: string }) =>
+      evalInFakeDom<Record<string, unknown>>(performScript({ refId: "n1", action: action as never, ...(action.key ? { parsedKey: parsePressKey(action.key) } : {}) }));
+    const isRead = (field: FakeEl) => {
+      const states: unknown[] = [];
+      const visit = (nodes: readonly SemanticNode[] = []) => nodes.forEach((node) => (node.value === field.value && states.push(node.states?.disabled), visit(node.children)));
+      visit(evalInFakeDom<ReaderPayload>(readerScript(100)).nodes);
+      return states;
+    };
+
+    test.each([
+      ["a fieldset", () => [el("fieldset", {}, true), el("div")]],
+      ["a fieldset around another", () => [el("fieldset", {}, true), el("fieldset")]],
+      ["aria-disabled of a group", () => [el("div", { role: "group", "aria-disabled": "true" }), el("div")]],
+      ["aria-disabled around its component", () => [el("div", { role: "group", "aria-disabled": "true" }), el("my-field")]],
+    ] as const)("%s: takes nothing, and is read as disabled", (name, around) => {
+      const field = inside(...around());
+      if (name.endsWith("component")) {
+        const component = field.parentElement!;
+        component.children.length = component.childNodes.length = 0;
+        field.parentElement = null;
+        component.appendToShadow(field);
+      }
+      expect(isRead(field)).toEqual([true]);
+      field.stamp("n1");
+      // What is only said to be disabled still takes the focus, in a browser too.
+      const refused = name.startsWith("aria") ? ACTIONS.filter(({ kind }) => kind !== "focus" && kind !== "clear") : ACTIONS;
+      for (const action of refused) expect(send(action)).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+      expect(field.value).toBe("old");
+      expect(field.dispatched).toHaveLength(0);
+      expect(env.document.activeElement).not.toBe(field);
+    });
+
+    test.each([
+      ["the first legend of the fieldset", () => [el("fieldset", {}, true), el("legend")]],
+      ["a fieldset that is not disabled", () => [el("fieldset")]],
+      ["aria-disabled=false inside aria-disabled=true", () => [el("div", { "aria-disabled": "true" }), el("div", { "aria-disabled": "false" })]],
+    ] as const)("%s: takes a text, and is read as enabled", (_name, around) => {
+      const field = inside(...around());
+      expect(isRead(field)).toEqual([undefined]);
+      field.stamp("n1");
+      expect(send(TYPED)).toEqual({ ok: true });
+      expect(field.value).toBe("new");
+    });
+
+    test("only what can be disabled is", () => {
+      const bar = env.document.body.append(el("div", { role: "toolbar", "aria-disabled": "true" }));
+      bar.append(el("div", { role: "img", "data-testid": "picture" }));
+      bar.append(el("div", { role: "button", "data-testid": "button" }));
+      const pick = env.document.body.append(el("select"));
+      pick.append(el("optgroup", {}, true)).append(el("option", { "data-testid": "option of a disabled group" }));
+      pick.append(el("option", { "data-testid": "option" }));
+      const form = env.document.body.append(el("fieldset", {}, true));
+      const legend = form.append(el("legend")).append(el("select"));
+      legend.append(el("option", { "data-testid": "option of the legend" }));
+      form.append(el("select")).append(el("option", { "data-testid": "option of a disabled form" }));
+      form.append(el("fieldset", { "data-testid": "fieldset of a disabled form" }));
+      const grid = env.document.body.append(el("table", { role: "grid", "aria-disabled": "true" }));
+      grid.append(el("tr", { "data-testid": "row" })).append(el("th", { "data-testid": "header" }));
+      bar.append(el("a", { href: "#x", "data-testid": "link" }));
+      bar.append(el("a", { "data-testid": "text" }));
+      const said: Record<string, unknown> = {};
+      const visit = (nodes: readonly SemanticNode[] = []) => nodes.forEach((node) => (node.testId && (said[node.testId] = node.states?.disabled), visit(node.children)));
+      visit(evalInFakeDom<ReaderPayload>(readerScript(100)).nodes);
+      expect(said).toEqual({
+        picture: undefined, button: true, link: true, text: undefined, row: true, header: true, "fieldset of a disabled form": true,
+        "option of a disabled group": true, option: undefined, "option of a disabled form": true, "option of the legend": undefined,
+      });
+    });
+
+    test("the text of a button and the label of a field take no tap either", () => {
+      const button = env.document.body.append(el("fieldset", {}, true)).append(el("button"));
+      const label = env.document.body.append(el("label"));
+      const field = Object.assign(label, { control: env.document.body.append(el("input", {}, true)) }).control;
+      const said = env.document.body.append(el("div", { role: "button", "aria-disabled": "true" }));
+      for (const around of [button, label, said]) {
+        const text = around.append(el("span")).stamp("n1");
+        for (const kind of ["tap", "doubleTap", "secondaryTap"]) expect(send({ kind })).toMatchObject({ __e2eError: "NOT_ACTIONABLE", message: "node n1 is disabled" });
+        expect(send({ kind: "hover" })).toEqual({ ok: true });
+        expect(text.dispatched.map((e) => e.type)).not.toContain("mousedown");
+        text.stamp("gone");
+      }
+      field.disabled = false;
+      label.children[0]!.stamp("n1");
+      expect(send({ kind: "tap" })).toEqual({ ok: true });
+      label.children[0]!.stamp("gone");
+      field.disabled = true;
+      label.append(el("a", { href: "#terms" })).append(el("span")).stamp("n1");
+      expect(send({ kind: "tap" })).toEqual({ ok: true });
+    });
+
+    test("what can take a tap for itself takes it in the label of a disabled field", () => {
+      const label = Object.assign(env.document.body.append(el("label")), { control: env.document.body.append(el("input", {}, true)) });
+      const parts = [el("span", { role: "link" }), el("summary"), el("my-icon"), el("span", { tabindex: "0" }), new FakeEl("div", env.log, { isContentEditable: true })];
+      for (const part of parts) {
+        const text = label.append(part).append(el("span")).stamp("n1");
+        expect(send({ kind: "tap" })).toEqual({ ok: true });
+        text.stamp("gone");
+      }
+      // In a disabled button, nothing does.
+      env.document.body.append(el("button", {}, true)).append(el("span", { tabindex: "0" })).stamp("n1");
+      expect(send({ kind: "tap" })).toMatchObject({ message: "node n1 is disabled" });
+    });
+
+    test("the text that a component shows in its disabled button takes no tap", () => {
+      const component = env.document.body.append(el("my-button"));
+      const slot = component.appendToShadow(el("button", {}, true)).append(el("slot"));
+      Object.assign(component.append(el("span")).stamp("n1"), { assignedSlot: slot });
+      expect(send({ kind: "tap" })).toMatchObject({ message: "node n1 is disabled" });
+    });
+
+    test("a form is read when one of its fields has the name of a method", () => {
+      const form = env.document.body.append(el("form", { "aria-label": "Search" }));
+      const field = form.append(el("input", { name: "matches", "aria-label": "Matches" }, true));
+      Object.assign(form, { matches: field });
+      expect(isRead(field)).toEqual([true]);
+    });
+
+    test("a text is tapped in a form with a field named tagName", () => {
+      const form = env.document.body.append(el("form"));
+      form.append(el("span")).stamp("n1");
+      Object.defineProperty(form, "tagName", { value: form.append(el("input")) });
+      expect(send({ kind: "tap" })).toEqual({ ok: true });
+    });
+
+    test("Tab goes over it, a tap at its place leaves the field, and focus says why", () => {
+      const before = env.document.body.append(el("input")).stamp("n1");
+      const form = env.document.body.append(el("fieldset", {}, true));
+      const button = form.append(new FakeEl("button", env.log, { rect: { x: 500, y: 500, width: 20, height: 20 } }));
+      const after = env.document.body.append(el("input"));
+      before.focus();
+      expect(send({ kind: "press", key: "Tab" })).toEqual({ ok: true });
+      expect(env.document.activeElement).toBe(after);
+      expect(evalInFakeDom<object>(performScript({ refId: "root", action: { kind: "tap" }, point: { x: 510, y: 510 } }))).toEqual({ ok: true });
+      expect(env.document.activeElement).not.toBe(after);
+      before.stamp("gone");
+      button.stamp("n1");
+      expect(send({ kind: "focus" })).toMatchObject({ message: "node n1 is disabled" });
+    });
+
+    test("an option whose owner is in a disabled fieldset takes no key", () => {
+      const owner = env.document.body.append(el("fieldset", {}, true)).append(el("input", { "aria-activedescendant": "row" }));
+      env.document.body.append(el("li", { id: "row", role: "option" })).stamp("n1");
+      expect(send({ kind: "press", key: "Enter" })).toMatchObject({ message: expect.stringContaining("is disabled") });
+      expect(owner.dispatched).toHaveLength(0);
+    });
   });
 
   // Mutation captured: a dispatched click, which activates such a control.

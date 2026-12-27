@@ -206,7 +206,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   }
   function isEditable(el) {
     if (!el) return false;
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return !isNativelyDisabled(el) && !el.readOnly;
     return !!el.isContentEditable;
   }
   function nativeSet(el, value) {
@@ -750,7 +750,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     return false;
   }
   function isTabbableEl(el) {
-    if (!el || el.disabled === true) return false;
+    if (!el || isNativelyDisabled(el)) return false;
     var tag = el.tagName;
     var ti = typeof el.tabIndex === 'number' ? el.tabIndex : -1;
     if (ti < 0) return false;
@@ -1059,7 +1059,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     return null;
   }
   function isFocusableForTap(el) {
-    if (!el || el.disabled === true) return false;
+    if (!el || isNativelyDisabled(el)) return false;
     if (el.tagName === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
     // The editor, not a paragraph in it, which takes no focus.
     if (isCEEl(el)) return !(el.parentElement && el.parentElement.isContentEditable === true);
@@ -1428,10 +1428,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   }
   var el = findById(payload.refId);
   if (!el) return err('NODE_STALE', 'node ' + payload.refId + ' is gone');
-  if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') {
-    if (kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'fill' || kind === 'press') {
-      return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
-    }
+  var isTap = kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap';
+  if (((isTap || kind === 'fill' || kind === 'press') && isDisabled(el)) || (isTap && isDisabled(usedByTap(el))) ||
+    (kind === 'focus' && isNativelyDisabled(el))) {
+    return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
   }
   var waiting = null;
   switch (kind) {
@@ -1443,7 +1443,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
       if (!payload.scrolled && !isTouchable(el) && bringIntoView(el)) return { ok: true, scrolled: true };
       return actWithPointer(el);
     case 'focus':
-      if ((waiting = outOfReach(el))) return el.disabled === true ? err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled') : waiting;
+      if ((waiting = outOfReach(el))) return waiting;
       moveFocus(el);
       if (el.getRootNode().activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
@@ -1471,7 +1471,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
       var pressTarget = el;
       if (!isFocusableEl(el)) {
         var owner = activeDescendantOwnerOf(el);
-        if (owner && owner.getAttribute('aria-disabled') === 'true') return err('NOT_ACTIONABLE', 'press: the element that has the keyboard focus for node ' + payload.refId + ' is disabled');
+        if (owner && isDisabled(owner)) return err('NOT_ACTIONABLE', 'press: the element that has the keyboard focus for node ' + payload.refId + ' is disabled');
         if (owner) pressTarget = owner;
         else if (isActiveDescendantItemEl(el)) return err('NOT_ACTIONABLE', 'press: node ' + payload.refId + ' is not focusable, has a composite item role relying on aria-activedescendant, and no focusable owner claims it; refusing to dispatch keys to an element that cannot receive keyboard focus');
         // Any other non-focusable target dispatches to itself as

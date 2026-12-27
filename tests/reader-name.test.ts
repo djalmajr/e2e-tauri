@@ -121,6 +121,12 @@ describe("names and roles, as a browser gives them", () => {
       ["heading", "Three"],
       ["none", undefined],
     ]);
+    // It takes no focus there.
+    const form = new FakeEl("fieldset", env.log, { disabled: true });
+    form.append(el("button", { role: "presentation" }, "Five"));
+    env.document.body.append(form);
+    const { nodes } = evalInFakeDom<{ nodes: { children: { role: string }[] }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+    expect(nodes.at(-1)!.children.map(({ role }) => role)).toEqual(["presentation"]);
   });
 });
 

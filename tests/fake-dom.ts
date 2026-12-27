@@ -626,7 +626,7 @@ export class FakeEl {
     this.focusCalls.push(options);
     // Browser-like: focus() is a no-op for elements that are not
     // focusable (a plain div without tabindex, a disabled control).
-    if (this.disabled) return;
+    if (this.matches(":disabled")) return;
     const natural =
       this.tagName === "BUTTON" ||
       this.tagName === "INPUT" ||
@@ -665,8 +665,18 @@ export class FakeEl {
     if (selector === ":modal") return this.modal;
     if (selector === ":popover-open") return this.popoverOpen;
     if (selector === ":fullscreen") return this.fullscreen;
+    if (selector === "optgroup[disabled] option, fieldset[disabled] > :not(legend:first-of-type) *") return this.#isIn("optgroup") || this.#isIn("fieldset");
     if (selector !== ":disabled") throw new Error(`not modeled: ${selector}`);
-    return this.disabled || this.closest("fieldset")?.disabled === true;
+    return this.disabled || (/^(BUTTON|FIELDSET|INPUT|SELECT|TEXTAREA)$/.test(this.tagName) && this.#isIn("fieldset"));
+  }
+
+  /** In one that is disabled. What is in the first legend of a fieldset is not. */
+  #isIn(tag: "fieldset" | "optgroup"): boolean {
+    for (let child: FakeEl = this, at = this.parentElement; at; child = at, at = at.parentElement) {
+      if (at.tagName !== tag.toUpperCase() || !at.disabled) continue;
+      if (child !== at.children.find((other) => other.tagName === "LEGEND")) return true;
+    }
+    return false;
   }
 
   /** What a click does, sent by `click()` or dispatched as an event. */

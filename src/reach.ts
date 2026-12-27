@@ -78,6 +78,43 @@ export const REACH_SOURCE = `
     }
     return false;
   }
+  // What a person cannot use, as the web engine of e2e says it. The property is
+  // of the element alone, or of a component of the app: a fieldset disables what
+  // is in it too, except in its first legend.
+  function isNativelyDisabled(el) {
+    if (el.disabled === true) return true;
+    // The browser leaves the fieldset out for these two.
+    if (/^(OPTION|OPTGROUP)$/.test(el.tagName)) return el.matches('optgroup[disabled] option, fieldset[disabled] > :not(legend:first-of-type) *');
+    // A form gives its fields as properties: one of them can be named 'matches'.
+    return el.tagName !== 'FORM' && el.matches(':disabled');
+  }
+  var DISABLED_ROLES = /^(application|button|composite|gridcell|group|input|link|menuitem|scrollbar|separator|tab|checkbox|columnheader|combobox|grid|listbox|menu|menubar|menuitemcheckbox|menuitemradio|option|radio|radiogroup|row|rowheader|searchbox|select|slider|spinbutton|switch|tablist|textbox|toolbar|tree|treegrid|treeitem)$/;
+  // Also by the aria-disabled of what it is in, for a role that can have one.
+  function isDisabled(el) {
+    if (isNativelyDisabled(el)) return true;
+    var said = el.getAttribute('aria-disabled');
+    var role = (el.getAttribute('role') || '').trim().split(' ')[0].toLowerCase();
+    var takesIt = role ? DISABLED_ROLES.test(role)
+      : /^(BUTTON|INPUT|SELECT|TEXTAREA|OPTION|OPTGROUP|FIELDSET|DETAILS|HR|TR|TH)$/.test(el.tagName) || (el.tagName === 'A' && el.hasAttribute('href'));
+    var cur = el;
+    while (takesIt && cur && said !== 'true' && said !== 'false') {
+      cur = cur.parentElement || cur.getRootNode().host;
+      said = cur && cur.getAttribute('aria-disabled');
+    }
+    return said === 'true';
+  }
+  // What a tap on an element uses: the button it is drawn in, or the field of
+  // its label, unless something in the label can take the tap for itself.
+  function usedByTap(el) {
+    var takesTap = false;
+    for (var cur = el; cur; cur = parentOf(cur)) {
+      var role = cur.getAttribute('role') || '';
+      if (/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(cur.tagName) || /^(button|checkbox|radio)$/.test(role)) return cur;
+      if (cur.tagName === 'LABEL') return !takesTap && cur.control || el;
+      if (role === 'link' || cur.tagName === 'SUMMARY' || /-/.test(cur.tagName) || cur.isContentEditable || cur.hasAttribute('tabindex')) takesTap = true;
+    }
+    return el;
+  }
   // Between the document of an element and the top page.
   function boxOf(el) {
     var box = { x: 0, y: 0, scaleX: 1, scaleY: 1 };

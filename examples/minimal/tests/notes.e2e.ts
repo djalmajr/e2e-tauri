@@ -418,6 +418,21 @@ test("a disabled field takes no action", async ({ screen, tauri }) => {
   await expect(field).toHaveValue("");
 });
 
+test("a form that its fieldset disables takes nothing until it is free", async ({ screen, tauri }) => {
+  await tauri.evalJs(`document.body.insertAdjacentHTML("beforeend",
+    '<fieldset disabled><legend><input aria-label="Of the legend"></legend><input aria-label="City"><button><span>Send</span></button></fieldset>'), "ready"`);
+  const city = screen.getByRole("textbox", "City");
+  await expect(city).toBeDisabled();
+  await expect(screen.getByRole("button", "Send")).toBeDisabled();
+  await expect(screen.getByRole("textbox", "Of the legend")).toBeEnabled();
+  expect(await city.fill("Too early", { timeout: 1_000 }).then(() => "typed", String)).toContain("disabled");
+  expect(await screen.getByText("Send").tap({ timeout: 1_000 }).then(() => "tapped", String)).toContain("disabled");
+  await expect(city).toHaveValue("");
+  await tauri.evalJs(`document.querySelector("fieldset:disabled").disabled = false, "free"`);
+  await city.fill("Recife");
+  await expect(city).toHaveValue("Recife");
+});
+
 test("what is behind a dialog or inert is out of reach, until it is not", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     document.body.insertAdjacentHTML("beforeend", \`<button id="under">Under</button>
