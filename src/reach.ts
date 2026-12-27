@@ -1,10 +1,7 @@
-/** The elements directly in one. In-page source, as below. */
+/** What is directly in an element: for a form, its texts too. In-page source, as below. */
 export const CHILDREN_SOURCE = `
   // A form gives its fields as properties: one named 'children' hides the rest.
-  function childrenOf(el) {
-    if (el.tagName !== 'FORM') return el.children || [];
-    return Array.prototype.filter.call(el.childNodes, function (node) { return node.nodeType === 1; });
-  }`;
+  function childrenOf(el) { return el.tagName === 'FORM' ? el.childNodes : el.children || []; }`;
 
 /**
  * Whether a person can reach an element, or it is `inert`, or behind the modal
