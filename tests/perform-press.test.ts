@@ -1022,6 +1022,10 @@ describe("pointer position (executed in-page source)", () => {
       const states: unknown[] = [];
       const visit = (nodes: readonly SemanticNode[] = []) => nodes.forEach((node) => (node.value === field.value && states.push(node.states?.disabled), visit(node.children)));
       visit(evalInFakeDom<ReaderPayload>(readerScript(100)).nodes);
+      // The numbers that the read gave are of the test again.
+      (function forget(at: FakeEl): void {
+        at.stamp("gone").children.forEach(forget);
+      })(env.document.body);
       return states;
     };
 
@@ -2952,6 +2956,13 @@ describe("press on an aria-activedescendant option reaches its focusable owner",
     expect(pressOn(option, "Enter")).toEqual({ ok: true });
   });
 
+  test("an owner that takes the focus comes before a disabled one", () => {
+    const locked = env.document.body.append(new FakeEl("input", env.log, { disabled: true, attrs: { "aria-activedescendant": "palette-row-0" } }));
+    const { input, option } = paletteScene();
+    expect(pressOn(option, "Enter")).toEqual({ ok: true });
+    expect([locked, input].map((el) => el.dispatched.filter((event) => event.type === "keydown").length)).toEqual([0, 1]);
+  });
+
   test("an option that no owner claims via aria-activedescendant is refused, never a silent ok", () => {
     const { input, option } = paletteScene();
     input.setAttribute("aria-activedescendant", "palette-row-9");
@@ -3063,11 +3074,11 @@ describe("a field with a picker", () => {
   const TAKES: Record<string, (text: string) => string> = {
     date: (text) => (/^\d{4}-\d\d-\d\d$/.test(text) ? text : ""),
     time: (text) => (/^[01]\d:\d\d$/.test(text) ? text : ""),
-    "datetime-local": (text) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(text) ? text : ""),
+    "datetime-local": (text) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d(:00)?$/.test(text) ? text.slice(0, 16) : ""),
     month: (text) => (/^\d{4}-\d\d$/.test(text) ? text : ""),
     week: (text) => (/^\d{4}-W\d\d$/.test(text) ? text : ""),
     color: (text) => (/^#[\da-f]{6}$/i.test(text) ? text.toLowerCase() : "#000000"),
-    range: (text) => (/^\d+$/.test(text) ? String(Math.min(100, Number(text))) : "50"),
+    range: (text) => (/^[\d.]+$/.test(text) ? String(Math.min(100, Number(text))) : "50"),
   };
   function picker(type: string, value: string): FakeEl {
     const el = env.document.body.append(new FakeEl("input", env.log, { attrs: { type } })).stamp("n1");
@@ -3118,6 +3129,35 @@ describe("a field with a picker", () => {
       expect(answer.message).toContain(`does not take ${JSON.stringify(text)}: its value would be ${JSON.stringify(taken)}`);
     }
     expect([el.value, heard(el)]).toEqual([before, []]);
+  });
+
+  test.each([
+    ["datetime-local", "2026-12-27T10:30:00", "2026-12-27T10:30"],
+    ["range", "0.30", "0.3"],
+  ])("%s takes %s, which it writes in another way", (kind, text, value) => {
+    const el = picker(kind, "");
+    expect([fill(text), el.value, heard(el)]).toEqual([{ ok: true }, value, ["input", "change"]]);
+  });
+
+  test("a text field that becomes a date as it gets the focus is filled as one", () => {
+    const el = picker("date", "");
+    el.setAttribute("type", "text");
+    el.addEventListener("focus", () => el.setAttribute("type", "date"));
+    expect([fill("2026-12-27"), el.value, heard(el)]).toEqual([{ ok: true }, "2026-12-27", ["input", "change"]]);
+  });
+
+  test("one that is locked as it gets the focus is not written", () => {
+    const el = picker("date", "2026-01-02");
+    el.addEventListener("focus", () => Object.assign(el, { readOnly: true }));
+    expect(fill("2026-12-27")).toEqual({ ok: true, unreachable: "is locked as it gets the focus" });
+    expect([el.value, heard(el)]).toEqual(["2026-01-02", []]);
+  });
+
+  test("an element of another kind is refused at once, and not waited for", () => {
+    env.document.body.append(new FakeEl("button", env.log, { disabled: true })).stamp("n1");
+    expect(fill("x")).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+    expect(send({ kind: "clear" })).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+    expect(send({ kind: "selectOption", value: "x" })).toMatchObject({ __e2eError: "UNSUPPORTED_CAPABILITY" });
   });
 
   test.each([{ kind: "fill", value: "" }, { kind: "clear" }])("%p empties a date once, and is refused by a range", (action) => {
@@ -3207,6 +3247,17 @@ describe("selectOption", () => {
     expect([choose("Green"), values()]).toEqual([{ ok: true }, ["v2"]]);
   });
 
+  test("of two with one label, the one that is chosen stays", () => {
+    const { el, values } = select(["Red", "Green", "Green"], [2]);
+    expect([choose("Green"), values(), heard(el)]).toEqual([{ ok: true }, ["v2"], []]);
+  });
+
+  test("a list that is locked as it gets the focus is not changed", () => {
+    const { el, values } = select(["Red", "Green"]);
+    el.addEventListener("focus", () => (el.disabled = true));
+    expect([choose("Green"), values()]).toEqual([{ ok: true, unreachable: "changed as it got the focus" }, ["v0"]]);
+  });
+
   test("of several that are chosen, it ends as the only one", () => {
     const { el, values } = select(["Red", "Green", "Blue"], [0, 1]);
     expect([choose("Green"), values(), heard(el)]).toEqual([{ ok: true }, ["v1"], ["input", "change"]]);
@@ -3222,7 +3273,7 @@ describe("selectOption", () => {
       again.el.stamp("gone");
       el.stamp("n1");
     });
-    expect(choose("Green")).toEqual({ ok: true, unreachable: "changed its options as it got the focus" });
+    expect(choose("Green")).toEqual({ ok: true, unreachable: "changed as it got the focus" });
     expect([values(), heard(el)]).toEqual([["v0"], []]);
   });
 

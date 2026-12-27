@@ -549,12 +549,13 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
   }
   function setWhole(el, text) {
-    moveFocus(el);
+    var type = inputTypeOf(el);
     var before = String(el.value);
     nativeSet(el, text);
     var taken = String(el.value);
-    // A colour is kept in small letters.
-    if (taken.toLowerCase() !== text.toLowerCase()) {
+    // A date can be written in another way, and is empty when it is not one.
+    var isTaken = type === 'color' ? taken === text.toLowerCase() : type === 'range' ? Number(taken) === parseFloat(text) : !!taken === !!text;
+    if (!isTaken) {
       nativeSet(el, before);
       return err('UNSUPPORTED_CAPABILITY', kind.replace('-', '.') + ': <' + describeEl(el) + '> does not take ' + JSON.stringify(text) + ': its value would be ' + JSON.stringify(taken));
     }
@@ -570,8 +571,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     var found = options.filter(function (option) {
       return label === undefined ? option.value === wanted.value : clean(option.label) === clean(label);
     });
-    return found.filter(function (option) { return option.selected; })[0]
-      || found.filter(function (option) { return !isDisabled(option); })[0] || found[0];
+    return found.find(function (option) { return option.selected; }) || found.find(function (option) { return !isDisabled(option); }) || found[0];
   }
   function selectOption(el, wanted) {
     var name = JSON.stringify(wanted);
@@ -582,8 +582,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     if (!isChosen && isDisabled(option)) return { ok: true, unreachable: 'has an option ' + name + ' that is disabled' };
     moveFocus(el);
     if (isChosen) return { ok: true };
-    // The page can write the options again when it hears of the focus.
-    if (optionOf(el, wanted) !== option) return { ok: true, unreachable: 'changed its options as it got the focus' };
+    // The page can write the options again, or lock the list, when it hears of the focus.
+    if (optionOf(el, wanted) !== option || isDisabled(el)) return { ok: true, unreachable: 'changed as it got the focus' };
     el.selectedIndex = option.index;
     sendInputAndChange(el);
     return { ok: true };
@@ -1504,12 +1504,23 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   var el = findById(payload.refId);
   if (!el) return err('NODE_STALE', 'node ' + payload.refId + ' is gone');
   if (isChoice(el)) return refuseChoice();
+  // What no wait can change.
+  if (kind === 'selectOption' && el.tagName !== 'SELECT') return err('UNSUPPORTED_CAPABILITY', 'selectOption: node ' + payload.refId + ' is not a <select>');
+  if ((kind === 'fill' || kind === 'clear') && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !isCEEl(el)) {
+    return err('NOT_ACTIONABLE', kind + ': node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
+  }
   var isTap = kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap';
   if (((isTap || kind === 'fill' || kind === 'press' || kind === 'selectOption') && isDisabled(el)) || (isTap && isDisabled(usedByTap(el))) ||
     ((kind === 'focus' || kind === 'clear') && isNativelyDisabled(el))) {
     return { ok: true, unreachable: 'is disabled' };
   }
   if ((kind === 'fill' || kind === 'clear') && isFixed(el)) return { ok: true, unreachable: 'is read-only' };
+  // A field can become one with a picker, or lock itself, as it gets the focus.
+  function setPicker(text) {
+    if (el.tagName === 'INPUT') moveFocus(el);
+    if (!hasPicker(el)) return null;
+    return isEditable(el) ? setWhole(el, text) : { ok: true, unreachable: 'is locked as it gets the focus' };
+  }
   var waiting = null;
   switch (kind) {
     case 'tap':
@@ -1529,25 +1540,20 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       return { ok: true };
     case 'fill':
-      if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
-      if ((waiting = outOfReach(el))) return waiting;
-      if (hasPicker(el)) return setWhole(el, String(action.value == null ? '' : action.value));
+      if ((waiting = outOfReach(el) || setPicker(String(action.value == null ? '' : action.value)))) return waiting;
       // Its text would go to the line after it, in Chromium, once it is empty.
       if (isCEEl(el) && editorOf(el) !== el && !el.getBoundingClientRect().height) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' has no height of its own, so its text could go to the line after it');
       return whenDone(typeText(el, String(action.value == null ? '' : action.value), true), function (isTyped) {
         return isTyped ? typed() : err('UNSUPPORTED_CAPABILITY', 'fill: text insertion into this contenteditable was refused by the editor (insertText failed)');
       });
     case 'clear':
-      if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
-      if ((waiting = outOfReach(el))) return waiting;
-      if (hasPicker(el)) return setWhole(el, '');
+      if ((waiting = outOfReach(el) || setPicker(''))) return waiting;
       if (isCEEl(el)) focusEditor(editorOf(el));
       else moveFocus(el);
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
       if (isCEEl(el)) announceClear(editorOf(el));
       return { ok: true };
     case 'selectOption':
-      if (el.tagName !== 'SELECT') return err('UNSUPPORTED_CAPABILITY', 'selectOption: node ' + payload.refId + ' is not a <select>');
       if ((waiting = outOfReach(el))) return waiting;
       return selectOption(el, action.value);
     case 'press': {
