@@ -1471,6 +1471,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
       var pressTarget = el;
       if (!isFocusableEl(el)) {
         var owner = activeDescendantOwnerOf(el);
+        if (owner && owner.getAttribute('aria-disabled') === 'true') return err('NOT_ACTIONABLE', 'press: the element that has the keyboard focus for node ' + payload.refId + ' is disabled');
         if (owner) pressTarget = owner;
         else if (isActiveDescendantItemEl(el)) return err('NOT_ACTIONABLE', 'press: node ' + payload.refId + ' is not focusable, has a composite item role relying on aria-activedescendant, and no focusable owner claims it; refusing to dispatch keys to an element that cannot receive keyboard focus');
         // Any other non-focusable target dispatches to itself as
