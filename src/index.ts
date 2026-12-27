@@ -220,6 +220,8 @@ const MARK_MS = 2_000;
 const UNLOCKED_MS = 250;
 /** How often an element that cannot be reached is asked for again. */
 const REACH_MS = 50;
+/** What a page that answers at once may need when the computer is busy, if the action has that time. */
+const ANSWER_MS = 200;
 
 interface Screenshot {
   /** How many fields and frames were hidden. */
@@ -713,27 +715,36 @@ export function tauri(
     context?: OperationContext,
   ): Promise<void> => {
     const bounds = boundsOf(context ?? {});
-    const reach = within(bounds, context?.timeoutMs ?? TEST_SCRIPT_MS);
+    const timeMs = context?.timeoutMs ?? TEST_SCRIPT_MS;
+    const reach = within(bounds, timeMs);
     let budget: Budget = context;
     let isStill = false;
     let scrolls = 0;
+    let why: string | undefined;
     for (;;) {
       const asked = Date.now();
       const result = await evalBounded(
         performScript({ ...payload, scrolled: scrolls === MAX_SCROLLS }),
         budget,
         "ACTION_MAY_HAVE_COMMITTED",
-      );
+      ).catch((err: EngineError) => {
+        if (why === undefined) throw err;
+        throw new EngineError(err.code, `${err.message} (the last answer: node ${ref.id} ${why})`, {
+          retryable: false,
+          cause: err,
+        });
+      });
       throwIfActionError(result, ref);
       const { scrolled, unreachable } = result as { scrolled?: boolean; unreachable?: string };
+      why = unreachable;
       if (unreachable !== undefined) {
         // No question starts without time for its answer, as this page gives it:
         // one that is cut short could not say that nothing was done.
-        const answerMs = Date.now() - asked;
-        const left = reach.deadline - Date.now() - Math.max(REACH_MS, 2 * answerMs);
-        if (left > 0) await cancellable(bounds.signal, () => sleep(Math.min(REACH_MS, left)));
-        // The sleep of a busy computer can end when the time is over.
-        if (left <= 0 || reach.deadline - Date.now() <= answerMs) {
+        const answerMs = Math.max(Math.min(ANSWER_MS, timeMs / 4), 2 * (Date.now() - asked));
+        const hasTime = () => reach.deadline - Date.now() > answerMs;
+        if (hasTime()) await cancellable(bounds.signal, () => sleep(REACH_MS));
+        // The sleep of a busy computer can end late.
+        if (!hasTime()) {
           throw new EngineError(
             "NOT_ACTIONABLE",
             `${payload.action.kind}: node ${ref.id} ${unreachable}`,
@@ -804,7 +815,7 @@ export function tauri(
 
   return defineEngine<TauriFixtures, "tauri">({
     name: "tauri",
-    version: "0.9.0",
+    version: "0.9.1",
     spiVersion: 1,
     platform: "tauri",
     workers: 1,
