@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "journey": "run-tests",
+  "explorations": [
+    {
+      "persona": null,
+      "source": "explore",
+      "ended": "finished",
+      "runs": [
+        {
+          "id": "20261227T225350Z-DTdZps",
+          "date": "2026-12-27T22:53:50.653Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"d6d5646467c8f2c77bfe71e5bab03ff82454969d"},
+          "ended": "finished",
+          "build": "unknown"
+        }
+      ],
+      "basis": {
+        "app:src/bridge.ts": "34b312a6faa81c5bcb04409649ac8f0c27ba8d57",
+        "app:src/connect.ts": "d8d6646b4b6a19274365efdcf72b392f6cb15739",
+        "app:src/index.ts": "6eb4c7f38605f06681b1ad81a83eb1855530e35f",
+        "app:src/lifecycle.ts": "defda3bbe6aa83c6cf5fc950a552c2db4bce3400",
+        "app:src/managed-app.ts": "8816678eef67e628565f47c78db433cf4e63b4a3",
+        "app:src/options.ts": "9d8d861846a84e71c95c2d5f2fb2d1d16d35548a",
+        "app:src/process-group.ts": "732647d4811e625ae0bd07be1c92a0e42485f4c5",
+        "app:src/script.ts": "7e784fd7d8d1e63cb414c9ab5400222826916237",
+        "app:src/teardown.ts": "60c1e46faab1aed17e73a350e9aa573e31db9ed1",
+        "app:src/webdriver.ts": "5360e5af6d240c41b5a33a247a4dd055f31aceca",
+        "project:docs/ux/flows/run-tests.md": "88968918585942e47dba5168470486001c0da8ea"
+      },
+      "surfaces": {
+        "action": {
+          "fill": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
+          "screenshot": {
+            "outcomes": ["ok","refused"],
+            "basis": "4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"
+          },
+          "tap": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"}
+        },
+        "fixture": {
+          "evalJs": {"outcomes":["ok"],"basis":"c05124336e97a8c32b5878a53dcc7043470685b5527f1ddd776c3072014b6ae5"},
+          "invoke": {"outcomes":["ok"],"basis":"c05124336e97a8c32b5878a53dcc7043470685b5527f1ddd776c3072014b6ae5"}
+        },
+        "opening": {
+          "app": {
+            "outcomes": ["ok","refused"],
+            "basis": "7b7d3b444b6282daba46d954924395c97107b2c41b70c2215ebe1b4f02d846c9"
+          },
+          "attach": {"outcomes":["ok"],"basis":"7b7d3b444b6282daba46d954924395c97107b2c41b70c2215ebe1b4f02d846c9"},
+          "launch": {"outcomes":["ok"],"basis":"7b7d3b444b6282daba46d954924395c97107b2c41b70c2215ebe1b4f02d846c9"}
+        }
+      },
+      "files": {}
+    }
+  ]
+}

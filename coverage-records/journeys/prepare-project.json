@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "journey": "prepare-project",
+  "explorations": [
+    {
+      "persona": null,
+      "source": "explore",
+      "ended": "finished",
+      "runs": [
+        {
+          "id": "20261227T224814Z-LZFIeY",
+          "date": "2026-12-27T22:48:14.864Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"d6d5646467c8f2c77bfe71e5bab03ff82454969d"},
+          "ended": "finished",
+          "build": "unknown"
+        }
+      ],
+      "basis": {
+        "app:README.md": "2d1b41ecd230decc0da26151077a06b73c7111b9",
+        "app:package.json": "7f17550505eaa050d6e5b7b3a2d3dabac4d6acd3",
+        "app:src/options.ts": "9d8d861846a84e71c95c2d5f2fb2d1d16d35548a",
+        "project:docs/ux/flows/prepare-project.md": "086c6affdd0fb69d3cd805dc86b6d37d793500b6"
+      },
+      "surfaces": {"action":{},"fixture":{},"opening":{}},
+      "files": {}
+    }
+  ]
+}
