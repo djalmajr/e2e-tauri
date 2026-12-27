@@ -590,7 +590,7 @@ describe("a script with a comment after its last semicolon", () => {
 
   test("many lines that are commented out take no time", () => {
     const from = performance.now();
-    expect(valueOf(`const a = 1;\n${"a + 1;\n".repeat(2_000)}${"// a + 1;\n".repeat(2_000)}`)).toBeNull();
+    expect(valueOf(`const a = 1;\n${"// a + 1;\n".repeat(20_000)}`)).toBeNull();
     expect(performance.now() - from).toBeLessThan(1_000);
   });
 
