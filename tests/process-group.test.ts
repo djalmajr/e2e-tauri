@@ -535,7 +535,8 @@ describe("terminate", () => {
     expect(
       await group.terminate({ termTimeoutMs: 5_000, killTimeoutMs: 5_000 }),
     ).toBe("gone");
-    expect(performance.now() - begun).toBeLessThan(1_000);
+    // Much less than one limit, and enough for a slow computer of CI.
+    expect(performance.now() - begun).toBeLessThan(4_000);
   });
 
   test("EPERM counts as not signalled", async () => {

@@ -12,6 +12,18 @@ node tools/coverage/coverage.mjs criteria --missing   # what no test checks
 - `terminal` runs the package and the CLI as a person does: `bun run test:cli`.
 - `sequences` is Tear, with orders that nobody wrote.
 
+`tests/rules.test.ts`, in `unit`, is Tear too: rules that hold for any input. Each of these defects was planted in a copy, and the rule on its right failed:
+
+| Planted defect | Rule that fails |
+| --- | --- |
+| A character of two units, as an emoji, is typed in halves; or `input` comes after `keyup` | `fill leaves the text in the field, whatever was there, and sends each character as a key` |
+| A comment at the end hides what the engine adds; or only one `;` is taken from the end | `a script that is one value gives it, whatever comes after it` |
+| Only `\n` counts as the end of a line | `a syntax error says its own line, whatever comes before and after it` |
+| An empty key is accepted | `a key is one that the page can send, or is refused with its name` |
+| `null` is taken as the answer of the page, or its height can be anything | `what the page answers to a read is a whole payload, or is refused` |
+
+A failure prints the smallest input that shows it, and a `PBT_REPLAY=…` that runs it again.
+
 The command compares names. That a test checks its criterion is for a person to confirm, in the review.
 
 ## What the tests use
