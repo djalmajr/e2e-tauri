@@ -140,6 +140,9 @@ test.each(["children", "hidden"])("a form with a field named %s is read", (name)
     Object.defineProperty(form, name, { value: field });
     const { nodes } = evalInFakeDom<{ nodes: { name?: string; children: { name?: string }[] }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
     expect(nodes.map((node) => [node.name, node.children?.map((child) => child.name)])).toEqual([["Booking", ["Children"]]]);
+
+    form.setAttribute("hidden", "until-found");
+    expect(evalInFakeDom<{ nodes: unknown[] }>(`${READER_SOURCE}({nodeCap: 800})`).nodes).toEqual([]);
   } finally {
     env.restore();
   }

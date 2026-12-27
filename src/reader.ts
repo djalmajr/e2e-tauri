@@ -185,8 +185,8 @@ export const READER_SOURCE = `(function (opts) {
     return isNotDrawn(el, doc);
   }
   function isNotDrawn(el, doc) {
-    // Not a field of the form with this name.
-    if (el.hidden === true || el.hidden === 'until-found') return true;
+    // The property of a form can be a field with this name.
+    if (el.tagName === 'FORM' ? el.hasAttribute('hidden') : el.hidden) return true;
     var st = styleOf(el, doc);
     return !!st && st.display === 'none';
   }
