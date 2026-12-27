@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { SpawnLifecycle } from "../src/lifecycle.ts";
 import { ManagedApp, type ManagedAppOptions } from "../src/managed-app.ts";
 import { ProcessGroup } from "../src/process-group.ts";
-import { isPortFree, sleep } from "../src/teardown.ts";
+import { holdPort, isPortFree, sleep } from "../src/teardown.ts";
 
 /** What only Windows does. The other files about processes need Unix. */
 
@@ -24,6 +24,16 @@ const PARENT = `
 `;
 const ARGS = ["-e", PARENT];
 const port = 9431;
+
+test("a port is held by one run at a time, on each system", async () => {
+  const held = await holdPort(port);
+  if (held === null) return; // No IPv6 here.
+  expect(await holdPort(port).then(() => "held twice", (err: NodeJS.ErrnoException) => err.code)).toBe("EADDRINUSE");
+  await new Promise((resolve) => held.close(resolve));
+  const again = await holdPort(port);
+  await new Promise((resolve) => again!.close(resolve));
+});
+
 /** The same, answering on the port as the bridge of an app does. */
 const APP = `
   require("node:net").createServer().listen(${port}, "127.0.0.1", () =>

@@ -831,7 +831,7 @@ describe("a start that does not complete", () => {
     expect(error.code).toBe("INVALID_STATE");
     expect(error.message).toContain(`WebDriver on 127.0.0.1:${bridgePort}`);
     expect(error.message).toContain(`listening on: 127.0.0.1:${bridgePort}`);
-    expect(error.message).toContain("; the usual cause: the plugin is not registered in the app; log: ");
+    expect(error.message).toContain("; the usual causes: the plugin is not registered in the app, or the command still compiles, which goes in `build`; log: ");
     expect(startedNames()).toEqual(["app", "child"]);
     expect(startedEntries().filter(({ pid }) => running(pid))).toEqual([]);
     await finish();
@@ -861,7 +861,7 @@ describe("a start that does not complete", () => {
       expect(await waitUntil(() => isOver)).toBe(true);
       const { message } = await preparing;
       expect(message).toContain("not ready within 120000ms of opening, while waiting for the app to answer WebDriver");
-      expect(message).toContain("; the usual cause: the plugin is not registered in the app; log: ");
+      expect(message).toContain("; the usual causes: the plugin is not registered in the app, or the command still compiles, which goes in `build`; log: ");
       expect(message).toEndWith("(no output)"); // What the run said is not of the app.
     } finally {
       clock.mockRestore();
@@ -956,13 +956,15 @@ describe("finish", () => {
     const { logs, prepare, finish } = openEngine(
       python(
         "app",
-        `${UP}while not os.path.exists("go"): time.sleep(0.02)\nprint("panicked at main.rs", flush=True)\nsys.exit(9)`,
+        // Its last words come after it ends, from a process that it opened.
+        `${UP}while not os.path.exists("go"): time.sleep(0.02)
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.12); print('panicked at main.rs', flush=True)"])
+sys.exit(9)`,
       ),
     );
     await prepare();
     writeFileSync(join(root, "go"), "");
     expect(await waitUntil(() => !running(pidOf("app")))).toBe(true);
-    await Bun.sleep(50);
     await finish();
     expect(logs.at(-1)).toMatch(
       /already exited on its own \(exit code 9\); log: .*\n--- output tail ---\n[^]*panicked at main\.rs\n$/,
