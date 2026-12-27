@@ -1,6 +1,6 @@
 // The configuration of the coverage: reads it and says every wrong field, one
 // message for each. Fields and examples are in references/coverage.md of the
-// ux-flows skill.
+// qa-workflow skill.
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { isInGit } from "./git.mjs"
