@@ -944,6 +944,16 @@ test("elements have the name and the role they have in a browser", async ({ scre
   }
 });
 
+test("the screen of an agent says which row is the current one", async ({ screen, tauri }) => {
+  await tauri.evalJs(`document.body.insertAdjacentHTML("beforeend",
+    '<button aria-current="true">First row</button><button aria-current="false">Second row</button>'), "ready"`);
+  const line = async (name: string) =>
+    (await screen.tree()).split("\n").find((text) => text.includes(`button "${name}"`)) ?? "not on the screen";
+  expect(await line("First row")).toContain("[selected]");
+  expect(await line("Second row")).toMatch(/button "Second row"$/);
+  await expect(screen.getByRole("button", "First row", { selected: true })).toHaveCount(0);
+});
+
 // What a real Enter does in a WKWebView, for each focused input and its form.
 test("Enter submits a form when a real key would", async ({
   screen,

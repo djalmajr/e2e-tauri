@@ -538,6 +538,10 @@ export const READER_SOURCE = `(function (opts) {
     var asel = child.getAttribute('aria-selected');
     if (tag === 'OPTION') states.selected = !!child.selected;
     else if (asel !== null) states.selected = asel === 'true';
+    // e2e has no state for aria-current, and the model would see every row of
+    // a list as the same. Only for an agent: in a browser, a locator with
+    // selected does not match it.
+    else if (opts.onlyReachable && !/^(false)?$/.test((child.getAttribute('aria-current') || '').trim())) states.selected = true;
     var aexp = child.getAttribute('aria-expanded');
     if (aexp !== null) states.expanded = aexp === 'true';
     var ap = child.getAttribute('aria-pressed');

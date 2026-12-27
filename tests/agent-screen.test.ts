@@ -372,6 +372,47 @@ async function engineOn(answer?: (script: string) => unknown) {
   return { engine, context: { timeoutMs: 5_000, signal } as never };
 }
 
+const stateOf = (id: string, onlyReachable?: boolean): unknown => {
+  const find = (nodes: readonly SemanticNode[] = []): SemanticNode | undefined => {
+    for (const node of nodes) {
+      const found = node.testId === id ? node : find(node.children);
+      if (found) return found;
+    }
+  };
+  const node = find(read(onlyReachable).nodes);
+  if (!node) throw new Error(`${id} was not read`);
+  return node.states?.selected;
+};
+
+test.each(["true", "page", "step", "location", "date", "time", "other", " true "])(
+  "aria-current=%p reads as selected for an agent, and says nothing to a locator",
+  (value) => {
+    add("row").setAttribute("aria-current", value);
+    expect(stateOf("row", true)).toBe(true);
+    expect(stateOf("row")).toBeUndefined();
+  },
+);
+
+test.each(["false", "", " "])("aria-current=%p is not the current one", (value) => {
+  add("row").setAttribute("aria-current", value);
+  expect(stateOf("row", true)).toBeUndefined();
+});
+
+test("what an element says of its own selection wins over aria-current", () => {
+  const tab = add("tab");
+  tab.setAttribute("aria-current", "true");
+  tab.setAttribute("aria-selected", "false");
+  const option = add("option", "option", add("list", "select"));
+  option.setAttribute("aria-current", "true");
+  expect(stateOf("tab", true)).toBe(false);
+  expect(stateOf("option", true)).toBe(false);
+});
+
+test("an element without aria-current says nothing of a selection", () => {
+  add("row");
+  expect(stateOf("row", true)).toBeUndefined();
+});
+
 test("observe leaves out what locate finds", async () => {
   add("page");
   add("inside", "button", modal("dialog"));
