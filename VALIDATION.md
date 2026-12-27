@@ -53,5 +53,6 @@ The overall result is the worst of the items, in this order: FAIL, BLOCKED, NOT 
 - Windows, by hand: CI runs the example and most unit tests there. Three files of tests need Unix, and `tests/windows.test.ts` stands for them.
 - Windows: CI does not repeat item 7, which passed on x64 and ARM, in the `app` and `launch` modes, with a real console of the classic kind. In Windows Terminal, on x64 and in both modes, closing it, killing it and Ctrl-C ended everything too. No test sees that no console window opens.
 - WebKitGTK other than the 2.52 of CI. In 2.54, a window that is not the active one leaves out `focus` and `blur` (#70). The example passed there once, by hand, over WebDriver and over the bridge.
+- Fullscreen of an element (`requestFullscreen()`) in a real app: what a person can reach then was measured with real clicks in headless WebKit and Chromium, and the unit tests hold the engine to it.
 - Apps other than the example: large pages or a dev server on `ports`.
 - Versions of `e2e` or of the plugins other than the ones locked here.
