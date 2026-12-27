@@ -488,6 +488,13 @@ export const READER_SOURCE = `(function (opts) {
     visitShown(child, into, depth, doc, box, frameDepth);
     faded = around;
   }
+  // e2e has no state for aria-current, and a model would see every row of a
+  // list as the same. Only for an agent: in a browser, a locator with selected
+  // does not match it. In a calendar, date and time are today and now, which
+  // nobody chose.
+  function isCurrent(el) {
+    return !/^(false|date|time)?$/.test((el.getAttribute('aria-current') || '').trim());
+  }
   function visitShown(child, into, depth, doc, box, frameDepth) {
     var tag = child.tagName;
     if (faded || isInvisible(child, doc) || isLeftOut(child)) {
@@ -501,8 +508,9 @@ export const READER_SOURCE = `(function (opts) {
     try { name = accName(child, role, doc); } catch (e) {}
     var text = directText(child);
     var testId = child.getAttribute('data-testid');
+    var current = opts.onlyReachable && isCurrent(child);
     // A frame is read whatever its role says.
-    var interesting = tag === 'IFRAME' || !!testId || (role !== 'generic' && role !== 'none' && role !== 'presentation') || !!name || !!text;
+    var interesting = tag === 'IFRAME' || !!testId || current || (role !== 'generic' && role !== 'none' && role !== 'presentation') || !!name || !!text;
     if (!interesting) { buildInto(child, into, depth + 1, doc, box, frameDepth); return; }
     count++;
     if (count > cap) { truncated = true; return; }
@@ -538,6 +546,7 @@ export const READER_SOURCE = `(function (opts) {
     var asel = child.getAttribute('aria-selected');
     if (tag === 'OPTION') states.selected = !!child.selected;
     else if (asel !== null) states.selected = asel === 'true';
+    else if (current) states.selected = true;
     var aexp = child.getAttribute('aria-expanded');
     if (aexp !== null) states.expanded = aexp === 'true';
     var ap = child.getAttribute('aria-pressed');
