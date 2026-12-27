@@ -213,6 +213,7 @@ test("nor does its depth, unless the dialog could be there", () => {
 
 test("the dialog on top is worked out once in each read", () => {
   let asked = 0;
+  modal("other");
   modal("dialog");
   // The focus is nowhere, so the pointer has to say which one is on top.
   const page = env.document.body.ownerDocument!;
@@ -220,8 +221,84 @@ test("the dialog on top is worked out once in each read", () => {
   page.elementFromPoint = (x, y) => (asked++, elementFromPoint(x, y));
   for (let i = 0; i < 50; i++) add(`page ${i}`);
   expect(screen()).toEqual(["dialog"]);
-  // The dialog, and again in what it holds until there is nothing more inside.
-  expect(asked).toBeLessThanOrEqual(2);
+  // The middle of each, and again in what it hits until there is nothing more inside.
+  expect(asked).toBeLessThanOrEqual(4);
+});
+
+test("what is around an element in fullscreen is left out, and a locator still finds it", () => {
+  add("before");
+  const main = add("main", "main");
+  main.appendText("Words around");
+  const full = add("full", "section", main);
+  add("inside", "button", full);
+  add("in popover", "button", add("popover", "div", undefined, { popoverOpen: true }));
+  const everything = all();
+  full.enterFullscreen();
+  expect(screen()).toEqual(["full", "inside"]);
+  expect(all()).toEqual(everything);
+  expect(JSON.stringify(read(true).nodes)).not.toContain("Words");
+});
+
+test("a modal dialog is over what is in fullscreen", () => {
+  const full = add("full", "section");
+  add("inside", "button", full);
+  add("yes", "button", modal("dialog", full)).focus();
+  full.enterFullscreen();
+  expect(screen()).toEqual(["dialog", "yes"]);
+});
+
+test("fullscreen in a frame leaves out the rest of the frame, and the page around it", () => {
+  add("page");
+  const { body } = frameIn("frame");
+  add("beside", "button", body);
+  const full = add("full", "section", body);
+  add("inside", "button", full);
+  full.enterFullscreen();
+  expect(screen()).toEqual(["frame", "full", "inside"]);
+});
+
+test("of two dialogs the one on top is known by what it holds, when its middle is no part of it", () => {
+  const upper = modal("upper");
+  upper.pointerEvents = "none";
+  add("panel", "div", upper).pointerEvents = "auto";
+  const lower = modal("lower");
+  // Nothing behind the one on top takes the pointer.
+  lower.pointerEvents = "none";
+  add("no", "button", lower);
+  expect(screen()).toEqual(["upper", "panel"]);
+});
+
+test("an aria-hidden around the dialog on top, or on it, does not hide it", () => {
+  const app = add("app", "div");
+  add("page", "button", app);
+  const dialog = modal("dialog", app);
+  add("inside", "button", dialog);
+  const part = add("part", "div", dialog);
+  add("in part", "button", part);
+  for (const el of [app, dialog, env.document.documentElement]) {
+    el.setAttribute("aria-hidden", "true");
+    expect(screen()).toEqual(["dialog", "inside", "part", "in part"]);
+    // Before and after, a locator does not see what is hidden so.
+    expect(all()).toEqual(el === dialog ? ["app", "page"] : []);
+    el.removeAttribute("aria-hidden");
+  }
+  part.setAttribute("aria-hidden", "true");
+  expect(screen()).toEqual(["dialog", "inside"]);
+  app.setAttribute("aria-hidden", "true");
+  app.display = "none";
+  expect(screen()).toEqual([]);
+  app.display = "block";
+  dialog.visibility = "hidden";
+  expect(screen()).toEqual([]);
+});
+
+test("an aria-hidden around what is in fullscreen does not hide it", () => {
+  const app = add("app", "div");
+  app.setAttribute("aria-hidden", "true");
+  add("page", "button", app);
+  add("full", "section", app).enterFullscreen();
+  expect(screen()).toEqual(["full"]);
+  expect(all()).toEqual([]);
 });
 
 async function engineOn(answer?: (script: string) => unknown) {

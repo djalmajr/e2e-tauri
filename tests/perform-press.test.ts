@@ -9,8 +9,10 @@ import {
   FakeEl,
   FakeEvent,
   FOCUS_EVENTS,
+  attachFrameDocument,
   evalInFakeDom,
   installFakeDom,
+  makeFakeFrameDocument,
   type FakeDomEnv,
 } from "./fake-dom.ts";
 import { tauri } from "../src/index.ts";
@@ -1446,6 +1448,89 @@ describe("claimed Meta chord dispatches metaKey (Meta variant of the claimed-dis
     expect(down.ctrlKey).toBe(false);
     expect(down.shiftKey).toBe(true);
     expect(down.altKey).toBe(false);
+  });
+});
+
+describe("Tab with something in fullscreen", () => {
+  const add = (tag: string, parent: FakeEl = env.document.body) =>
+    parent.append(new FakeEl(tag, env.log, { ownerDocument: parent.ownerDocument }));
+  /** Two buttons in `parent`, with one before and one after it. */
+  function between(around: FakeEl, tag = "section") {
+    add("button", around);
+    const parent = add(tag, around);
+    const [first, last] = [add("button", parent), add("button", parent)];
+    add("button", around);
+    return { parent, first, last };
+  }
+  let stamps = 0;
+  const press = (el: FakeEl, key: string) => {
+    const refId = `tab${++stamps}`;
+    el.stamp(refId);
+    const action = { kind: "press", key } as never;
+    return evalInFakeDom(performScript({ refId, action, parsedKey: parsePressKey(key) }));
+  };
+  const END = { __e2eError: "UNSUPPORTED_CAPABILITY" };
+
+  /** Tab goes from one to the other, and at the two ends it says that there is no more. */
+  function staysIn({ first, last }: { first: FakeEl; last: FakeEl }) {
+    const doc = first.ownerDocument!;
+    expect(press(first, "Tab")).toEqual({ ok: true });
+    expect(doc.activeElement).toBe(last);
+    expect(press(last, "Tab")).toMatchObject(END);
+    expect(press(last, "Shift+Tab")).toEqual({ ok: true });
+    expect(doc.activeElement).toBe(first);
+    expect(press(first, "Shift+Tab")).toMatchObject(END);
+  }
+
+  test("Tab stays in what is in fullscreen, and leaves it when that ends", () => {
+    const { parent, first, last } = between(env.document.body);
+    parent.enterFullscreen();
+    staysIn({ first, last });
+    // As at the ends of a modal dialog.
+    const atTheEnd = press(last, "Tab");
+    parent.fullscreen = false;
+    Object.assign(env.document, { fullscreenElement: null });
+    expect(press(last, "Tab")).toEqual({ ok: true });
+    const dialog = between(env.document.body, "dialog");
+    dialog.parent.modal = true;
+    expect(press(dialog.last, "Tab")).toEqual(atTheEnd);
+  });
+
+  test("Tab from <body> goes to the first element of what is in fullscreen", () => {
+    const { parent, first } = between(env.document.body);
+    parent.enterFullscreen();
+    env.document.activeElement = env.document.body;
+    expect(keyboardPress("Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(first);
+  });
+
+  test("Tab stays in what is in fullscreen in a frame, also under a dialog of the frame", () => {
+    add("button");
+    const doc = makeFakeFrameDocument(env.log);
+    attachFrameDocument(add("iframe"), doc);
+    add("button");
+    const full = between(doc.body);
+    full.parent.enterFullscreen();
+    staysIn(full);
+    const dialog = between(doc.body, "dialog");
+    dialog.parent.modal = true;
+    staysIn(dialog);
+  });
+
+  test("Tab does not go into a frame that is around what is in fullscreen", () => {
+    const { parent, first, last } = between(env.document.body);
+    const doc = makeFakeFrameDocument(env.log);
+    attachFrameDocument(add("iframe"), doc);
+    add("button", doc.body);
+    parent.enterFullscreen();
+    staysIn({ first, last });
+  });
+
+  test("a modal dialog over what is in fullscreen keeps Tab", () => {
+    between(env.document.body).parent.enterFullscreen();
+    const dialog = between(env.document.body, "dialog");
+    dialog.parent.modal = true;
+    staysIn(dialog);
   });
 });
 

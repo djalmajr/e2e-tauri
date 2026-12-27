@@ -275,8 +275,8 @@ afterReady: async ({ invoke }) => {
 - `tauri.emit` reaches every window of the app, as `app.emit` in Rust does.
 - `tauri.resize` sets the size of the window. On macOS the page can be a title bar shorter.
 - `tauri.press("Tab")` sends a key to whatever has the focus. `press` on a locator focuses that element first.
-- Taps, `hover`, `focus`, `fill`, `clear` and `press` wait for an element that is `inert` or behind an open modal `<dialog>`, as while the dialog closes. If it stays so for the time of the action, they fail, and the message says why.
-- The screen that an agent gets leaves out what is `inert` or behind an open modal `<dialog>`. A locator still finds it, so a test can check a text that is behind a dialog.
+- Taps, `hover`, `focus`, `fill`, `clear` and `press` wait for an element that is `inert`, or behind an open modal `<dialog>` or an element in fullscreen, as while the dialog closes. If it stays so for the time of the action, they fail, and the message says why.
+- The screen that an agent gets leaves out what is `inert`, or behind an open modal `<dialog>` or an element in fullscreen. A locator still finds it, so a test can check a text that is behind a dialog. The screen that the CLI keeps when a test fails is that of an agent, so it leaves the same out.
 - `fill` and `clear` on one line of an editor change only that line. On the editor itself, they change all of it.
 - `screen.tapAt({ x, y })` taps a point of the page, such as the area around a dialog. It does not scroll.
 - `app.screenshot(label)` keeps a picture of the page in the results of the test, and gives its path. The CLI takes one when a test fails, and `expect(screen).toHaveScreenshot()` compares one with a stored picture. The window can be behind others.

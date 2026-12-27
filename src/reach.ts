@@ -1,6 +1,6 @@
 /**
- * Whether a person can reach an element, or it is `inert` or behind the modal
- * dialog on top of its document. Shared by the reader and the actions.
+ * Whether a person can reach an element, or it is `inert`, or behind the modal
+ * dialog on top of its document or what is in fullscreen there. Shared by the reader and the actions.
  * It needs `FRAME_BOX_SOURCE` in the same scope.
  * In-page source: no template literals or `${}` inside.
  */
@@ -125,13 +125,48 @@ export const REACH_SOURCE = `
     }
     return hit;
   }
+  function isAround(el, inner) {
+    return walkSelfAndAncestors(inner, function (cur) { return cur === el; });
+  }
+  // The element itself: WebKit says it of the host of a shadow root too, when
+  // what is in fullscreen is in there.
+  function isFullscreen(el) {
+    if (el.shadowRoot && el.shadowRoot.fullscreenElement) return false;
+    return [':fullscreen', ':-webkit-full-screen'].some(function (state) {
+      try { return el.matches(state); } catch (e) { return false; }
+    });
+  }
+  // What is in fullscreen in a document, also in a shadow root. A form of the page
+  // can have the name of the property, or a frame of another origin, which throws.
+  function fullscreenIn(doc) {
+    try {
+      var el = doc.fullscreenElement || doc.webkitFullscreenElement;
+      while (el && el.shadowRoot && el.shadowRoot.fullscreenElement) el = el.shadowRoot.fullscreenElement;
+      return el && isFullscreen(el) ? el : null;
+    } catch (e) { return null; }
+  }
+  // Whether an element is in one that is in fullscreen in its document, below
+  // 'end' when there is one. One can be in fullscreen under another.
+  function isInFullscreen(el, end) {
+    var inside = false;
+    walkSelfAndAncestors(el, function (cur) {
+      if (cur === end || docOf(cur) !== docOf(el)) return true;
+      inside = isFullscreen(cur);
+      return inside;
+    });
+    return inside;
+  }
   // An open modal dialog is out of the inertness of what is around it in its
-  // document, though not of its own, nor of that of the frames it is in. Only the
-  // property counts: the attribute does nothing on an SVG.
+  // document, and so is what is in fullscreen, though not of its own, nor of that
+  // of the frames it is in. Only the property counts: the attribute does nothing
+  // on an SVG.
   function hasInertSelfOrAncestor(el) {
     var free = null;
+    // The last one of the way in the document of 'cur'.
+    var inDoc = el;
     return walkSelfAndAncestors(el, function (cur) {
-      if (cur.inert === true && docOf(cur) !== free) return true;
+      if (docOf(cur) !== docOf(inDoc)) inDoc = cur;
+      if (cur.inert === true && docOf(cur) !== free && !(fullscreenIn(docOf(cur)) && isInFullscreen(inDoc, cur))) return true;
       if (isModal(cur)) free = docOf(cur);
       return false;
     });
@@ -139,27 +174,49 @@ export const REACH_SOURCE = `
   function isModal(el) {
     try { return el.tagName === 'DIALOG' && el.matches(':modal'); } catch (e) { return false; }
   }
-  // The modal dialog that is open: the one with the focus, or the one on top,
-  // which is the only one that the pointer reaches. When it reaches none, as
-  // with pointer-events: none, the last one of the page. Only those in 'all' count.
-  function openModal(el, all) {
+  // A dialog and the first elements in it, level by level: its panel comes early.
+  function someOf(modal, limit) {
+    var out = [modal];
+    for (var i = 0; i < out.length && out.length <= limit; i++) {
+      var shown = out[i].tagName === 'SLOT' && out[i].assignedElements ? out[i].assignedElements() : [];
+      [shown, out[i].children, out[i].shadowRoot ? out[i].shadowRoot.children : []].forEach(function (els) {
+        for (var j = 0; j < els.length && out.length <= limit; j++) out.push(els[j]);
+      });
+    }
+    return out;
+  }
+  // The modal dialogs that a person can use, of those in 'all': the one with the
+  // focus, or the one on top, which the pointer reaches. It is asked in the middle
+  // of each, and then in what each holds: the middle can be no part of the dialog,
+  // as with pointer-events: none. When it reaches none, the last one of the page.
+  // More than one only in WebKit, where the pointer still reaches a dialog under
+  // another until the page changes a style.
+  function openModals(el, all) {
+    var modals = all.filter(isModal);
+    if (modals.length < 2) return modals;
     function modalOf(inner) {
       var found = null;
       walkSelfAndAncestors(inner, function (cur) {
-        if (isModal(cur) && all.indexOf(cur) >= 0) found = cur;
+        if (modals.indexOf(cur) >= 0) found = cur;
         return !!found;
       });
       return found;
     }
-    var modal = modalOf(el);
-    var last = null;
-    for (var i = 0; i < all.length && !modal; i++) {
-      if (!isModal(all[i])) continue;
-      last = all[i];
-      if (modalOf(elementAt(pointOf(last))) === last) modal = last;
-    }
-    return modal || last;
+    var focused = modalOf(el);
+    if (focused) return [focused];
+    var reached = [];
+    modals.forEach(function (modal) {
+      function ask(part) {
+        var hit = modalOf(elementAt(pointOf(part)));
+        if (hit && reached.indexOf(hit) < 0) reached.push(hit);
+        return reached.indexOf(modal) >= 0;
+      }
+      if (!ask(modal)) someOf(modal, 50).slice(1).some(ask);
+    });
+    return reached.length ? reached : modals.slice(-1);
   }
+  // The one that takes Tab and Escape.
+  function openModal(el, all) { return openModals(el, all)[0] || null; }
   // A modal dialog keeps the focus from the rest of its document.
   function isBehind(el, modal) {
     var behind = false;
@@ -170,10 +227,41 @@ export const REACH_SOURCE = `
     });
     return behind;
   }
-  // The dialog on top of a document, of all the modal ones that are open.
-  function topModalOf(doc, modals) {
+  // What is over the rest of a document, of all the modal dialogs that are open:
+  // the one on top, or what is in fullscreen. A dialog is over fullscreen too,
+  // except in WebKit when it was open before: both can be reached then, one with
+  // the pointer and the other with Tab. In WebKit, Tab still goes under a dialog
+  // that opened over fullscreen, and that is refused all the same: no click lands
+  // there, and an action has to wait for the dialog to close.
+  function coverOf(doc, modals) {
     var own = modals.filter(function (modal) { return docOf(modal) === doc; });
-    return own.length ? openModal(focusedEl(doc), own) : null;
+    var open = own.length ? openModals(focusedEl(doc), own) : [];
+    var full = fullscreenIn(doc);
+    if (open.length && full) {
+      var isOver = false;
+      walkSelfAndAncestors(elementAt(pointOf(full)), function (cur) {
+        isOver = cur === full;
+        return isOver || open.indexOf(cur) >= 0;
+      });
+      if (!isOver) full = null;
+    }
+    return open.length || full ? { modals: open, full: full } : null;
+  }
+  // Whether it, or a frame it is in, is out of what is in fullscreen there. The
+  // document of a modal dialog has that over it instead.
+  function isAroundFullscreen(el, modal) {
+    for (var cur = el; cur; cur = frameHostOf(docOf(cur))) {
+      if (!(modal && docOf(modal) === docOf(cur)) && fullscreenIn(docOf(cur)) && !isInFullscreen(cur)) return true;
+    }
+    return false;
+  }
+  // The element alone, in the document of the cover.
+  function isCovered(el, cover) {
+    if (cover.modals.some(function (modal) { return !isBehind(el, modal); })) return false;
+    return !(cover.full && isInFullscreen(el));
+  }
+  function isAroundCover(el, cover) {
+    return cover.modals.some(function (modal) { return isAround(el, modal); }) || !!cover.full && isAround(el, cover.full);
   }
   // Why a person cannot reach the element now, or nothing when it can be. Only
   // the dialog on top counts, which took the focus as it opened. What contains it
@@ -182,8 +270,10 @@ export const REACH_SOURCE = `
     if (hasInertSelfOrAncestor(el)) return 'is inside an inert subtree';
     var modals = collectAll().filter(isModal);
     for (var cur = el; cur; cur = frameHostOf(docOf(cur))) {
-      var top = topModalOf(docOf(cur), modals);
-      if (top && isBehind(cur, top) && !walkSelfAndAncestors(top, function (around) { return around === cur; })) return 'is behind an open modal dialog';
+      var cover = coverOf(docOf(cur), modals);
+      if (cover && isCovered(cur, cover) && !isAroundCover(cur, cover)) {
+        return cover.modals.length ? 'is behind an open modal dialog' : 'is behind an element in fullscreen';
+      }
     }
     return '';
   }`;

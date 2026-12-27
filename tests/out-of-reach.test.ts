@@ -13,12 +13,14 @@ import {
   evalInFakeDom,
   installFakeDom,
   makeFakeFrameDocument,
+  serveFakePage,
   type FakeDocumentLike,
   type FakeDomEnv,
 } from "./fake-dom.ts";
 
 const INERT = { ok: true, unreachable: "is inside an inert subtree" };
 const BEHIND = { ok: true, unreachable: "is behind an open modal dialog" };
+const FULL = { ok: true, unreachable: "is behind an element in fullscreen" };
 const DONE = { ok: true };
 
 type Answer = Record<string, unknown>;
@@ -264,6 +266,204 @@ describe("in the page", () => {
     expect(env.log.length).toBe(length);
   });
 
+  test("what is around an element in fullscreen cannot be reached, and what is in it can", () => {
+    const main = add("main");
+    const full = add("section", main);
+    const inside = add("button", full);
+    const popover = add("div", full, { popoverOpen: true });
+    const outside = add("div", undefined, { popoverOpen: true });
+    const beside = add("input", main);
+    full.enterFullscreen();
+    for (const action of ACTIONS) expect([action, act(beside, action)]).toEqual([action, FULL]);
+    expect(env.log).toEqual([]);
+    expect(hover(add("button", outside))).toEqual(FULL);
+    for (const el of [inside, add("button", popover), full]) expect(hover(el)).toEqual(DONE);
+  });
+
+  test("what contains the element in fullscreen can be reached, and gets the keys", () => {
+    const main = add("main");
+    add("section", main).enterFullscreen();
+    for (const el of [main, env.document.body, env.document.documentElement]) expect(hover(el)).toEqual(DONE);
+    expect(act(env.document.body, { kind: "press", key: "Escape" })).toEqual(DONE);
+    expect(env.document.body.dispatched.map(({ type }) => type)).toContain("keydown");
+  });
+
+  test("<html> or <body> in fullscreen leaves everything in reach", () => {
+    const el = add("button");
+    env.document.body.enterFullscreen();
+    expect(hover(el)).toEqual(DONE);
+    env.document.body.fullscreen = false;
+    env.document.documentElement.enterFullscreen();
+    expect(hover(el)).toEqual(DONE);
+  });
+
+  test("a dialog over what is in fullscreen can be reached, and only that", () => {
+    const outside = add("button");
+    const full = add("section");
+    const inside = add("button", full);
+    full.enterFullscreen();
+    for (const parent of [full, env.document.body]) {
+      const dialog = modal(parent);
+      expect([hover(add("button", dialog)), hover(inside), hover(outside)]).toEqual([DONE, BEHIND, BEHIND]);
+      dialog.modal = false;
+    }
+    expect([hover(inside), hover(outside)]).toEqual([DONE, FULL]);
+  });
+
+  test("fullscreen from inside the open dialog leaves the rest of the dialog in reach", () => {
+    const outside = add("button");
+    const dialog = modal();
+    const rest = add("button", dialog);
+    const full = add("section", dialog);
+    full.enterFullscreen();
+    expect([hover(add("button", full)), hover(rest), hover(outside)]).toEqual([DONE, DONE, BEHIND]);
+  });
+
+  test("where fullscreen is drawn over an open dialog, as in WebKit, both can be reached", () => {
+    const outside = add("button");
+    const inDialog = add("button", modal());
+    const full = add("section");
+    const inside = add("button", full);
+    full.enterFullscreen();
+    expect([hover(inside), hover(inDialog), hover(outside)]).toEqual([DONE, DONE, BEHIND]);
+  });
+
+  test("one in fullscreen under another can still be reached", () => {
+    const [first, other] = [add("section"), add("section")];
+    const inFirst = add("button", first);
+    first.enterFullscreen();
+    other.enterFullscreen();
+    expect([hover(inFirst), hover(add("button", other)), hover(add("button"))]).toEqual([DONE, DONE, FULL]);
+  });
+
+  test("fullscreen in a shadow root, with what its slot shows", () => {
+    const outside = add("button");
+    const host = add("x-player");
+    const full = host.appendToShadow(new FakeEl("section", env.log));
+    const beside = host.appendToShadow(new FakeEl("button", env.log));
+    const slotted = add("button", host);
+    slotted.assignedSlot = add("slot", full);
+    full.enterFullscreen();
+    // WebKit says it of the host too.
+    for (const isHostToo of [false, true]) {
+      host.fullscreen = isHostToo;
+      expect([hover(add("button", full)), hover(slotted), hover(host)]).toEqual([DONE, DONE, DONE]);
+      expect([hover(beside), hover(outside), hover(add("button", host))]).toEqual([FULL, FULL, FULL]);
+    }
+  });
+
+  test("fullscreen in a frame, for the rest of the frame and the page around it", () => {
+    const outside = add("button");
+    const { body, frame } = frameIn();
+    const beside = add("button", body);
+    const full = add("section", body);
+    const inside = add("button", full);
+    full.enterFullscreen();
+    expect([hover(inside), hover(frame), hover(beside), hover(outside)]).toEqual([DONE, DONE, FULL, FULL]);
+  });
+
+  test("what is in fullscreen is out of the inertness around it, and not of its own", () => {
+    const around = add("div", undefined, { inert: true });
+    const full = add("section", around);
+    const part = add("div", full);
+    const el = add("button", part);
+    expect(hover(el)).toEqual(INERT);
+    full.enterFullscreen();
+    expect(hover(el)).toEqual(DONE);
+    expect(hover(add("button", around))).toEqual(INERT);
+    part.inert = true;
+    expect(hover(el)).toEqual(INERT);
+    part.inert = false;
+    full.inert = true;
+    expect(hover(el)).toEqual(INERT);
+  });
+
+  test("the older name of the property counts, and a page that took the name breaks nothing", () => {
+    const el = add("button");
+    const full = add("section", undefined, { fullscreen: true });
+    const page = env.document as unknown as Record<string, unknown>;
+    page.webkitFullscreenElement = full;
+    expect(hover(el)).toEqual(FULL);
+    // A form with that name, a value of the page, and a frame of another origin.
+    const foreign = new Proxy({}, {
+      get() {
+        throw new Error("another origin");
+      },
+    });
+    for (const taken of [add("form"), "yes", { matches: 1 }, foreign]) {
+      page.fullscreenElement = taken;
+      expect(hover(el)).toEqual(DONE);
+    }
+    // Taken out of the page, there is none.
+    page.fullscreenElement = page.webkitFullscreenElement = null;
+    expect(hover(el)).toEqual(DONE);
+  });
+
+  test("the focus in a frame of another origin breaks nothing", () => {
+    const frame = add("iframe");
+    Object.defineProperty(frame, "contentDocument", {
+      get() {
+        throw new Error("another origin");
+      },
+    });
+    env.document.activeElement = frame;
+    const el = add("button");
+    add("section").enterFullscreen();
+    expect(hover(el)).toEqual(FULL);
+    modal(undefined, 700);
+    expect(hover(add("button", modal(undefined, 50), {}, 50))).toEqual(DONE);
+  });
+
+  test("the dialog on top is found by what it holds when its middle is no part of it", () => {
+    const upper = modal(undefined, 700);
+    const panel = add("div", upper, {}, 50);
+    const component = add("x-panel", upper, {}, 700);
+    const lower = add("button", modal(undefined, 700), {}, 700);
+    env.document.activeElement = env.document.body;
+    expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
+    // Also in a component, and what a slot shows.
+    panel.pointerEvents = "none";
+    component.appendToShadow(new FakeEl("div", env.log, { rect: { x: 0, y: 100, width: 100, height: 40 } }));
+    expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
+  });
+
+  test("where the pointer reaches two dialogs, as in WebKit at times, neither is refused", () => {
+    const outside = add("button");
+    const upper = modal(undefined, 700);
+    const panel = add("div", upper, {}, 50);
+    const lower = add("button", modal(undefined, 200), {}, 200);
+    env.document.activeElement = env.document.body;
+    expect([hover(panel), hover(lower), hover(outside)]).toEqual([DONE, DONE, BEHIND]);
+    // With the focus in one, that is the one.
+    env.document.activeElement = panel;
+    expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
+  });
+
+  /** How many times an action asks what is at a point. */
+  function pointsAsked(el: FakeEl): number {
+    let asked = 0;
+    const page = env.document.body.ownerDocument!;
+    const { elementFromPoint } = page;
+    page.elementFromPoint = (x, y) => (asked++, elementFromPoint(x, y));
+    hover(el);
+    page.elementFromPoint = elementFromPoint;
+    return asked;
+  }
+
+  test("a large dialog is asked about a part of what it holds, and one dialog about nothing", () => {
+    const dialog = modal(undefined, 700);
+    for (let i = 0; i < 300; i++) add("p", dialog, {}, 700);
+    env.document.activeElement = env.document.body;
+    // An action asks once by itself, whether the element can be touched.
+    const alone = pointsAsked(dialog);
+    const other = modal(undefined, 700);
+    for (let i = 0; i < 300; i++) add("p", other, {}, 700);
+    const both = pointsAsked(other);
+    expect(alone).toBeLessThan(5);
+    expect(both).toBeGreaterThan(50);
+    expect(both).toBeLessThan(120);
+  });
+
   test("a disabled element is refused at once, also behind a dialog", () => {
     modal();
     const el = add("input", undefined, { disabled: true });
@@ -358,6 +558,40 @@ describe("the engine", () => {
     expect(page.asked.length).toBe(3);
     // Not in a hurry: the page has to go on meanwhile.
     expect(page.asked[2]! - page.asked[0]!).toBeGreaterThan(80);
+  });
+
+  test("an action waits until fullscreen ends", async () => {
+    const env = installFakeDom();
+    try {
+      const button = new FakeEl("button", env.log).stamp("n1");
+      const full = new FakeEl("section", env.log);
+      env.document.body.append(button);
+      env.document.body.append(full).enterFullscreen();
+      const clicks: number[] = [];
+      const server = serveFakePage((script) => {
+        if (script.includes('"refId":"n1"') && clicks.push(button.clickCount) === 3) {
+          full.fullscreen = false;
+          Object.assign(env.document, { fullscreenElement: null });
+        }
+        return undefined;
+      });
+      opened.push(() => server.stop(true));
+      const engine = tauri({ mode: "attach", bridgePort: server.port!, expectedTitle: "Sample App (e2e)", ready: "true" });
+      const signal = new AbortController().signal;
+      await engine.init!({ signal, log: () => {} } as never);
+      const tap = (timeoutMs: number) =>
+        Promise.resolve(engine.perform!({ id: "n1", revision: "" }, { kind: "tap" } as never, { timeoutMs, signal } as never));
+      await tap(5_000);
+      expect([clicks, button.clickCount]).toEqual([[0, 0, 0], 1]);
+      full.enterFullscreen();
+      expect(await failure(tap(300))).toEqual({
+        code: "NOT_ACTIONABLE",
+        message: "tap: node n1 is behind an element in fullscreen",
+      });
+      expect(button.clickCount).toBe(1);
+    } finally {
+      env.restore();
+    }
   });
 
   test("fails when the time is over, and says why", async () => {

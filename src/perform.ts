@@ -130,7 +130,7 @@ import type {
  * `navigation` landmark, are addressed this way by suites).
  *
  * An action on an element that no person could reach, inside an `inert`
- * subtree or behind an open modal dialog, sends nothing (`outOfReach`): the
+ * subtree or behind an open modal dialog or fullscreen, sends nothing (`outOfReach`): the
  * engine asks again until its time is over. For `press` on an active
  * descendant, it is the owner that has to be in reach.
  *
@@ -212,7 +212,7 @@ export interface PerformPayload {
  * sentinel to an `EngineError`. `{ok:true, scrolled:true}` is a pointer action
  * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again.
  * `{ok:true, unreachable}` did nothing, and has the reason: the element is
- * `inert` or behind a modal dialog. It is sent again until it can be reached.
+ * `inert`, or behind a modal dialog or fullscreen. It is sent again until it can be reached.
  * `{ok:true, left}` is a typing that the page stopped by locking the field: what
  * is left can be sent again as a `keyboard-type` with `isRest`.
  */
@@ -813,11 +813,13 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   function tabbableList(from, step) {
     var all = collectAll();
     var modal = openModal(from, all);
+    // A frame that has something in fullscreen is in fullscreen itself.
+    var hasFullscreen = !!fullscreenIn(document);
     var positives = [];
     var zeros = [];
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (!isTabbableEl(el) || (modal && isBehind(el, modal)) || !isStopOfGroup(el, from, step, all)) continue;
+      if (!isTabbableEl(el) || (modal && isBehind(el, modal)) || (hasFullscreen && isAroundFullscreen(el, modal)) || !isStopOfGroup(el, from, step, all)) continue;
       if (el.tabIndex > 0) positives.push(el); else zeros.push(el);
     }
     positives.sort(function (a, b) { return a.tabIndex - b.tabIndex; });
