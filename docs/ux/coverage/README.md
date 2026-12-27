@@ -13,3 +13,29 @@ node tools/coverage/coverage.mjs criteria --missing   # what no test checks
 - `sequences` is Tear, with orders that nobody wrote.
 
 The command compares names. That a test checks its criterion is for a person to confirm, in the review.
+
+## What the tests use
+
+The map above compares names. The measured coverage says what ran, by journey: ways to open the app, actions of a test, functions of the engine. The `coverage` job of CI joins what the unit tests and the example used on Linux, in the same runs that test. Its summary is on the page of the run, and in the artifact `coverage-summary`.
+
+- Read first what was never used, then the functions, then the lines. That something ran does not say that a test checked it.
+- The scripts that run in the page are not counted by line. The actions of a test stand for them.
+- The sequences of Tear are not measured yet.
+- The report cannot know the build that the example used. CI builds it in the same job, from the same commit.
+- The job fails when nothing was collected, or when the data, the configuration or the map is wrong. A percentage never fails it.
+
+After each version, run CI on its tag, and commit the page of `coverage-summary` in this folder, as `summary.md`:
+
+```sh
+gh workflow run ci.yml --ref <tag>
+gh run download <run> --name coverage-summary
+```
+
+By hand, the same measurement opens the example app several times:
+
+```sh
+node tools/coverage/coverage.mjs run
+node tools/coverage/coverage.mjs report --missing
+```
+
+`tools/coverage` comes from the `ux-flows` skill of [djalmajr/skills](https://github.com/djalmajr/skills), at the commit in `tools/coverage/SKILL_VERSION`. To update it, copy the scripts and the template `report-surface.mjs` again, and change the commit. Do not edit them here.

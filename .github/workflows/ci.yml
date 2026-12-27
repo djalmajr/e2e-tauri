@@ -31,7 +31,20 @@ jobs:
       # The test of each criterion of the journeys exists, by its name.
       - run: node tools/coverage/coverage.mjs criteria
       # Three files start processes in ways that only Unix has.
-      - run: bun run ${{ runner.os == 'Windows' && 'test:windows' || 'test' }}
+      - if: runner.os != 'Linux'
+        run: bun run ${{ runner.os == 'Windows' && 'test:windows' || 'test' }}
+      # The same tests, which also say what of the engine they ran. It fails when
+      # one of them does, or when it collected nothing.
+      - if: runner.os == 'Linux'
+        run: node tools/coverage/coverage.mjs run --only unit
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-data-unit
+          path: .coverage-runs
+          include-hidden-files: true # The folder itself is one.
+          overwrite: true
+          retention-days: 30
       # Orders of opening, cancelling and ending an app, new ones in each run. A
       # failure prints the command that replays it.
       - if: runner.os != 'Windows'
@@ -43,15 +56,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Here the tests also say which actions of the engine they use.
           - os: ubuntu-26.04
             display: xvfb-run -a
             session: dbus-run-session --
+            tests: test:example:measured
+            config: examples/minimal/e2e.coverage.config.mjs
           - os: macos-26-intel
             display: ""
+            tests: test:example
           - os: windows-latest
             display: ""
+            tests: test:example
           - os: windows-11-arm
             display: ""
+            tests: test:example
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -78,11 +97,16 @@ jobs:
       - run: bun run typecheck:example
       # The e2e CLI needs Node 22.22.3+ or 24.8+; the runner's own is enough.
       - run: node --version
+      - name: Choose where the measured tests write
+        if: matrix.config
+        run: |
+          mkdir "$RUNNER_TEMP/uses"
+          echo "COVERAGE_DIR=$RUNNER_TEMP/uses" >> "$GITHUB_ENV"
       - name: Test the app the engine builds and opens
-        run: ${{ matrix.display }} bun run test:example
+        run: ${{ matrix.display }} bun run ${{ matrix.tests }}
       # Opens the binary the previous step built.
       - name: Test the app a command opens
-        run: ${{ matrix.display }} bun run test:example
+        run: ${{ matrix.display }} bun run ${{ matrix.tests }}
         env:
           E2E_TAURI_MODE: launch
       # The same binary, open before the tests and left open by them, with each
@@ -91,8 +115,20 @@ jobs:
         shell: bash
         run: |
           for plugin in webdriver bridge; do
-            E2E_TAURI_PLUGIN=$plugin ${{ matrix.session }} ${{ matrix.display }} bun run test:attach
+            E2E_TAURI_PLUGIN=$plugin ${{ matrix.session }} ${{ matrix.display }} bun run test:attach ${{ matrix.config }}
           done
+      # It fails when the steps above recorded nothing.
+      - name: Collect what the tests used
+        if: matrix.config
+        run: node tools/coverage/coverage.mjs run --only example --from "$COVERAGE_DIR"
+      - if: matrix.config
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-data-example
+          path: .coverage-runs
+          include-hidden-files: true # The folder itself is one.
+          overwrite: true
+          retention-days: 30
       # The packed package in an empty folder, the doctor, and what a failure says.
       - name: Test what a person sees at the terminal
         run: ${{ matrix.display }} bun run test:cli
@@ -119,3 +155,31 @@ jobs:
         shell: bash
         run: |
           find examples/minimal/.tmp tools/*/.tmp -name run.log -exec tail -n 100 {} + 2>/dev/null || true
+
+  # Joins what the tests of the two jobs above used on Linux. It runs no test, and
+  # a low number never fails it: only data, a configuration or a map that is wrong.
+  coverage:
+    needs: [check, example]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-data-*
+          path: .coverage-runs
+          merge-multiple: true
+      - name: Say what no test uses
+        run: node tools/coverage-summary.mjs coverage-summary.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-summary
+          path: coverage-summary.md
+          overwrite: true
+          retention-days: 30
