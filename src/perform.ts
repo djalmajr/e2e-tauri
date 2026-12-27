@@ -308,7 +308,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (edit) stopEdit(edit);
     edit = { el: el, before: String(el.value), shown: null, leave: function () { sendChange(el); } };
     globalThis.__e2eTauriEdit = edit;
-    // The page can take the focus away by itself. WebKitGTK sends no blur.
+    // The page can take the focus away by itself. WebKitGTK 2.54 sends no blur
+    // behind other windows.
     LEAVING.forEach(function (type) { el.addEventListener(type, edit.leave, true); });
   }
   var LEAVING = ['blur', 'focusout'];
@@ -1217,8 +1218,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     if (target ? prev === target : !hadFocus) return;
     var heard = {};
     var hear = function (event) { heard[event.type] = true; };
+    // A focusin bubbles from an element inside and a focus does not: caught on
+    // the way in, both are heard.
     var each = function (el, types, method) {
-      if (el) types.forEach(function (type) { el[method](type, hear); });
+      if (el) types.forEach(function (type) { el[method](type, hear, true); });
     };
     var leaving = ['blur', 'focusout'];
     var entering = ['focus', 'focusin'];
@@ -1245,7 +1248,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var send = function (el, other, types) {
       var related = other && docOf(other) === docOf(el) ? other : null;
       types.forEach(function (type) {
-        // Every webview sends the focus before the focusin.
+        // A webview that sends both sends the focus first.
         var isLeftOut = !webviewSends || type === 'blur' || (type === 'focus' && heard.focusin);
         if (heard[type] || !isLeftOut) return;
         el.dispatchEvent(new (evOf(el, 'FocusEvent'))(type, { bubbles: type === 'focusin' || type === 'focusout', cancelable: false, composed: true, relatedTarget: related }));
