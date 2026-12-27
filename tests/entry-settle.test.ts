@@ -121,6 +121,15 @@ describe("entry transitions are not read as hidden", () => {
     expect(evalInFakeDom<number>(ENTRY_PENDING_SOURCE)).toBeGreaterThan(0);
   });
 
+  test("an entry in a form with a field named children counts as pending", () => {
+    const form = new FakeEl("form", env.log);
+    const field = form.append(new FakeEl("input", env.log));
+    form.append(new FakeEl("div", env.log, { attrs: { "data-starting-style": "" }, opacity: "0" }));
+    Object.defineProperty(form, "children", { value: field });
+    env.document.body.append(form);
+    expect(evalInFakeDom<number>(ENTRY_PENDING_SOURCE)).toBe(1);
+  });
+
   test("an opacity-0 element with a running opacity transition toward 1 stays visible", () => {
     const wrap = new FakeEl("div", env.log, {
       opacity: "0",

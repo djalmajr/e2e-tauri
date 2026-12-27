@@ -130,6 +130,21 @@ describe("names and roles, as a browser gives them", () => {
   });
 });
 
+// Measured in WebKit: a form gives each field as a property, by its name and by its id.
+test.each(["children", "hidden"])("a form with a field named %s is read", (name) => {
+  const env = installFakeDom();
+  try {
+    const form = env.document.body.append(new FakeEl("form", env.log, { attrs: { "aria-label": "Booking" } }));
+    form.appendText("For a trip");
+    const field = form.append(new FakeEl("input", env.log, { attrs: { "aria-label": "Children" } }));
+    Object.defineProperty(form, name, { value: field });
+    const { nodes } = evalInFakeDom<{ nodes: { name?: string; children: { name?: string }[] }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
+    expect(nodes.map((node) => [node.name, node.children?.map((child) => child.name)])).toEqual([["Booking", ["Children"]]]);
+  } finally {
+    env.restore();
+  }
+});
+
 test("elements have the role HTML gives them", () => {
   const roles = {
     output: "status",

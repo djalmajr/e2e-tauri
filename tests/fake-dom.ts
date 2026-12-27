@@ -445,7 +445,7 @@ export class FakeEl {
   checkVisibility(): boolean {
     let cur: FakeEl | null = this;
     while (cur !== null) {
-      if (cur.hidden || cur.display === "none") return false;
+      if (cur.hidden === true || cur.display === "none") return false;
       cur = cur.parentElement;
     }
     return true;

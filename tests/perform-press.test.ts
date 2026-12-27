@@ -131,6 +131,16 @@ describe("press defaults (executed in-page source)", () => {
     expect(ta.value).toBe("ab\n");
   });
 
+  test("Tab goes to the next field of a form with one named children", () => {
+    const form = env.document.body.append(new FakeEl("form", env.log));
+    const adults = form.append(new FakeEl("input", env.log)).stamp("n1");
+    const children = form.append(new FakeEl("input", env.log));
+    env.document.body.append(new FakeEl("button", env.log));
+    Object.defineProperty(form, "children", { value: children });
+    expect(pressOn(adults, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(children);
+  });
+
   test("Tab and Shift+Tab move focus in tab order", () => {
     const first = new FakeEl("button", env.log).stamp("n1");
     const second = new FakeEl("input", env.log, {
