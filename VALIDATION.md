@@ -18,7 +18,7 @@ Every change to the package, the example or the CI. It adds to the review of the
 - contract: `bun run typecheck`
 - e2e: `bun run build && bun run test:example`
 - mutation: manual: for each rule the change adds, remove the rule in a copy and see a named test fail
-- coverage: manual: `node tools/coverage/coverage.mjs run`, then `report --missing`; for information, and it blocks nothing
+- coverage: manual: the `coverage` job of CI says what the unit tests and the example used on Linux, in the same runs that test; CI fails when nothing was collected, and never for a percentage ([how to read it](docs/ux/coverage/README.md))
 - criteria: `node tools/coverage/coverage.mjs criteria`
 
 ## Items

@@ -2,27 +2,27 @@
   "version": 1,
   "roots": { "app": { "path": "." } },
   "platforms": {
-    "engine": { "title": "engine (Node)", "format": "lcov", "files": ["src/**/*.ts"], "ignore": ["src/reader.ts", "src/perform.ts", "src/frame-box.ts"] },
-    "page": { "title": "scripts in the page", "format": "none", "files": ["src/reader.ts", "src/perform.ts", "src/frame-box.ts"] }
+    "engine": { "title": "engine (Node)", "format": "lcov", "files": ["src/**/*.ts"], "ignore": ["src/reader.ts", "src/perform.ts", "src/reach.ts", "src/frame-box.ts"] },
+    "page": { "title": "scripts in the page", "format": "none", "files": ["src/reader.ts", "src/perform.ts", "src/reach.ts", "src/frame-box.ts"] }
   },
   "surfaces": {
     "opening": {
       "title": "ways to open the app",
       "list": { "items": ["app", "launch", "attach"] },
       "outcomes": ["ok", "refused"],
-      "files": ["src/index.ts", "src/options.ts", "src/connect.ts", "src/webdriver.ts", "src/bridge.ts", "src/lifecycle.ts", "src/managed-app.ts", "src/process-group.ts", "src/teardown.ts"]
+      "files": ["src/index.ts", "src/options.ts", "src/connect.ts", "src/webdriver.ts", "src/bridge.ts", "src/script.ts", "src/lifecycle.ts", "src/managed-app.ts", "src/process-group.ts", "src/teardown.ts"]
     },
     "action": {
       "title": "actions of a test",
       "list": { "command": ["node", "tools/list-surfaces.mjs", "action"] },
       "outcomes": ["ok", "refused"],
-      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/connect.ts", "src/webdriver.ts", "src/screenshot.ts", "src/bridge.ts"]
+      "files": ["src/index.ts", "src/reader.ts", "src/perform.ts", "src/reach.ts", "src/frame-box.ts", "src/connect.ts", "src/webdriver.ts", "src/screenshot.ts", "src/bridge.ts", "src/script.ts"]
     },
     "fixture": {
       "title": "tauri fixture",
       "list": { "command": ["node", "tools/list-surfaces.mjs", "fixture"] },
       "outcomes": ["ok", "refused"],
-      "files": ["src/index.ts", "src/perform.ts", "src/frame-box.ts", "src/connect.ts", "src/webdriver.ts", "src/bridge.ts"]
+      "files": ["src/index.ts", "src/perform.ts", "src/reach.ts", "src/frame-box.ts", "src/connect.ts", "src/webdriver.ts", "src/bridge.ts", "src/script.ts"]
     }
   },
   "notMeasured": [
@@ -39,7 +39,7 @@
   "sources": {
     "unit": {
       "title": "unit tests",
-      "command": ["bun", "test", "tests", "--coverage", "--coverage-reporter=lcov", "--coverage-dir={dir}"],
+      "command": ["bun", "test", "tests", "--timeout", "20000", "--coverage", "--coverage-reporter=lcov", "--coverage-dir={dir}"],
       "inputs": [{ "platform": "engine", "files": "lcov.info" }],
       "built": false
     },
