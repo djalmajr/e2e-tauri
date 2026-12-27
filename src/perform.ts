@@ -499,7 +499,6 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   function typeText(el, text, replace) {
     var part = el;
     if (isCEEl(el)) focusEditor(el = editorOf(el));
-    else moveFocus(el);
     var isFocused = focusedEl() === el;
     if (replace) {
       if (!clearValue(part)) return false;
@@ -543,7 +542,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     }
     return replace && isCEEl(el) ? afterEditor(typeNext) : typeNext();
   }
-  function hasPicker(el) { return /^(date|time|datetime-local|month|week|color|range)$/.test(inputTypeOf(el)); }
+  // Where a browser has no such field, as WebKit for a month, its type is text.
+  function hasPicker(el) { return /^(date|time|datetime-local|month|week|color|range)$/.test(inputTypeOf(el)) && el.type !== 'text'; }
   function sendInputAndChange(el) {
     el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true, composed: true }));
     el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
@@ -1482,6 +1482,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     }
     if (!isEditable(target)) return err('NOT_ACTIONABLE', 'keyboard.type: no editable element has focus (activeElement is ' + (target ? target.tagName : 'none') + ')');
     if (hasPicker(target)) return setWhole(target, String(action.text || ''));
+    if (!isCEEl(target)) moveFocus(target);
     return whenDone(typeText(target, String(action.text || ''), !!action.replace), function (isTyped) {
       return isTyped ? typed() : err('UNSUPPORTED_CAPABILITY', 'keyboard.type: text insertion into this contenteditable was refused by the editor (insertText failed)');
     });
@@ -1517,7 +1518,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   if ((kind === 'fill' || kind === 'clear') && isFixed(el)) return { ok: true, unreachable: 'is read-only' };
   // A field can become one with a picker, or lock itself, as it gets the focus.
   function setPicker(text) {
-    if (el.tagName === 'INPUT') moveFocus(el);
+    if (!isCEEl(el)) moveFocus(el);
     if (!hasPicker(el)) return null;
     return isEditable(el) ? setWhole(el, text) : { ok: true, unreachable: 'is locked as it gets the focus' };
   }
@@ -1549,7 +1550,6 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     case 'clear':
       if ((waiting = outOfReach(el) || setPicker(''))) return waiting;
       if (isCEEl(el)) focusEditor(editorOf(el));
-      else moveFocus(el);
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
       if (isCEEl(el)) announceClear(editorOf(el));
       return { ok: true };

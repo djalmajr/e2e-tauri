@@ -3146,6 +3146,21 @@ describe("a field with a picker", () => {
     expect([fill("2026-12-27"), el.value, heard(el)]).toEqual([{ ok: true }, "2026-12-27", ["input", "change"]]);
   });
 
+  test("where the browser has no such field, it is typed as a text", () => {
+    const el = env.document.body.append(new FakeEl("input", env.log, { attrs: { type: "month" }, value: "" })).stamp("n1");
+    Object.defineProperty(el, "type", { value: "text" });
+    expect(fill("ab")).toEqual({ ok: true });
+    expect([el.value, heard(el).filter((name) => name === "keydown").length]).toEqual(["ab", 2]);
+  });
+
+  test.each([{ kind: "fill", value: "ab" }, { kind: "clear" }])("%p asks for the focus once, also when the page takes it away", (action) => {
+    const other = env.document.body.append(new FakeEl("input", env.log));
+    const el = env.document.body.append(new FakeEl("input", env.log, { value: "old" })).stamp("n1");
+    let times = 0;
+    el.addEventListener("focus", () => (times++, other.focus()));
+    expect([send(action), times]).toEqual([{ ok: true }, 1]);
+  });
+
   test("one that is locked as it gets the focus is not written", () => {
     const el = picker("date", "2026-01-02");
     el.addEventListener("focus", () => Object.assign(el, { readOnly: true }));
