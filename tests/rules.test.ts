@@ -112,8 +112,8 @@ propTest(
   }),
 );
 
-const size = gen.oneOf(json, gen.record({ width: json, height: json }));
 const pixels = gen.int({ min: 1, max: 2000 });
+const size = gen.oneOf(json, gen.record({ width: pixels, height: json }) as typeof json, gen.record({ width: json, height: pixels }) as typeof json);
 const whole = gen.record({ nodes: gen.array(json, { maxLength: 2 }), truncated: gen.bool(), title: text, url: text, viewport: gen.record({ width: pixels, height: pixels }) });
 propTest(
   "what the page answers to a read is a whole payload, or is refused",
