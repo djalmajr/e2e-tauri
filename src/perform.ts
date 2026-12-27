@@ -24,11 +24,12 @@ import type {
  * when there is none) → pointerup → mouseup → click.
  *
  * Every focus move (`moveFocus`) listens for the events the webview
- * fires and sends what it left out: WebView2 fires none while the
- * window is behind the others, and some builds of WebKitGTK fire
- * `focusout` but no `blur`. After a webview that fired any of them,
- * only that `blur` is sent: the page may have moved the focus again,
- * and the webview announced that too.
+ * fires and sends what it left out. While the window is behind the
+ * others, WebView2 fires none, and WebKitGTK 2.54 fires `focusin` and
+ * `focusout` but no `focus` and no `blur`. After a webview that fired
+ * any of them, only those two can be missing, and the `focus` only
+ * when a `focusin` came without it: the page may have moved the focus
+ * again, and the webview announced that too.
  *
  * On a contenteditable, insertion is `execCommand('insertText')`
  * only: when the editor refuses it, the action fails with
@@ -1244,7 +1245,9 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}
     var send = function (el, other, types) {
       var related = other && docOf(other) === docOf(el) ? other : null;
       types.forEach(function (type) {
-        if (heard[type] || (webviewSends && type !== 'blur')) return;
+        // Every webview sends the focus before the focusin.
+        var isLeftOut = !webviewSends || type === 'blur' || (type === 'focus' && heard.focusin);
+        if (heard[type] || !isLeftOut) return;
         el.dispatchEvent(new (evOf(el, 'FocusEvent'))(type, { bubbles: type === 'focusin' || type === 'focusout', cancelable: false, composed: true, relatedTarget: related }));
       });
     };

@@ -1020,16 +1020,18 @@ describe("focus events the webview leaves out", () => {
       }),
     );
 
-  // WebView2 sends none while its window is behind the others.
-  // Mutation captured: a plain `el.focus()` in any of these actions.
-  for (const [name, refId, action] of [
+  const ACTIONS = [
     ["focus", "n2", { kind: "focus" }],
     ["tap", "n2", { kind: "tap" }],
     ["fill", "n2", { kind: "fill", value: "z" }],
     ["clear", "n2", { kind: "clear" }],
     ["press", "n2", { kind: "press", key: "Home" }],
     ["Tab", "n1", { kind: "press", key: "Tab" }],
-  ] as const) {
+  ] as const;
+
+  // WebView2 sends none while its window is behind the others.
+  // Mutation captured: a plain `el.focus()` in any of these actions.
+  for (const [name, refId, action] of ACTIONS) {
     test(`${name}: all four are sent, once and in the order of a browser`, () => {
       const { first, second } = twoFields();
       FakeEl.focusEvents = [];
@@ -1056,6 +1058,42 @@ describe("focus events the webview leaves out", () => {
     });
   }
 
+  // WebKitGTK 2.54 sends these two while its window is behind the others.
+  const BEHIND_ON_LINUX = ["focusin", "focusout"];
+
+  // Mutation captured: only the `blur` sent after a webview that sent any.
+  for (const [name, refId, action] of ACTIONS) {
+    test(`${name}: a webview that sends only focusin and focusout gets the other two`, () => {
+      const { first, second } = twoFields();
+      FakeEl.focusEvents = BEHIND_ON_LINUX;
+      expect(act(refId, action)).toEqual({ ok: true });
+      expect(env.document.activeElement).toBe(second);
+      expect(sentTo(first)).toEqual(["blur"]);
+      expect(sentTo(second)).toEqual(["focus"]);
+      expect(first.dispatched.find(({ type }) => type === "blur")?.relatedTarget).toBe(second);
+      expect(second.dispatched.find(({ type }) => type === "focus")?.relatedTarget).toBe(first);
+    });
+  }
+
+  test("the first field to get the focus hears it from the engine too", () => {
+    const { first } = twoFields();
+    env.document.activeElement = null;
+    FakeEl.focusEvents = BEHIND_ON_LINUX;
+    act("n1", { kind: "focus" });
+    expect(sentTo(first)).toEqual(["focus"]);
+  });
+
+  test("the field a page passes the focus on to, on focusin, is the one that hears it", () => {
+    const { first, second } = twoFields();
+    const third = new FakeEl("input", env.log, { attrs: { type: "text" } });
+    env.document.body.append(third);
+    FakeEl.focusEvents = BEHIND_ON_LINUX;
+    second.handlers.focusin = () => third.focus();
+    act("n2", { kind: "tap" });
+    expect(env.document.activeElement).toBe(third);
+    expect([first, second, third].map(sentTo)).toEqual([["blur"], [], ["focus"]]);
+  });
+
   test("a webview that sends them all gets none from the engine", () => {
     const { first, second } = twoFields();
     FakeEl.focusEvents = FOCUS_EVENTS;
@@ -1068,6 +1106,7 @@ describe("focus events the webview leaves out", () => {
   for (const [name, mover, type] of [
     ["the field that loses it", "first", "blur"],
     ["the field that gets it", "second", "focus"],
+    ["the field that gets it, on focusin,", "second", "focusin"],
   ] as const) {
     test(`a webview that sends them gets none when ${name} passes the focus on`, () => {
       const fields = twoFields();
