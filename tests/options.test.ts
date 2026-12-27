@@ -215,6 +215,40 @@ describe("resolveTauriOptions", () => {
     ).toThrow(/9223/);
   });
 
+  test("a number given as text is shown with its quotes", () => {
+    for (const [options, message] of [
+      [{ bridgePort: "9423" }, "tauri({ bridgePort }) must be an integer in 1..65535, got '9423'"],
+      [{ readyTimeoutMs: "500" }, "tauri({ readyTimeoutMs }) must be a positive number, got '500'"],
+      [{ startTimeoutMs: "500" }, "tauri({ startTimeoutMs }) must be a positive number, got '500'"],
+      [{ nodeCap: "800" }, "tauri({ nodeCap }) must be a positive integer, got '800'"],
+      [{ nodeCap: Number.NaN }, "tauri({ nodeCap }) must be a positive integer, got NaN"],
+      [
+        { launch: { command: "bash", ports: ["2446"] } },
+        "tauri({ launch.ports }) must be an array of integers in 1..65535, got [ '2446' ]",
+      ],
+    ] as const) {
+      expect(() => resolveTauriOptions({ ...attach, ...options } as never)).toThrow(message);
+    }
+  });
+
+  test("a ready with a syntax error is refused, in every mode", () => {
+    for (const mode of [attach, spawn]) {
+      let error: unknown;
+      try {
+        resolveTauriOptions({ ...mode, ready: "true &&\n  (window.up" });
+      } catch (err) {
+        error = err;
+      }
+      expect(error).toMatchObject({ code: "INVALID_CONFIG" });
+      expect((error as Error).message).toMatch(
+        /^tauri\(\{ ready \}\) has a syntax error in line 2 of the script: .*\n  \(window\.up$/,
+      );
+    }
+    for (const ready of ["await window.up", "true // up", "a, b"]) {
+      expect(resolveTauriOptions({ ...attach, ready }).ready).toBe(ready);
+    }
+  });
+
   test("rejects out-of-range ports and unknown options", () => {
     expect(() => resolveTauriOptions({ ...attach, bridgePort: 0 })).toThrow();
     expect(() =>
@@ -252,9 +286,11 @@ describe("assertE2eWindow (identity guard)", () => {
   test("a missing window label is refused", () => {
     expect(() =>
       assertE2eWindow([{ label: "other", title: TITLE }], "main", TITLE),
-    ).toThrow(/no window labelled "main"/);
+    ).toThrow(
+      'no window labelled "main" in the app (got other); is the isolated e2e instance running?',
+    );
     expect(() => assertE2eWindow([], "main", TITLE)).toThrow(
-      /no window labelled/,
+      /no window labelled "main" in the app \(got none\); the page of the window may not have loaded: .*"devUrl": null.*TAURI_CONFIG$/,
     );
   });
 });

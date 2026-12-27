@@ -216,7 +216,7 @@ Then run `npx e2e run`. [`examples/minimal`](examples/minimal) is a complete app
 
 ### `app`
 
-The engine refuses ports that are already in use, runs the `build` commands in order, opens the app, waits until it answers and ends it after the run, together with every process it started.
+The engine refuses ports that are already in use, runs the `build` commands in order, opens the app, waits until it answers and ends it after the run, together with every process it started. While it runs it also listens on `[::1]`, on the same port, so that a second run is refused even when both start together.
 
 - `env` can be an object, or a function that receives `dataDir`, an empty folder created for this run, and `bridgePort`.
 - `TAURI_WEBDRIVER_PORT` is set for you, and `TAURI_MCP_BRIDGE_PORT` for the bridge. Change the port with `bridgePort`.
@@ -248,7 +248,7 @@ The engine connects to an app that is already open on `bridgePort`, and never st
 | Option | Default | Meaning |
 |---|---|---|
 | `expectedTitle` | required | Exact title of the test app's window |
-| `ready` | required | JavaScript expression that is truthy once the page can be tested. It cannot wait for a promise. A window starts on `about:blank`, so rule that page out |
+| `ready` | required | JavaScript expression that is truthy once the page can be tested. It cannot wait for a promise: one is never ready. A window starts on `about:blank`, so rule that page out |
 | `afterReady` | none | Function that runs on every fresh page: at the start and after each restart or reset. It receives `evalJs`, `invoke` and `signal` |
 | `app`, `launch` | one is required, except in `attach` | How the app is opened |
 | `mode` | `"spawn"` | `"attach"` to use an app that is already open |
@@ -256,7 +256,7 @@ The engine connects to an app that is already open on `bridgePort`, and never st
 | `bridgeHost` | `"127.0.0.1"` | Host of the test app. `app` accepts only the default |
 | `windowLabel` | `"main"` | Label of the window to test. Its capability file needs the permission of [step 2](#prepare-the-app) too |
 | `resetOnStart` | `false` | Clear the page's storage before the first test |
-| `startTimeoutMs` | `600000` | Time for the builds and the start |
+| `startTimeoutMs` | `600000` | Time for the builds and the start. Once the app is open, it has at most 120 seconds of it to answer, so compile in `build`, not in `command` |
 | `readyTimeoutMs` | `30000` | Time to connect, for the page to be ready, and for `afterReady`. After a reload, the page gets at most 30 seconds |
 | `nodeCap` | `800` | Most elements read from one screen. Raise it for long lists |
 
@@ -308,8 +308,10 @@ afterReady: async ({ invoke }) => {
 
 ## Troubleshooting
 
-- **"port … is already in use":** a test app is still open, or another program uses the port. Close it, or set another `bridgePort`.
+- **"port … is already in use":** a test app is still open, another run is going on, or another program uses the port. Close it, or set another `bridgePort`.
 - **"title is … expected …":** the app was built without `tauri.e2e.conf.json`, or your code changes the title when it starts.
+- **"no window labelled …", with "got none":** the page of the window did not load. Set `"devUrl": null` in `tauri.e2e.conf.json`, and give that file to the build in `TAURI_CONFIG`.
+- **`ECONNREFUSED` in each test:** the app has ended. The line "had already exited on its own" has its exit code and the end of its output.
 - **"window.… not allowed":** the window has no `"core:default"` in the permissions of its capability file.
 - **"the bridge listens on 0.0.0.0":** set `.bind_address("127.0.0.1")`.
 - **"not ready within …":** a build or the app's start took too long, and the message says which. Read `run.log`. If it was waiting for an app that is open, the plugin is not registered or uses another port.

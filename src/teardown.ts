@@ -1,6 +1,6 @@
 /** What both spawn lifecycles share: ports, time budgets and process hooks. */
 import { execFileSync } from "node:child_process";
-import { connect } from "node:net";
+import { connect, createServer, type Server } from "node:net";
 
 export class SpawnError extends Error {}
 
@@ -101,6 +101,25 @@ export async function isPortFree(
   timeoutMs?: number,
 ): Promise<boolean> {
   return (await probePort({ host, port }, timeoutMs)) === "free";
+}
+
+/**
+ * Listens on `[::1]:<port>` until it is closed or the process dies. `null` where
+ * the computer has no IPv6. It does not keep the process alive.
+ */
+export async function holdPort(port: number): Promise<Server | null> {
+  const server = createServer((socket) => socket.destroy());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.on("error", reject);
+      server.listen(port, "::1", resolve);
+    });
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") return null;
+    throw err;
+  }
+  return server.unref();
 }
 
 /** A server on `localhost` may listen on either family alone. */

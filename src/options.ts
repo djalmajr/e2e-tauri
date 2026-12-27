@@ -1,4 +1,6 @@
+import { inspect } from "node:util";
 import { ConfigurationError, EngineError, rejectUnknownKeys } from "e2e/engine";
+import { expressionError } from "./script.ts";
 
 /** Default port of tauri-plugin-mcp-bridge: the one a hand-run dev app binds. */
 export const PLUGIN_DEFAULT_PORT = 9223;
@@ -72,7 +74,7 @@ export interface TauriEngineOptions {
   readonly expectedTitle: string;
   /**
    * JavaScript expression that is truthy when the page is ready. It is
-   * evaluated synchronously: a promise counts as true whatever it resolves
+   * evaluated synchronously: a promise is never ready, whatever it resolves
    * to, so asynchronous work belongs in `afterReady`.
    */
   readonly ready: string;
@@ -206,7 +208,7 @@ function resolvePorts(
 ): { ports?: readonly number[] } {
   if (ports === undefined) return {};
   if (!Array.isArray(ports) || !ports.every(isPort)) {
-    throw invalid(`${name}.ports`, "an array of integers in 1..65535");
+    throw invalid(`${name}.ports`, `an array of integers in 1..65535, got ${inspect(ports)}`);
   }
   return { ports: [...ports] };
 }
@@ -294,6 +296,10 @@ export function resolveTauriOptions(
       "tauri({ ready }) must be a non-empty JavaScript expression",
     );
   }
+  const problem = expressionError(options.ready);
+  if (problem !== undefined) {
+    throw new ConfigurationError("INVALID_CONFIG", `tauri({ ready }) has a ${problem}`);
+  }
   if (
     options.afterReady !== undefined &&
     typeof options.afterReady !== "function"
@@ -307,7 +313,7 @@ export function resolveTauriOptions(
   if (!isPort(bridgePort)) {
     throw new ConfigurationError(
       "INVALID_CONFIG",
-      `tauri({ bridgePort }) must be an integer in 1..65535, got ${String(options.bridgePort)}`,
+      `tauri({ bridgePort }) must be an integer in 1..65535, got ${inspect(options.bridgePort)}`,
     );
   }
   if (bridgePort === PLUGIN_DEFAULT_PORT) {
@@ -334,14 +340,14 @@ export function resolveTauriOptions(
   if (!Number.isFinite(readyTimeoutMs) || readyTimeoutMs <= 0) {
     throw new ConfigurationError(
       "INVALID_CONFIG",
-      `tauri({ readyTimeoutMs }) must be positive, got ${String(options.readyTimeoutMs)}`,
+      `tauri({ readyTimeoutMs }) must be a positive number, got ${inspect(options.readyTimeoutMs)}`,
     );
   }
   const nodeCap = options.nodeCap ?? 800;
   if (!Number.isInteger(nodeCap) || nodeCap <= 0) {
     throw new ConfigurationError(
       "INVALID_CONFIG",
-      `tauri({ nodeCap }) must be a positive integer, got ${String(options.nodeCap)}`,
+      `tauri({ nodeCap }) must be a positive integer, got ${inspect(options.nodeCap)}`,
     );
   }
   const mode = options.mode ?? "spawn";
@@ -355,7 +361,7 @@ export function resolveTauriOptions(
   if (!Number.isFinite(startTimeoutMs) || startTimeoutMs <= 0) {
     throw new ConfigurationError(
       "INVALID_CONFIG",
-      `tauri({ startTimeoutMs }) must be positive, got ${String(options.startTimeoutMs)}`,
+      `tauri({ startTimeoutMs }) must be a positive number, got ${inspect(options.startTimeoutMs)}`,
     );
   }
   const launch = resolveLaunch(options.launch);
@@ -424,7 +430,11 @@ export function assertE2eWindow(
       "INVALID_STATE",
       `tauri engine: no window labelled "${windowLabel}" in the app (got ${windows
         .map((w) => String(w.label))
-        .join(", ") || "none"}); is the isolated e2e instance running?`,
+        .join(", ") || "none"}); ${
+        windows.length > 0
+          ? "is the isolated e2e instance running?"
+          : 'the page of the window may not have loaded: tauri.e2e.conf.json needs "devUrl": null, and the build has to get that file by TAURI_CONFIG'
+      }`,
       { retryable: false },
     );
   }
