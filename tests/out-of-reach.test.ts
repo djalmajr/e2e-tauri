@@ -730,6 +730,17 @@ describe("the engine", () => {
     expect(page.asked.length).toBe(2);
   });
 
+  test("asks nothing more when the computer leaves too little time for an answer", async () => {
+    const page = await pageThatAnswers(BEHIND, BEHIND, "silence");
+    // The wait then ends about 100 ms before the time does.
+    page.stallAfter(2, 800);
+    expect(await failure(page.perform(undefined, 1_000))).toEqual({
+      code: "NOT_ACTIONABLE",
+      message: "tap: node n1 is behind an open modal dialog",
+    });
+    expect(page.asked.length).toBe(2);
+  });
+
   test("a wait does not take the place of a scroll", async () => {
     const scrolled = { ok: true, scrolled: true };
     const page = await pageThatAnswers(INERT, INERT, INERT, INERT, scrolled, BEHIND, DONE);
@@ -739,14 +750,27 @@ describe("the engine", () => {
 
   test("a page that is slow to answer is not asked without time for it", async () => {
     const page = await pageThatAnswers(INERT);
-    page.answerAfter(150);
-    expect((await failure(page.perform(undefined, 1_500))).code).toBe("NOT_ACTIONABLE");
+    page.answerAfter(400);
+    // The fourth question would have 350 ms.
+    expect((await failure(page.perform(undefined, 1_700))).code).toBe("NOT_ACTIONABLE");
     expect(page.asked.length).toBeGreaterThan(1);
   });
 
   test("a question without an answer may have been the action", async () => {
-    const page = await pageThatAnswers(INERT, "silence");
-    expect((await failure(page.perform(undefined, 1_000))).code).toBe("ACTION_MAY_HAVE_COMMITTED");
+    const page = await pageThatAnswers(BEHIND, INERT, "silence");
+    const { code, message } = await failure(page.perform(undefined, 1_000));
+    expect(code).toBe("ACTION_MAY_HAVE_COMMITTED");
+    expect(message).toStartWith("tauri page script timed out; the action may already have reached the app: ");
+    expect(message).toEndWith(` (the last answer: node n1 ${INERT.unreachable})`);
+  });
+
+  test("a question without an answer has no reason of before, once the element was reached", async () => {
+    for (const answers of [[], [INERT, { ok: true, scrolled: true }]]) {
+      const page = await pageThatAnswers(...answers, "silence");
+      const { code, message } = await failure(page.perform(undefined, 1_000));
+      expect(code).toBe("ACTION_MAY_HAVE_COMMITTED");
+      expect(message).not.toContain("the last answer");
+    }
   });
 
   test("a question after a wait has only what is left of the time", async () => {
