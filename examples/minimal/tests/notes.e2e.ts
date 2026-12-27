@@ -418,6 +418,16 @@ test("a disabled field takes no action", async ({ screen, tauri }) => {
   await expect(field).toHaveValue("");
 });
 
+test("a form is read whatever its fields are named", async ({ screen, tauri }) => {
+  await tauri.evalJs(`document.body.insertAdjacentHTML("beforeend",
+    '<form aria-label="Booking"><input name="children" aria-label="Children"><input id="hidden" aria-label="Promo code"></form>'), "ready"`);
+  await expect(screen.getByRole("form", "Booking")).toBeVisible();
+  await screen.getByRole("textbox", "Children").fill("2");
+  await tauri.press("Tab");
+  await expect(screen.getByRole("textbox", "Promo code")).toBeFocused();
+  await expect(screen.getByRole("textbox", "Children")).toHaveValue("2");
+});
+
 test("a form that its fieldset disables takes nothing until it is free", async ({ screen, tauri }) => {
   await tauri.evalJs(`document.body.insertAdjacentHTML("beforeend",
     '<fieldset disabled><legend><input aria-label="Of the legend"></legend><input aria-label="City"><button><span>Send</span></button></fieldset>'), "ready"`);

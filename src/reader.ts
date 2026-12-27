@@ -1,6 +1,6 @@
 import type { SemanticNode } from "e2e/engine";
 import { FRAME_BOX_SOURCE } from "./frame-box.ts";
-import { REACH_SOURCE } from "./reach.ts";
+import { CHILDREN_SOURCE, REACH_SOURCE } from "./reach.ts";
 
 /**
  * Minimal in-page semantic reader. Runs inside the Tauri webview through one `execute_js`:
@@ -84,7 +84,7 @@ function hasOpacityAnimTowardNonzero(el) {
 }`;
 
 /** Pending-entry scan shared by the probe and settle sources. */
-const ENTRY_SCAN_HELPER = `${ENTRY_ANIM_HELPER}
+const ENTRY_SCAN_HELPER = `${ENTRY_ANIM_HELPER}${CHILDREN_SOURCE}
 function entryPendingCount() {
   var count = 0;
   function visit(el, doc, frameDepth) {
@@ -99,7 +99,7 @@ function entryPendingCount() {
       } catch (e) {}
     }
     if (pending) count++;
-    var kids = el.children || [];
+    var kids = childrenOf(el);
     for (var i = 0; i < kids.length; i++) visit(kids[i], doc, frameDepth);
     var sr = null;
     try { sr = el.shadowRoot; } catch (e) { sr = null; }
@@ -185,7 +185,8 @@ export const READER_SOURCE = `(function (opts) {
     return isNotDrawn(el, doc);
   }
   function isNotDrawn(el, doc) {
-    if (el.hidden) return true;
+    // The property of a form can be a field with this name.
+    if (el.tagName === 'FORM' ? el.hasAttribute('hidden') : el.hidden) return true;
     var st = styleOf(el, doc);
     return !!st && st.display === 'none';
   }
@@ -458,7 +459,7 @@ export const READER_SOURCE = `(function (opts) {
   }
   function childElements(el) {
     var out = [];
-    var kids = el.children;
+    var kids = childrenOf(el);
     for (var i = 0; i < kids.length; i++) out.push(kids[i]);
     var sr = null;
     try { sr = el.shadowRoot; } catch (e) { sr = null; }

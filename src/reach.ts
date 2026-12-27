@@ -1,10 +1,15 @@
+/** What is directly in an element: for a form, its texts too. In-page source, as below. */
+export const CHILDREN_SOURCE = `
+  // A form gives its fields as properties: one named 'children' hides the rest.
+  function childrenOf(el) { return el.tagName === 'FORM' ? el.childNodes : el.children || []; }`;
+
 /**
  * Whether a person can reach an element, or it is `inert`, or behind the modal
  * dialog on top of its document or what is in fullscreen there. Shared by the reader and the actions.
  * It needs `FRAME_BOX_SOURCE` in the same scope.
  * In-page source: no template literals or `${}` inside.
  */
-export const REACH_SOURCE = `
+export const REACH_SOURCE = `${CHILDREN_SOURCE}
   function docOf(el) {
     try { if (el && el.ownerDocument) return el.ownerDocument; } catch (e) {}
     return document;
@@ -43,7 +48,7 @@ export const REACH_SOURCE = `
       var fdepth = top[1];
       if (!el || !el.tagName) continue;
       out.push(el);
-      var kids = el.children || [];
+      var kids = childrenOf(el);
       for (var i = kids.length - 1; i >= 0; i--) stack.push([kids[i], fdepth]);
       var sr = null;
       try { sr = el.shadowRoot; } catch (e) { sr = null; }
