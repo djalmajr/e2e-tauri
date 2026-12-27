@@ -15,60 +15,70 @@
           "commits": {"app":"d6d5646467c8f2c77bfe71e5bab03ff82454969d"},
           "ended": "finished",
           "build": "unknown"
+        },
+        {
+          "id": "20261227T234438Z-e8lTxp",
+          "date": "2026-12-27T23:44:38.576Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"1dbacb907dd3e6a8affce8c563af0a0306cc2651"},
+          "ended": "finished",
+          "build": "unknown"
         }
       ],
       "basis": {
-        "app:src/bridge.ts": "34b312a6faa81c5bcb04409649ac8f0c27ba8d57",
+        "app:src/bridge.ts": "0bbd492ee66d65eca70b053fded0c456d4e31dfa",
         "app:src/connect.ts": "d8d6646b4b6a19274365efdcf72b392f6cb15739",
         "app:src/frame-box.ts": "9bdfe594604f61650026b92ce5b3728c20f36894",
-        "app:src/index.ts": "6eb4c7f38605f06681b1ad81a83eb1855530e35f",
-        "app:src/perform.ts": "359012b9916c63ea7485fee6a261165eaece0509",
+        "app:src/index.ts": "bda2e8583bad74cff79a1060c8f40e7cc2010651",
+        "app:src/perform.ts": "02f2f06e1fc99d5f1e5cf3a4a5e62a21f168ff07",
         "app:src/reach.ts": "cdf1856e73acad234cd0af7e910272193c3b7129",
         "app:src/reader.ts": "5001f645f49bbf8bffa4bb0cab24ae8f3363c10c",
         "app:src/screenshot.ts": "55fe4cf58a33901e5983de55ce90ac331c5f501b",
         "app:src/script.ts": "7e784fd7d8d1e63cb414c9ab5400222826916237",
         "app:src/webdriver.ts": "5360e5af6d240c41b5a33a247a4dd055f31aceca",
-        "project:docs/ux/flows/write-test.md": "a9ec6b40485dc44bb993ac8c0769b82a9ffb8ec2"
+        "project:docs/ux/flows/write-test.md": "fe8280fe5794385305987d867521a8cacb858162"
       },
       "surfaces": {
         "action": {
-          "doubleTap": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "doubleTap at a point": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "fill": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "focus": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "hover": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "keyboard type": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
+          "doubleTap": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "doubleTap at a point": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "fill": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "focus": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "hover": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "keyboard type": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
           "press": {
             "outcomes": ["ok","refused"],
-            "basis": "4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"
+            "basis": "35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"
           },
-          "screenshot": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "scrollIntoView": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "secondaryTap": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "session reset": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "session restart": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
-          "swipe": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"},
+          "screenshot": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "scrollIntoView": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "secondaryTap": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "selectOption": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "session reset": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "session restart": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "swipe": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
           "tap": {
             "outcomes": ["ok","refused"],
-            "basis": "4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"
+            "basis": "35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"
           },
-          "tap at a point": {"outcomes":["ok"],"basis":"4da85a78724f3953cb1a792a48dbaa2a985bb52dac65744e83ac5ea6c738441e"}
+          "tap at a point": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"}
         },
         "fixture": {
-          "emit": {"outcomes":["ok"],"basis":"c05124336e97a8c32b5878a53dcc7043470685b5527f1ddd776c3072014b6ae5"},
+          "emit": {"outcomes":["ok"],"basis":"520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"},
           "evalJs": {
             "outcomes": ["ok","refused"],
-            "basis": "c05124336e97a8c32b5878a53dcc7043470685b5527f1ddd776c3072014b6ae5"
+            "basis": "520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"
           },
-          "invoke": {"outcomes":["ok"],"basis":"c05124336e97a8c32b5878a53dcc7043470685b5527f1ddd776c3072014b6ae5"},
+          "invoke": {"outcomes":["ok"],"basis":"520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"},
           "press": {
             "outcomes": ["ok","refused"],
-            "basis": "c05124336e97a8c32b5878a53dcc7043470685b5527f1ddd776c3072014b6ae5"
+            "basis": "520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"
           },
-          "resize": {"outcomes":["ok"],"basis":"c05124336e97a8c32b5878a53dcc7043470685b5527f1ddd776c3072014b6ae5"}
+          "resize": {"outcomes":["ok"],"basis":"520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"}
         },
         "opening": {
-          "app": {"outcomes":["ok"],"basis":"7b7d3b444b6282daba46d954924395c97107b2c41b70c2215ebe1b4f02d846c9"}
+          "app": {"outcomes":["ok"],"basis":"69c05b8276dfecc57405af12c6ca213db0b8116419ed72fe99d6bac0dd96863f"}
         }
       },
       "files": {}
