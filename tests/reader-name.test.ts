@@ -126,7 +126,7 @@ describe("names and roles, as a browser gives them", () => {
     form.append(el("button", { role: "presentation" }, "Five"));
     env.document.body.append(form);
     const { nodes } = evalInFakeDom<{ nodes: { children: { role: string }[] }[] }>(`${READER_SOURCE}({nodeCap: 800})`);
-    expect(nodes.at(-1)!.children.map(({ role }) => role)).toEqual(["none"]);
+    expect(nodes.at(-1)!.children.map(({ role }) => role)).toEqual(["presentation"]);
   });
 });
 
