@@ -16,13 +16,14 @@ The command compares names. That a test checks its criterion is for a person to 
 
 ## What the tests use
 
-The map above compares names. The measured coverage says what ran, by journey: ways to open the app, actions of a test, functions of the engine. The `coverage` job of CI joins what the unit tests and the example used on Linux, in the same runs that test. Its summary is on the page of the run, and in the artifact `coverage-summary`.
+The map above compares names. The measured coverage says what ran, by journey: ways to open the app, actions of a test, lines of the engine. The `coverage` job of CI joins what the unit tests and the example used on Linux, in the same runs that test. Its summary is on the page of the run, and in the artifact `coverage-summary`.
 
-- Read first what was never used, then the functions, then the lines. That something ran does not say that a test checked it.
+- Read first what was never used, then the lines. Bun does not name the functions that ran, so the report shows none, and its list of those that never ran is always empty.
+- That something ran does not say that a test checked it.
 - The scripts that run in the page are not counted by line. The actions of a test stand for them.
 - The sequences of Tear are not measured yet.
 - The report cannot know the build that the example used. CI builds it in the same job, from the same commit.
-- The job fails when nothing was collected, or when the data, the configuration or the map is wrong. A percentage never fails it.
+- CI fails when nothing was collected, or when the data, the configuration or the map is wrong. A percentage never fails it.
 
 After each version, run CI on its tag, and commit the page of `coverage-summary` in this folder, as `summary.md`:
 

@@ -56,23 +56,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Here the tests also say which actions of the engine they use.
           - os: ubuntu-26.04
             display: xvfb-run -a
             session: dbus-run-session --
-            tests: test:example:measured
-            config: examples/minimal/e2e.coverage.config.mjs
           - os: macos-26-intel
             display: ""
-            tests: test:example
           - os: windows-latest
             display: ""
-            tests: test:example
           - os: windows-11-arm
             display: ""
-            tests: test:example
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # On Linux, four of the runs also say which actions of the engine they use.
+      EXAMPLE: ${{ startsWith(matrix.os, 'ubuntu') && 'test:example:measured' || 'test:example' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,15 +95,15 @@ jobs:
       # The e2e CLI needs Node 22.22.3+ or 24.8+; the runner's own is enough.
       - run: node --version
       - name: Choose where the measured tests write
-        if: matrix.config
+        if: runner.os == 'Linux'
         run: |
           mkdir "$RUNNER_TEMP/uses"
           echo "COVERAGE_DIR=$RUNNER_TEMP/uses" >> "$GITHUB_ENV"
       - name: Test the app the engine builds and opens
-        run: ${{ matrix.display }} bun run ${{ matrix.tests }}
+        run: ${{ matrix.display }} bun run ${{ env.EXAMPLE }}
       # Opens the binary the previous step built.
       - name: Test the app a command opens
-        run: ${{ matrix.display }} bun run ${{ matrix.tests }}
+        run: ${{ matrix.display }} bun run ${{ env.EXAMPLE }}
         env:
           E2E_TAURI_MODE: launch
       # The same binary, open before the tests and left open by them, with each
@@ -114,14 +111,15 @@ jobs:
       - name: Test an app that is already open
         shell: bash
         run: |
+          config=${{ runner.os == 'Linux' && 'examples/minimal/e2e.coverage.config.mjs' || '' }}
           for plugin in webdriver bridge; do
-            E2E_TAURI_PLUGIN=$plugin ${{ matrix.session }} ${{ matrix.display }} bun run test:attach ${{ matrix.config }}
+            E2E_TAURI_PLUGIN=$plugin ${{ matrix.session }} ${{ matrix.display }} bun run test:attach $config
           done
       # It fails when the steps above recorded nothing.
       - name: Collect what the tests used
-        if: matrix.config
+        if: runner.os == 'Linux'
         run: node tools/coverage/coverage.mjs run --only example --from "$COVERAGE_DIR"
-      - if: matrix.config
+      - if: runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-data-example
@@ -156,8 +154,8 @@ jobs:
         run: |
           find examples/minimal/.tmp tools/*/.tmp -name run.log -exec tail -n 100 {} + 2>/dev/null || true
 
-  # Joins what the tests of the two jobs above used on Linux. It runs no test, and
-  # a low number never fails it: only data, a configuration or a map that is wrong.
+  # Joins what the tests of the two jobs above used on Linux. It runs no test. Data
+  # or a configuration that is wrong fails it, and a low number never does.
   coverage:
     needs: [check, example]
     runs-on: ubuntu-26.04

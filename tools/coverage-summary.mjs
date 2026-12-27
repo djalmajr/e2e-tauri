@@ -25,7 +25,7 @@ if (!whole && status !== 3) {
 const day = new Date().toISOString().slice(0, 10);
 const page = `# What the tests use
 
-Written by \`node tools/coverage-summary.mjs\` on ${day}. [How to read it](README.md).
+Written by \`node tools/coverage-summary.mjs\` on ${day}. [How to read it](https://github.com/djalmajr/e2e-tauri/blob/main/docs/ux/coverage/README.md).
 ${whole ? "" : "\n**Not complete:** the report below says what is not measured. Do not compare it with another one.\n"}
 \`\`\`text
 ${stdout.trimEnd()}
