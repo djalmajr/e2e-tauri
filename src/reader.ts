@@ -76,7 +76,8 @@ function hasOpacityAnimTowardNonzero(el) {
   for (var i = 0; i < list.length; i++) {
     var a = list[i];
     if (!a) continue;
-    if (a.playState === 'finished' || a.playState === 'idle') continue;
+    // A paused one shows nothing until the page plays it.
+    if (a.playState === 'finished' || a.playState === 'idle' || a.playState === 'paused') continue;
     if (animEndOpacity(a) > 0) return true;
   }
   return false;

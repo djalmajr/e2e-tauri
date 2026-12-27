@@ -151,6 +151,16 @@ describe("entry transitions are not read as hidden", () => {
     expect(readNames()).toContain("Transition Item");
   });
 
+  test("an animation that is paused at opacity 0 shows nothing, and nobody waits for it", () => {
+    for (const animation of [opacityAnimationToOne, opacityTransitionToOne]) {
+      const wrap = new FakeEl("div", env.log, { opacity: "0", animations: [{ ...animation, playState: "paused" }] });
+      wrap.append(menuItem("Paused Item"));
+      env.document.body.append(wrap);
+    }
+    expect(readNames()).not.toContain("Paused Item");
+    expect(evalInFakeDom<number>(ENTRY_PENDING_SOURCE)).toBe(0);
+  });
+
   test("an element resting at opacity 0 with no running transition stays hidden", () => {
     const wrap = new FakeEl("div", env.log, { opacity: "0" });
     wrap.append(menuItem("Scroll To Bottom"));

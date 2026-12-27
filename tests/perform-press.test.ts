@@ -2765,6 +2765,20 @@ describe("press on an aria-activedescendant option reaches its focusable owner",
     expect(option.dispatched).toHaveLength(0);
   });
 
+  test("an option of a disabled owner is refused, as the owner itself is", () => {
+    const { input, option } = paletteScene();
+    input.setAttribute("aria-disabled", "true");
+    expect(pressOn(option, "Enter")).toMatchObject({ __e2eError: "NOT_ACTIONABLE", message: expect.stringContaining("is disabled") });
+    expect(pressOn(input.stamp("n1"), "Enter")).toMatchObject({ __e2eError: "NOT_ACTIONABLE", message: expect.stringContaining("is disabled") });
+    expect([...input.dispatched, ...option.dispatched]).toHaveLength(0);
+    expect(env.document.activeElement).not.toBe(input);
+
+    input.setAttribute("aria-disabled", "false");
+    option.stamp("n1");
+    input.stamp("n2");
+    expect(pressOn(option, "Enter")).toEqual({ ok: true });
+  });
+
   test("an option that no owner claims via aria-activedescendant is refused, never a silent ok", () => {
     const { input, option } = paletteScene();
     input.setAttribute("aria-activedescendant", "palette-row-9");
