@@ -220,7 +220,7 @@ const MARK_MS = 2_000;
 const UNLOCKED_MS = 250;
 /** How often an element that cannot be reached is asked for again. */
 const REACH_MS = 50;
-/** What a page that answers at once may need when the computer is busy. */
+/** What a page that answers at once may need when the computer is busy, if the action has that time. */
 const ANSWER_MS = 200;
 
 interface Screenshot {
@@ -715,7 +715,8 @@ export function tauri(
     context?: OperationContext,
   ): Promise<void> => {
     const bounds = boundsOf(context ?? {});
-    const reach = within(bounds, context?.timeoutMs ?? TEST_SCRIPT_MS);
+    const timeMs = context?.timeoutMs ?? TEST_SCRIPT_MS;
+    const reach = within(bounds, timeMs);
     let budget: Budget = context;
     let isStill = false;
     let scrolls = 0;
@@ -739,7 +740,7 @@ export function tauri(
       if (unreachable !== undefined) {
         // No question starts without time for its answer, as this page gives it:
         // one that is cut short could not say that nothing was done.
-        const answerMs = Math.max(ANSWER_MS, 2 * (Date.now() - asked));
+        const answerMs = Math.max(Math.min(ANSWER_MS, timeMs / 4), 2 * (Date.now() - asked));
         const hasTime = () => reach.deadline - Date.now() > answerMs;
         if (hasTime()) await cancellable(bounds.signal, () => sleep(REACH_MS));
         // The sleep of a busy computer can end late.

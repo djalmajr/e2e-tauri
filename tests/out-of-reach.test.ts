@@ -598,7 +598,8 @@ describe("the engine", () => {
     /** Whether each question said to act without another scroll. */
     const forced: boolean[] = [];
     let onAsk = () => {};
-    let delayMs = 0;
+    /** How long each answer takes, the last one for good. */
+    let delays = [0];
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -615,7 +616,7 @@ describe("the engine", () => {
           asked.push(performance.now());
           forced.push(args.script.includes('"scrolled":true'));
           const answer = answers.length > 1 ? answers.shift() : answers[0];
-          if (answer !== "silence") setTimeout(reply, delayMs, answer);
+          if (answer !== "silence") setTimeout(reply, delays.length > 1 ? delays.shift() : delays[0], answer);
           onAsk();
         },
       },
@@ -632,8 +633,8 @@ describe("the engine", () => {
     return {
       asked,
       forced,
-      answerAfter: (ms: number) => {
-        delayMs = ms;
+      answerAfter: (...ms: number[]) => {
+        delays = ms;
       },
       cancelOn: (time: number) => {
         onAsk = () => void (asked.length === time && run.abort());
@@ -751,9 +752,26 @@ describe("the engine", () => {
   test("a page that is slow to answer is not asked without time for it", async () => {
     const page = await pageThatAnswers(INERT);
     page.answerAfter(400);
-    // The fourth question would have 350 ms.
-    expect((await failure(page.perform(undefined, 1_700))).code).toBe("NOT_ACTIONABLE");
+    // The sixth question would have 300 ms.
+    expect((await failure(page.perform(undefined, 2_550))).code).toBe("NOT_ACTIONABLE");
     expect(page.asked.length).toBeGreaterThan(1);
+  });
+
+  test("a page may take twice as long as before to answer", async () => {
+    const page = await pageThatAnswers(INERT);
+    page.answerAfter(300, 300, 300, 500);
+    // The fourth question would have 350 ms.
+    expect((await failure(page.perform(undefined, 1_400))).code).toBe("NOT_ACTIONABLE");
+  });
+
+  test("an action with little time waits for its element too", async () => {
+    const codes: string[] = [];
+    // A computer that stops for 100 ms takes all the time that there is.
+    for (let i = 0; i < 5 && !codes.includes("no failure"); i++) {
+      const page = await pageThatAnswers(INERT, DONE);
+      codes.push((await failure(page.perform(undefined, 240))).code);
+    }
+    expect(codes).toContain("no failure");
   });
 
   test("a question without an answer may have been the action", async () => {
@@ -774,7 +792,7 @@ describe("the engine", () => {
   });
 
   test("a question after a wait has only what is left of the time", async () => {
-    const page = await pageThatAnswers(...Array(25).fill(INERT), "silence");
+    const page = await pageThatAnswers(...Array(18).fill(INERT), "silence");
     const started = performance.now();
     expect((await failure(page.perform(undefined, 2_000))).code).toBe("ACTION_MAY_HAVE_COMMITTED");
     expect(performance.now() - started).toBeLessThan(2_700);
