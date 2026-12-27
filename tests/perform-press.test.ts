@@ -1119,6 +1119,13 @@ describe("pointer position (executed in-page source)", () => {
       expect(isRead(field)).toEqual([true]);
     });
 
+    test("a text is tapped in a form with a field named tagName", () => {
+      const form = env.document.body.append(el("form"));
+      form.append(el("span")).stamp("n1");
+      Object.defineProperty(form, "tagName", { value: form.append(el("input")) });
+      expect(send({ kind: "tap" })).toEqual({ ok: true });
+    });
+
     test("Tab goes over it, a tap at its place leaves the field, and focus says why", () => {
       const before = env.document.body.append(el("input")).stamp("n1");
       const form = env.document.body.append(el("fieldset", {}, true));

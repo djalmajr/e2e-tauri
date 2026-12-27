@@ -111,7 +111,7 @@ export const REACH_SOURCE = `
       var role = cur.getAttribute('role') || '';
       if (/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(cur.tagName) || /^(button|checkbox|radio)$/.test(role)) return cur;
       if (cur.tagName === 'LABEL') return !takesTap && cur.control || el;
-      if (role === 'link' || cur.tagName === 'SUMMARY' || cur.tagName.indexOf('-') > 0 || cur.isContentEditable || cur.hasAttribute('tabindex')) takesTap = true;
+      if (role === 'link' || cur.tagName === 'SUMMARY' || /-/.test(cur.tagName) || cur.isContentEditable || cur.hasAttribute('tabindex')) takesTap = true;
     }
     return el;
   }
