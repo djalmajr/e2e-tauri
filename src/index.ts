@@ -804,7 +804,7 @@ export function tauri(
 
   return defineEngine<TauriFixtures, "tauri">({
     name: "tauri",
-    version: "0.8.2",
+    version: "0.9.0",
     spiVersion: 1,
     platform: "tauri",
     workers: 1,
