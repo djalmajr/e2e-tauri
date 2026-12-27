@@ -559,6 +559,33 @@ describe("over the bridge on macOS", () => {
   });
 });
 
+describe("a script with a comment after its last semicolon", () => {
+  const valueOf = (script: string) => {
+    const outcome = new Function("window", `return ${startScript(script, "s1")}`)({}) as { json: string };
+    return JSON.parse(outcome.json);
+  };
+
+  test.each([
+    ["1; // the value", 1],
+    ['({ a: "x; // y" }).a; // the value', "x; // y"],
+    ['{ "a": 1 }; /* the; value */', { a: 1 }],
+    ["[1, 2] // one; two\n  .length; // three", 2],
+  ])("%s is still one expression", (script, value) => {
+    expect(syntaxError(script)).toBeUndefined();
+    expect(valueOf(script)).toEqual(value);
+  });
+
+  test.each(['const a = 1; a; // the value', '1; "// not a comment"', "if (true) { 1; } // the value"])("%s is not", (script) => {
+    expect(valueOf(script)).toBeNull();
+  });
+
+  test("a line of slashes takes no time", () => {
+    const from = performance.now();
+    expect(valueOf(`const a = 1;\n${"/".repeat(80)}\n${"/* a */ ".repeat(80)}\nreturn a`)).toBe(1);
+    expect(performance.now() - from).toBeLessThan(1_000);
+  });
+});
+
 describe("the place of a syntax error", () => {
   for (const [name, script, line, text] of [
     ["in statements", "let a;\nlet a;", 2, "let a;"],
