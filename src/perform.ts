@@ -1014,7 +1014,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     });
   }
   function isFocusableEl(el) {
-    if (!el || isNativelyDisabled(el)) return false;
+    if (!el || el.disabled === true) return false;
     if (el.tagName === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
     if (isCEEl(el)) return true;
     try { if (el.getAttribute && el.getAttribute('tabindex') !== null) return true; } catch (e) {}
@@ -1428,10 +1428,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   }
   var el = findById(payload.refId);
   if (!el) return err('NODE_STALE', 'node ' + payload.refId + ' is gone');
-  if (isDisabled(el)) {
-    if (kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'fill' || kind === 'press') {
-      return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
-    }
+  var isTap = kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap';
+  if (((isTap || kind === 'fill' || kind === 'press') && isDisabled(el)) || (isTap && isDisabled(usedByTap(el))) ||
+    (kind === 'focus' && isNativelyDisabled(el))) {
+    return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
   }
   var waiting = null;
   switch (kind) {
@@ -1443,7 +1443,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
       if (!payload.scrolled && !isTouchable(el) && bringIntoView(el)) return { ok: true, scrolled: true };
       return actWithPointer(el);
     case 'focus':
-      if ((waiting = outOfReach(el))) return isNativelyDisabled(el) ? err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled') : waiting;
+      if ((waiting = outOfReach(el))) return waiting;
       moveFocus(el);
       if (el.getRootNode().activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };

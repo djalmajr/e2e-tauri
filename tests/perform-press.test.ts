@@ -991,7 +991,6 @@ describe("pointer position (executed in-page source)", () => {
     expect(act("tap", btn).at(-1)).toEqual(["click", 130, 50]);
   });
 
-  // Mutation captured: a dispatched click, which activates such a control.
   // What each says and takes was measured in WebKit.
   describe("a control that something around it disables", () => {
     const TYPED = { kind: "fill", value: "new", sensitive: false } as const;
@@ -1016,8 +1015,15 @@ describe("pointer position (executed in-page source)", () => {
       ["a fieldset", () => [el("fieldset", {}, true), el("div")]],
       ["a fieldset around another", () => [el("fieldset", {}, true), el("fieldset")]],
       ["aria-disabled of a group", () => [el("div", { role: "group", "aria-disabled": "true" }), el("div")]],
+      ["aria-disabled around its component", () => [el("div", { role: "group", "aria-disabled": "true" }), el("my-field")]],
     ] as const)("%s: takes nothing, and is read as disabled", (name, around) => {
       const field = inside(...around());
+      if (name.endsWith("component")) {
+        const component = field.parentElement!;
+        component.children.length = component.childNodes.length = 0;
+        field.parentElement = null;
+        component.appendToShadow(field);
+      }
       expect(isRead(field)).toEqual([true]);
       field.stamp("n1");
       // What is only said to be disabled still takes the focus, in a browser too.
@@ -1047,13 +1053,66 @@ describe("pointer position (executed in-page source)", () => {
       const pick = env.document.body.append(el("select"));
       pick.append(el("optgroup", {}, true)).append(el("option", { "data-testid": "option of a disabled group" }));
       pick.append(el("option", { "data-testid": "option" }));
+      const form = env.document.body.append(el("fieldset", {}, true));
+      const legend = form.append(el("legend")).append(el("select"));
+      legend.append(el("option", { "data-testid": "option of the legend" }));
+      form.append(el("select")).append(el("option", { "data-testid": "option of a disabled form" }));
+      bar.append(el("a", { href: "#x", "data-testid": "link" }));
+      bar.append(el("a", { "data-testid": "text" }));
       const said: Record<string, unknown> = {};
       const visit = (nodes: readonly SemanticNode[] = []) => nodes.forEach((node) => (node.testId && (said[node.testId] = node.states?.disabled), visit(node.children)));
       visit(evalInFakeDom<ReaderPayload>(readerScript(100)).nodes);
-      expect(said).toEqual({ picture: undefined, button: true, "option of a disabled group": true, option: undefined });
+      expect(said).toEqual({
+        picture: undefined, button: true, link: true, text: undefined,
+        "option of a disabled group": true, option: undefined, "option of a disabled form": true, "option of the legend": undefined,
+      });
+    });
+
+    test("the text of a button and the label of a field take no tap either", () => {
+      const button = env.document.body.append(el("fieldset", {}, true)).append(el("button"));
+      const label = env.document.body.append(el("label"));
+      const field = Object.assign(label, { control: env.document.body.append(el("input", {}, true)) }).control;
+      const said = env.document.body.append(el("div", { role: "button", "aria-disabled": "true" }));
+      for (const around of [button, label, said]) {
+        const text = around.append(el("span")).stamp("n1");
+        for (const kind of ["tap", "doubleTap", "secondaryTap"]) expect(send({ kind })).toMatchObject({ __e2eError: "NOT_ACTIONABLE", message: "node n1 is disabled" });
+        expect(send({ kind: "hover" })).toEqual({ ok: true });
+        expect(text.dispatched.map((e) => e.type)).not.toContain("mousedown");
+        text.stamp("gone");
+      }
+      field.disabled = false;
+      label.children[0]!.stamp("n1");
+      expect(send({ kind: "tap" })).toEqual({ ok: true });
+      label.children[0]!.stamp("gone");
+      field.disabled = true;
+      label.append(el("a", { href: "#terms" })).append(el("span")).stamp("n1");
+      expect(send({ kind: "tap" })).toEqual({ ok: true });
+    });
+
+    test("Tab goes over it, a tap at its place leaves the field, and focus says why", () => {
+      const before = env.document.body.append(el("input")).stamp("n1");
+      const form = env.document.body.append(el("fieldset", {}, true));
+      const button = form.append(new FakeEl("button", env.log, { rect: { x: 500, y: 500, width: 20, height: 20 } }));
+      const after = env.document.body.append(el("input"));
+      before.focus();
+      expect(send({ kind: "press", key: "Tab" })).toEqual({ ok: true });
+      expect(env.document.activeElement).toBe(after);
+      expect(evalInFakeDom<object>(performScript({ refId: "root", action: { kind: "tap" }, point: { x: 510, y: 510 } }))).toEqual({ ok: true });
+      expect(env.document.activeElement).not.toBe(after);
+      before.stamp("gone");
+      button.stamp("n1");
+      expect(send({ kind: "focus" })).toMatchObject({ message: "node n1 is disabled" });
+    });
+
+    test("an option whose owner is in a disabled fieldset takes no key", () => {
+      const owner = env.document.body.append(el("fieldset", {}, true)).append(el("input", { "aria-activedescendant": "row" }));
+      env.document.body.append(el("li", { id: "row", role: "option" })).stamp("n1");
+      expect(send({ kind: "press", key: "Enter" })).toMatchObject({ message: expect.stringContaining("is disabled") });
+      expect(owner.dispatched).toHaveLength(0);
     });
   });
 
+  // Mutation captured: a dispatched click, which activates such a control.
   test("a control disabled by its fieldset is not clicked", () => {
     const fieldset = new FakeEl("fieldset", env.log, { disabled: true });
     env.document.body.append(fieldset);

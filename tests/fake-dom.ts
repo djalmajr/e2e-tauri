@@ -665,7 +665,7 @@ export class FakeEl {
     if (selector === ":modal") return this.modal;
     if (selector === ":popover-open") return this.popoverOpen;
     if (selector === ":fullscreen") return this.fullscreen;
-    if (selector.startsWith("optgroup[disabled] option, ")) return this.#isIn("optgroup") || this.#isIn("fieldset");
+    if (selector === "optgroup[disabled] option, fieldset[disabled] > :not(legend:first-of-type) *") return this.#isIn("optgroup") || this.#isIn("fieldset");
     if (selector !== ":disabled") throw new Error(`not modeled: ${selector}`);
     return this.disabled || (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(this.tagName) && this.#isIn("fieldset"));
   }
