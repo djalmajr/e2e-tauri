@@ -8,13 +8,13 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { SpawnLifecycle } from "../src/lifecycle.ts";
 import { ManagedApp } from "../src/managed-app.ts";
 import { isPortFree } from "../src/teardown.ts";
+import { freePort } from "./free-port.ts";
 
 type Way = "app" | "launch";
 /**
@@ -82,14 +82,6 @@ started("build", os.getpid())
 started("helper", subprocess.Popen(["sleep", "60"]).pid)
 time.sleep(0.03)
 `;
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as { port: number };
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
 
 /**
  * Running, and not a stranger that got the same PID: ours are newer than the

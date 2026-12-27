@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EngineError } from "e2e/engine";
 import { tauri, type TauriLaunchOptions } from "../src/index.ts";
+import { freePort } from "./free-port.ts";
 
 /** Spawn mode through the engine, with a tiny child instead of an app. */
 
@@ -31,13 +32,6 @@ async function listen(): Promise<number> {
   server = created;
   await new Promise<void>((resolve) => created.listen(0, "127.0.0.1", resolve));
   return (created.address() as { port: number }).port;
-}
-
-async function freePort(): Promise<number> {
-  const port = await listen();
-  await new Promise((resolve) => server?.close(resolve));
-  server = null;
-  return port;
 }
 
 describe("spawn mode launch options", () => {
