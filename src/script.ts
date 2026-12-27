@@ -49,8 +49,11 @@ function expressionOf(script: string): string | undefined {
   if (!problemOf(whole)) return whole;
   for (let at = script.indexOf(";"); at >= 0; at = script.indexOf(";", at + 1)) {
     if (!ONLY_COMMENTS.test(script.slice(at + 1))) continue;
-    const start = asExpression(script.slice(0, at));
-    if (!problemOf(start)) return start;
+    const start = script.slice(0, at);
+    // What the engine adds is on the same line, so a `;` in a line comment hides it.
+    if (!problemOf(`${openOf(start)} return (${start}); }`)) return asExpression(start);
+    // This one ends a statement, so no expression ends at a later one.
+    if (!problemOf(`${openOf(start)} ${start} }`)) return undefined;
   }
   return undefined;
 }

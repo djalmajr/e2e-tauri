@@ -579,6 +579,21 @@ describe("a script with a comment after its last semicolon", () => {
     expect(valueOf(script)).toBeNull();
   });
 
+  test.each(["go() // why; /*\nstop() // */", "go() // first; /* then\nstop() /* x */", "go() //; /*\nstop() //; */"])(
+    "%j runs whole, with a semicolon and what looks like a comment inside its comment",
+    (script) => {
+      const calls: string[] = [];
+      new Function("window", "go", "stop", startScript(script, "s1"))({}, () => calls.push("go"), () => calls.push("stop"));
+      expect(calls).toEqual(["go", "stop"]);
+    },
+  );
+
+  test("many lines that are commented out take no time", () => {
+    const from = performance.now();
+    expect(valueOf(`const a = 1;\n${"a + 1;\n".repeat(2_000)}${"// a + 1;\n".repeat(2_000)}`)).toBeNull();
+    expect(performance.now() - from).toBeLessThan(1_000);
+  });
+
   test("a line of slashes takes no time", () => {
     const from = performance.now();
     expect(valueOf(`const a = 1;\n${"/".repeat(80)}\n${"/* a */ ".repeat(80)}\nreturn a`)).toBe(1);
