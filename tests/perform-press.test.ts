@@ -4,7 +4,8 @@ import {
   performScript,
   SCROLL_HEARD_SOURCE,
 } from "../src/perform.ts";
-import { READER_SOURCE } from "../src/reader.ts";
+import type { SemanticNode } from "e2e/engine";
+import { READER_SOURCE, readerScript, type ReaderPayload } from "../src/reader.ts";
 import {
   FakeEl,
   FakeEvent,
@@ -991,6 +992,68 @@ describe("pointer position (executed in-page source)", () => {
   });
 
   // Mutation captured: a dispatched click, which activates such a control.
+  // What each says and takes was measured in WebKit.
+  describe("a control that something around it disables", () => {
+    const TYPED = { kind: "fill", value: "new", sensitive: false } as const;
+    const ACTIONS = [TYPED, { kind: "press", key: "x" }, { kind: "clear" }, { kind: "tap" }, { kind: "focus" }] as const;
+    /** A field, inside each of the elements given, from the outside in. */
+    function inside(...around: FakeEl[]): FakeEl {
+      let at: FakeEl = env.document.body;
+      for (const el of around) at = at.append(el);
+      return at.append(new FakeEl("input", env.log, { value: "old" })).stamp("n1");
+    }
+    const el = (tag: string, attrs: Record<string, string> = {}, disabled = false) => new FakeEl(tag, env.log, { attrs, disabled });
+    const send = (action: object & { kind: string; key?: string }) =>
+      evalInFakeDom<Record<string, unknown>>(performScript({ refId: "n1", action: action as never, ...(action.key ? { parsedKey: parsePressKey(action.key) } : {}) }));
+    const isRead = (field: FakeEl) => {
+      const states: unknown[] = [];
+      const visit = (nodes: readonly SemanticNode[] = []) => nodes.forEach((node) => (node.value === field.value && states.push(node.states?.disabled), visit(node.children)));
+      visit(evalInFakeDom<ReaderPayload>(readerScript(100)).nodes);
+      return states;
+    };
+
+    test.each([
+      ["a fieldset", () => [el("fieldset", {}, true), el("div")]],
+      ["a fieldset around another", () => [el("fieldset", {}, true), el("fieldset")]],
+      ["aria-disabled of a group", () => [el("div", { role: "group", "aria-disabled": "true" }), el("div")]],
+    ] as const)("%s: takes nothing, and is read as disabled", (name, around) => {
+      const field = inside(...around());
+      expect(isRead(field)).toEqual([true]);
+      field.stamp("n1");
+      // What is only said to be disabled still takes the focus, in a browser too.
+      const refused = name.startsWith("aria") ? ACTIONS.filter(({ kind }) => kind !== "focus" && kind !== "clear") : ACTIONS;
+      for (const action of refused) expect(send(action)).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+      expect(field.value).toBe("old");
+      expect(field.dispatched).toHaveLength(0);
+      expect(env.document.activeElement).not.toBe(field);
+    });
+
+    test.each([
+      ["the first legend of the fieldset", () => [el("fieldset", {}, true), el("legend")]],
+      ["a fieldset that is not disabled", () => [el("fieldset")]],
+      ["aria-disabled=false inside aria-disabled=true", () => [el("div", { "aria-disabled": "true" }), el("div", { "aria-disabled": "false" })]],
+    ] as const)("%s: takes a text, and is read as enabled", (_name, around) => {
+      const field = inside(...around());
+      expect(isRead(field)).toEqual([undefined]);
+      field.stamp("n1");
+      expect(send(TYPED)).toEqual({ ok: true });
+      expect(field.value).toBe("new");
+    });
+
+    test("only what can be disabled is", () => {
+      const bar = env.document.body.append(el("div", { role: "toolbar", "aria-disabled": "true" }));
+      bar.append(el("div", { role: "img", "data-testid": "picture" }));
+      bar.append(el("div", { role: "button", "data-testid": "button" }));
+      const pick = env.document.body.append(el("select"));
+      pick.append(el("optgroup", {}, true)).append(el("option", { "data-testid": "option of a disabled group" }));
+      pick.append(el("option", { "data-testid": "option" }));
+      const said: Record<string, unknown> = {};
+      const visit = (nodes: readonly SemanticNode[] = []) => nodes.forEach((node) => (node.testId && (said[node.testId] = node.states?.disabled), visit(node.children)));
+      visit(evalInFakeDom<ReaderPayload>(readerScript(100)).nodes);
+      expect(said).toEqual({ picture: undefined, button: true, "option of a disabled group": true, option: undefined });
+    });
+  });
+
   test("a control disabled by its fieldset is not clicked", () => {
     const fieldset = new FakeEl("fieldset", env.log, { disabled: true });
     env.document.body.append(fieldset);

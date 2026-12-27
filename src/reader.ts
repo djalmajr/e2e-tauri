@@ -233,7 +233,7 @@ export const READER_SOURCE = `(function (opts) {
     if (hasText(el, 'aria-label') || hasText(el, 'aria-labelledby')) return true;
     if (GLOBAL_ARIA.some(function (name) { return el.hasAttribute('aria-' + name); })) return true;
     if (el.hasAttribute('tabindex')) return true;
-    if (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return !el.disabled;
+    if (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return !isNativelyDisabled(el);
     return el.tagName === 'A' && el.hasAttribute('href');
   }
   // Also from inside a shadow root.
@@ -540,7 +540,7 @@ export const READER_SOURCE = `(function (opts) {
       states.empty = norm(child.textContent) === '';
     }
     if (isSecure) states.secure = true;
-    if (child.disabled === true || child.getAttribute('aria-disabled') === 'true') states.disabled = true;
+    if (isDisabled(child)) states.disabled = true;
     if (itype === 'checkbox' || itype === 'radio') states.checked = !!child.checked;
     var ac = child.getAttribute('aria-checked');
     if (ac !== null && states.checked === undefined) states.checked = ac === 'true';

@@ -78,6 +78,30 @@ export const REACH_SOURCE = `
     }
     return false;
   }
+  // What a person cannot use, as the web engine of e2e says it. The property is
+  // of the element alone, or of a component of the app: a fieldset disables what
+  // is in it too, except in its first legend.
+  function isNativelyDisabled(el) {
+    if (el.disabled === true) return true;
+    if (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return el.matches(':disabled');
+    return /^(OPTION|OPTGROUP)$/.test(el.tagName) &&
+      el.matches('optgroup[disabled] option, fieldset[disabled] > :not(legend:first-of-type) *');
+  }
+  var DISABLED_ROLES = /^(application|button|composite|gridcell|group|input|link|menuitem|scrollbar|separator|tab|checkbox|columnheader|combobox|grid|listbox|menu|menubar|menuitemcheckbox|menuitemradio|option|radio|radiogroup|row|rowheader|searchbox|select|slider|spinbutton|switch|tablist|textbox|toolbar|tree|treegrid|treeitem)$/;
+  // Also by the aria-disabled of what it is in, for a role that can have one.
+  function isDisabled(el) {
+    if (isNativelyDisabled(el)) return true;
+    var said = el.getAttribute('aria-disabled');
+    var role = (el.getAttribute('role') || '').trim().split(' ')[0].toLowerCase();
+    var takesIt = role ? DISABLED_ROLES.test(role)
+      : /^(BUTTON|INPUT|SELECT|TEXTAREA|OPTION|OPTGROUP)$/.test(el.tagName) || (el.tagName === 'A' && el.hasAttribute('href'));
+    var cur = el;
+    while (takesIt && cur && said !== 'true' && said !== 'false') {
+      cur = cur.parentElement || cur.getRootNode().host;
+      said = cur && cur.getAttribute('aria-disabled');
+    }
+    return said === 'true';
+  }
   // Between the document of an element and the top page.
   function boxOf(el) {
     var box = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
