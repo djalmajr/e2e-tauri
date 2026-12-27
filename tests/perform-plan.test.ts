@@ -32,6 +32,30 @@ describe("parsePressKey", () => {
   });
 });
 
+describe("a key with the name that another tool gives it", () => {
+  test.each([
+    ["Cmd+K", "Meta for Cmd"],
+    ["Command+K", "Meta for Command"],
+    ["Mod+k", "ControlOrMeta for Mod"],
+    ["CmdOrCtrl+k", "ControlOrMeta for CmdOrCtrl"],
+    ["Ctrl+S", "Control for Ctrl"],
+    ["Esc", "Escape for Esc"],
+    ["Option+x", "Alt for Option"],
+    ["Return", "Enter for Return"],
+    ["Del", "Delete for Del"],
+    ["space", "Space for space"],
+    ["ctrl+Esc", "Control for ctrl, Escape for Esc"],
+    ["Ctrl+Space", "Control for Ctrl"],
+  ])("%s is refused, and the right name is said", (key, fix) => {
+    expect(() => parsePressKey(key)).toThrow(new RegExp(`key ${JSON.stringify(key).replace("+", "\\+")} is not in the press-key grammar: write ${fix}$`));
+  });
+
+  test("one that nobody knows gets no advice, and a right one is taken", () => {
+    for (const key of ["Foo", "constructor", ""]) expect(() => parsePressKey(key)).toThrow(/grammar$/);
+    expect(parsePressKey("Space").key).toEqual({ kind: "named", name: "Space" });
+  });
+});
+
 describe("throwIfActionError", () => {
   test("maps NODE_STALE sentinels to a retryable EngineError", () => {
     try {

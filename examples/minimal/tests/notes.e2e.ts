@@ -418,6 +418,73 @@ test("a disabled field takes no action", async ({ screen, tauri }) => {
   await expect(field).toHaveValue("");
 });
 
+test("a control that is locked for a moment is waited for", async ({ screen, tauri }) => {
+  await tauri.evalJs(`document.body.insertAdjacentHTML("beforeend",
+    '<button id="send" disabled>Send</button><input id="code" aria-label="Code" value="old" readonly>'), "ready"`);
+  const code = screen.getByRole("textbox", "Code");
+  expect(await code.fill("new", { timeout: 1_000 }).then(() => "typed", String)).toContain("is read-only");
+  await expect(code).toHaveValue("old");
+  await tauri.evalJs(`(() => {
+    const [send, code] = [document.getElementById("send"), document.getElementById("code")];
+    send.addEventListener("click", () => (send.textContent = "Sent"));
+    setTimeout(() => (send.disabled = false), 500);
+    setTimeout(() => (code.readOnly = false), 1_000);
+    return "soon";
+  })()`);
+  await screen.getByRole("button", "Send").tap();
+  await expect(screen.getByRole("button", "Sent")).toBeVisible();
+  await code.fill("new");
+  await expect(code).toHaveValue("new");
+});
+
+test("a field with a picker takes the whole value, or refuses it", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend", \`<input type="date" aria-label="Day"><input type="time" aria-label="Hour">
+      <input type="color" aria-label="Paint"><input type="range" aria-label="Volume"><output aria-label="Changes"></output>\`);
+    const changes = document.querySelector("output[aria-label=Changes]");
+    for (const type of ["input", "change"]) {
+      document.body.addEventListener(type, (event) => changes.append(type + "=" + event.target.value + " "));
+    }
+    return "ready";
+  })()`);
+  const changes = () => tauri.evalJs(`document.querySelector("output[aria-label=Changes]").textContent`);
+  let expected = "";
+  for (const [label, value] of [["Day", "2026-12-27"], ["Hour", "10:30"], ["Paint", "#ff0000"], ["Volume", "70"]] as const) {
+    await screen.getByLabel(label).fill(value);
+    expected += `input=${value} change=${value} `;
+    expect(await changes()).toBe(expected);
+  }
+  expect(await screen.getByLabel("Volume").fill("700").then(() => "taken", String)).toContain('its value would be "100"');
+  expect(await tauri.evalJs(`document.querySelector("[aria-label=Volume]").value`)).toBe("70");
+  expect(await changes()).toBe(expected);
+});
+
+test("selectOption chooses in a list, and a tap on an option is refused", async ({ screen, tauri }) => {
+  await tauri.evalJs(`(() => {
+    document.body.insertAdjacentHTML("beforeend", \`<select aria-label="Colour"><option value="r">Red</option>
+      <option value="g">Green</option><option value="b" disabled>Blue</option></select><output aria-label="Changes"></output>\`);
+    const changes = document.querySelector("output[aria-label=Changes]");
+    for (const type of ["input", "change"]) {
+      document.querySelector("select[aria-label=Colour]").addEventListener(type, (event) => changes.append(type + "=" + event.target.value + " "));
+    }
+    return "ready";
+  })()`);
+  const colour = screen.getByLabel("Colour");
+  const changes = () => tauri.evalJs(`document.querySelector("output[aria-label=Changes]").textContent`);
+  await colour.selectOption("Green");
+  await colour.selectOption({ value: "g" });
+  expect(await changes()).toBe("input=g change=g ");
+  const refusal = (action: Promise<unknown>) => action.then(() => "accepted", String);
+  expect(await refusal(colour.selectOption("Blue", { timeout: 1_000 }))).toContain('"Blue" that is disabled');
+  expect(await refusal(colour.selectOption("Black", { timeout: 1_000 }))).toContain('no option "Black"');
+  await tauri.evalJs(`setTimeout(() => document.querySelector("select[aria-label=Colour]").add(new Option("Black", "k")), 500), "soon"`);
+  await colour.selectOption("Black");
+  await expect(colour).toHaveValue("k");
+  await colour.selectOption("Green");
+  expect(await refusal(screen.getByRole("option", "Red").tap())).toContain("selectOption");
+  expect(await changes()).toBe("input=g change=g input=k change=k input=g change=g ");
+});
+
 test("a form is read whatever its fields are named", async ({ screen, tauri }) => {
   await tauri.evalJs(`document.body.insertAdjacentHTML("beforeend",
     '<form aria-label="Booking"><input name="children" aria-label="Children"><input id="hidden" aria-label="Promo code"></form>'), "ready"`);
