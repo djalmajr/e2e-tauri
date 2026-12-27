@@ -57,7 +57,7 @@ const deeper = (inner: typeof leaf) =>
     gen.array(gen.tuple(text, inner), { maxLength: 3 }).map((pairs) => Object.fromEntries(pairs)),
   ) as typeof leaf;
 const json = deeper(deeper(leaf));
-const after = gen.constantFrom("", ";", ";;", " ;\n", "\n", " // the value", " /* the value */ ");
+const after = gen.constantFrom("", ";", ";;", " ;\n", "\n", " // the value", " /* the value */ ", "; // it; too", ";\n/* the; value */ ; // it\n");
 
 function valueOf(script: string): unknown {
   const window = {};
@@ -72,6 +72,8 @@ propTest(
     expect(syntaxError(script)).toBeUndefined();
     expect(valueOf(script)).toEqual(value);
     expect(valueOf(`const it = ${script}\nreturn it`)).toEqual(value);
+    // Two statements have no value of their own.
+    expect(valueOf(`const it = ${JSON.stringify(value)}; it${end}`)).toBeNull();
   }),
 );
 
@@ -91,9 +93,12 @@ propTest(
   ),
 );
 
+const MODIFIERS = ["Shift", "Control", "Alt", "Meta"];
+const anyKey = gen.array(gen.constantFrom(...MODIFIERS, "Ctrl", "Enter", "a", "é", "+", "", "F1"), { maxLength: 4 });
+const goodKey = gen.tuple(gen.uniqueArray(gen.constantFrom(...MODIFIERS), { maxLength: 4 }), gen.constantFrom("Enter", "a", "$", "ArrowUp")).map(([modifiers, name]) => [...modifiers, name]);
 propTest(
   "a key is one that the page can send, or is refused with its name",
-  property(gen.array(gen.constantFrom("Shift", "Control", "Alt", "Meta", "Ctrl", "Enter", "a", "é", "+", "", "F1"), { maxLength: 4 }), (parts) => {
+  property(gen.oneOf(goodKey, anyKey), (parts) => {
     const key = parts.join("+");
     try {
       const parsed = parsePressKey(key);
@@ -108,9 +113,11 @@ propTest(
 );
 
 const size = gen.oneOf(json, gen.record({ width: json, height: json }));
+const pixels = gen.int({ min: 1, max: 2000 });
+const whole = gen.record({ nodes: gen.array(json, { maxLength: 2 }), truncated: gen.bool(), title: text, url: text, viewport: gen.record({ width: pixels, height: pixels }) });
 propTest(
   "what the page answers to a read is a whole payload, or is refused",
-  property(gen.oneOf(json, gen.record({ nodes: json, truncated: json, title: json, url: json, viewport: size })), (data) => {
+  property(gen.oneOf(whole as typeof json, json, gen.record({ nodes: json, truncated: json, title: json, url: json, viewport: size }) as typeof json), (data) => {
     if (data === null || typeof data !== "object") {
       expect(() => parseReaderPayload(data)).toThrow("reader returned no payload");
       return;
@@ -121,6 +128,8 @@ propTest(
     expect(payload.truncated).toBe(given.truncated === true);
     expect(payload.title).toBe(typeof given.title === "string" ? given.title : "");
     expect(payload.url).toBe(typeof given.url === "string" ? given.url : "");
-    expect([typeof payload.viewport.width, typeof payload.viewport.height]).toEqual(["number", "number"]);
+    const { width, height } = (given.viewport ?? {}) as Record<string, unknown>;
+    const isSize = typeof width === "number" && typeof height === "number";
+    expect(payload.viewport).toEqual((isSize ? given.viewport : { width: 0, height: 0 }) as never);
   }),
 );
