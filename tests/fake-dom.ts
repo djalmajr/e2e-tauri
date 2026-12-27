@@ -282,7 +282,7 @@ const INPUT_TYPES = new Set(
     " password radio range reset search submit tel text time url week").split(" "),
 );
 
-export const WEBKITGTK_FOCUS_EVENTS = ["focus", "focusin", "focusout"] as const;
+export const FOCUS_EVENTS = ["focus", "focusin", "blur", "focusout"] as const;
 
 export class FakeEl {
   readonly nodeType = 1;
@@ -346,15 +346,20 @@ export class FakeEl {
   handlers: Record<string, (event: FakeEvent) => void> = {};
   readonly listeners: Record<string, Array<(event: FakeEvent) => void>> = {};
 
-  addEventListener(type: string, fn: (event: FakeEvent) => void): void {
+  /** Those of `listeners` that also hear what an element inside is sent. */
+  readonly #capturing = new WeakSet<(event: FakeEvent) => void>();
+
+  addEventListener(type: string, fn: (event: FakeEvent) => void, capture = false): void {
     const list = this.listeners[type] ?? [];
     list.push(fn);
     this.listeners[type] = list;
+    if (capture) this.#capturing.add(fn);
   }
 
-  removeEventListener(type: string, fn: (event: FakeEvent) => void): void {
+  /** Browser-like: one that was added to capture is only removed as such. */
+  removeEventListener(type: string, fn: (event: FakeEvent) => void, capture = false): void {
     const list = this.listeners[type];
-    if (!list) return;
+    if (!list || this.#capturing.has(fn) !== capture) return;
     const idx = list.indexOf(fn);
     if (idx >= 0) list.splice(idx, 1);
   }
@@ -508,18 +513,40 @@ export class FakeEl {
   }
 
   /**
-   * The focus events the webview sends by itself. By default, those of the
-   * Tauri WebKitGTK build, which leaves `blur` out. They are not in the log,
-   * which has what the script sends.
+   * The focus events the webview sends by itself. By default all four, as any
+   * webview in the window that is active. They are not in the log, which has
+   * what the script sends.
    */
-  static focusEvents: readonly string[] = WEBKITGTK_FOCUS_EVENTS;
+  static focusEvents: readonly string[] = FOCUS_EVENTS;
 
   #webviewSends(...types: string[]): void {
     for (const type of types) {
       if (!FakeEl.focusEvents.includes(type)) continue;
       const event = new FakeEvent(type);
-      this.handlers[type]?.(event);
-      for (const fn of (this.listeners[type] ?? []).slice()) fn(event);
+      // On the way in, then the element, then the way out, which only the two
+      // that bubble have. A host hears what is in its shadow root as its own.
+      const outside: FakeEl[] = [];
+      const targets: FakeEl[] = [this];
+      for (let at: FakeEl = this; ; ) {
+        const host = at.#inShadow?.host;
+        const next = at.parentElement ?? host;
+        if (!next) break;
+        (at.parentElement ? outside : targets).push(next);
+        at = next;
+      }
+      const tell = (el: FakeEl, isHeard: (fn: (event: FakeEvent) => void) => boolean) => {
+        for (const fn of (el.listeners[type] ?? []).filter(isHeard)) fn(event);
+      };
+      for (const el of outside.toReversed()) tell(el, (fn) => el.#capturing.has(fn));
+      for (const el of targets) {
+        el.handlers[type]?.(event);
+        tell(el, () => true);
+      }
+      if (type !== "focusin" && type !== "focusout") continue;
+      for (const el of outside) {
+        el.handlers[type]?.(event);
+        tell(el, (fn) => !el.#capturing.has(fn));
+      }
     }
   }
 
@@ -761,7 +788,7 @@ export interface FakeDomEnv {
 }
 
 export function installFakeDom(): FakeDomEnv {
-  FakeEl.focusEvents = WEBKITGTK_FOCUS_EVENTS;
+  FakeEl.focusEvents = FOCUS_EVENTS;
   // A fresh fake page has no pointer anywhere: drop any hover target
   // a previous test in this process parked on the shared global.
   delete (globalThis as unknown as Record<string, unknown | undefined>)

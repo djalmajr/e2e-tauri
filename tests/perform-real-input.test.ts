@@ -184,6 +184,8 @@ describe("change", () => {
   });
 
   test("comes when the page takes the focus away, and not from a field that is gone", () => {
+    // As WebKitGTK 2.54 does behind other windows.
+    FakeEl.focusEvents = ["focusout"];
     const el = field("", 0);
     el.addEventListener("input", () => el.blur());
     type(el, "a");
