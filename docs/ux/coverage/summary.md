@@ -2,6 +2,8 @@
 
 Written by `node tools/coverage-summary.mjs` on 2026-12-27. [How to read it](https://github.com/djalmajr/e2e-tauri/blob/main/docs/ux/coverage/README.md).
 
+Measured on Linux: code that runs only on another system is listed as never run, also when CI tests it there.
+
 ```text
 measured coverage: app 154212699795
 
