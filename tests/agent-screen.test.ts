@@ -292,6 +292,62 @@ test("an aria-hidden around the dialog on top, or on it, does not hide it", () =
   expect(screen()).toEqual([]);
 });
 
+test("the rest of an aria-hidden part that holds what is on top stays hidden, also in a dialog", () => {
+  for (const outer of ["dialog", "section"]) {
+    const over = add("over", outer);
+    if (outer === "dialog") over.modal = true;
+    else over.enterFullscreen();
+    add("shown", "button", over);
+    const part = add("part", "div", over);
+    part.setAttribute("aria-hidden", "true");
+    add("hidden", "button", part);
+    const inner = add("inner", "div", part);
+    inner.setAttribute("aria-hidden", "true");
+    add("hidden too", "button", inner);
+    const full = add("full", "section", inner);
+    add("inside", "button", full);
+    full.enterFullscreen();
+    expect(screen()).toEqual(["over", "shown", "full", "inside"]);
+    // One in it that has nothing on top hides what it is on.
+    add("off", "div", full).setAttribute("aria-hidden", "true");
+    expect(screen()).toEqual(["over", "shown", "full", "inside"]);
+    // Around all of it, it takes nothing from the dialog, which is on top itself.
+    env.document.body.setAttribute("aria-hidden", "true");
+    expect(screen()).toEqual(outer === "dialog" ? ["over", "shown", "full", "inside"] : ["full", "inside"]);
+    env.document.body.removeAttribute("aria-hidden");
+    env.document.body.children.length = 0;
+    Object.assign(env.document, { fullscreenElement: null });
+  }
+});
+
+test("what a slot shows in the dialog stays when the component is aria-hidden", () => {
+  const host = add("host", "x-dialog");
+  host.setAttribute("aria-hidden", "true");
+  const dialog = host.appendToShadow(make("dialog", "dialog", undefined, { modal: true }));
+  add("slotted", "button", host).assignedSlot = add("slot", "slot", dialog);
+  add("in no slot", "button", host);
+  expect(screen().sort()).toEqual(["dialog", "slot", "slotted"]);
+});
+
+test("an aria-hidden in the dialog, around a slot only, changes nothing of what the slot shows", () => {
+  const host = add("host", "x-dialog");
+  const dialog = host.appendToShadow(make("dialog", "dialog", undefined, { modal: true }));
+  const part = add("part", "div", dialog);
+  add("slotted", "button", host).assignedSlot = add("slot", "slot", part);
+  part.setAttribute("aria-hidden", "true");
+  expect(screen().sort()).toEqual(["dialog", "slotted"]);
+});
+
+test("an aria-hidden around the frame that is in fullscreen takes nothing from what is in it", () => {
+  const app = add("app", "div");
+  app.setAttribute("aria-hidden", "true");
+  const { body } = frameIn("frame", app);
+  const first = add("first", "section", body);
+  first.enterFullscreen();
+  add("second", "section", body).enterFullscreen();
+  expect(screen()).toEqual(["frame", "first", "second"]);
+});
+
 test("an aria-hidden around what is in fullscreen does not hide it", () => {
   const app = add("app", "div");
   app.setAttribute("aria-hidden", "true");

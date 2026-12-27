@@ -177,8 +177,8 @@ export const REACH_SOURCE = `
   // A dialog and the first elements in it, level by level: its panel comes early.
   function someOf(modal, limit) {
     var out = [modal];
-    for (var i = 0; i < out.length && out.length <= limit; i++) {
-      var shown = out[i].tagName === 'SLOT' && out[i].assignedElements ? out[i].assignedElements() : [];
+    for (var i = 0; i < out.length; i++) {
+      var shown = out[i].assignedElements ? out[i].assignedElements() : [];
       [shown, out[i].children, out[i].shadowRoot ? out[i].shadowRoot.children : []].forEach(function (els) {
         for (var j = 0; j < els.length && out.length <= limit; j++) out.push(els[j]);
       });
@@ -215,7 +215,8 @@ export const REACH_SOURCE = `
     });
     return reached.length ? reached : modals.slice(-1);
   }
-  // The one that takes Tab and Escape.
+  // The one that takes Tab and Escape: the first that was reached. With two of
+  // them, as WebKit has at times, it can be the one that is under the other.
   function openModal(el, all) { return openModals(el, all)[0] || null; }
   // A modal dialog keeps the focus from the rest of its document.
   function isBehind(el, modal) {

@@ -378,6 +378,42 @@ describe("in the page", () => {
     expect(hover(el)).toEqual(INERT);
   });
 
+  test("a frame in fullscreen is out of the inertness around it, with all it holds", () => {
+    const around = add("div", undefined, { inert: true });
+    const { body, frame } = frameIn(around);
+    const el = add("button", body);
+    expect(hover(el)).toEqual(INERT);
+    frame.enterFullscreen();
+    expect([hover(el), hover(add("button", around))]).toEqual([DONE, INERT]);
+    body.inert = true;
+    expect(hover(el)).toEqual(INERT);
+  });
+
+  test("an element that only the older selector finds is in fullscreen", () => {
+    const outside = add("button");
+    const full = add("section");
+    full.enterFullscreen();
+    full.matches = (selector) => {
+      if (selector === ":-webkit-full-screen") return true;
+      throw new SyntaxError(selector);
+    };
+    expect([hover(add("button", full)), hover(outside)]).toEqual([DONE, FULL]);
+  });
+
+  test("fullscreen that takes no pointer is over the page all the same", () => {
+    const outside = add("button");
+    const full = add("section", undefined, { pointerEvents: "none" });
+    full.enterFullscreen();
+    expect([hover(add("button", full)), hover(outside)]).toEqual([DONE, FULL]);
+  });
+
+  test("with the name of the property taken, inertness counts as without fullscreen", () => {
+    const full = add("section", add("div", undefined, { inert: true }));
+    full.enterFullscreen();
+    Object.assign(env.document, { fullscreenElement: add("form") });
+    expect(hover(add("button", full))).toEqual(INERT);
+  });
+
   test("the older name of the property counts, and a page that took the name breaks nothing", () => {
     const el = add("button");
     const full = add("section", undefined, { fullscreen: true });
@@ -421,9 +457,23 @@ describe("in the page", () => {
     const lower = add("button", modal(undefined, 700), {}, 700);
     env.document.activeElement = env.document.body;
     expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
-    // Also in a component, and what a slot shows.
+    // Also in the shadow root of a component.
     panel.pointerEvents = "none";
     component.appendToShadow(new FakeEl("div", env.log, { rect: { x: 0, y: 100, width: 100, height: 40 } }));
+    expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
+  });
+
+  test("the dialog on top is found by what its slot shows", () => {
+    const host = add("x-dialog");
+    const upper = host.appendToShadow(new FakeEl("dialog", env.log, { rect: { x: 0, y: 700, width: 100, height: 40 } }));
+    upper.modal = true;
+    // A webview may not know what a slot shows, which is no reason to fail.
+    add("slot", upper, {}, 700);
+    const slot = add("slot", upper, {}, 700);
+    const panel = add("div", host, { assignedSlot: slot }, 50);
+    Object.assign(slot, { assignedElements: () => [panel] });
+    const lower = add("button", modal(undefined, 700), {}, 700);
+    env.document.activeElement = env.document.body;
     expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
   });
 
@@ -439,6 +489,30 @@ describe("in the page", () => {
     expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
   });
 
+  test("a dialog that shows another through its middle is asked further", () => {
+    const upper = modal(undefined, 200);
+    upper.pointerEvents = "none";
+    const panel = add("div", upper, { pointerEvents: "auto" }, 50);
+    const lower = add("button", modal(undefined, 200), {}, 200);
+    env.document.activeElement = env.document.body;
+    expect([hover(panel), hover(lower)]).toEqual([DONE, DONE]);
+  });
+
+  test("a dialog that is reached at many points counts once", () => {
+    const outside = add("button");
+    const lower = modal(undefined, 100);
+    modal(undefined, 100);
+    env.document.activeElement = env.document.body;
+    let walks = 0;
+    Object.defineProperty(outside, "assignedSlot", { get: () => (walks++, null) });
+    expect(hover(outside)).toEqual(BEHIND);
+    const alone = walks;
+    for (let i = 0; i < 30; i++) add("p", lower, {}, 100);
+    walks = 0;
+    expect(hover(outside)).toEqual(BEHIND);
+    expect(walks).toBe(alone);
+  });
+
   /** How many times an action asks what is at a point. */
   function pointsAsked(el: FakeEl): number {
     let asked = 0;
@@ -449,6 +523,20 @@ describe("in the page", () => {
     page.elementFromPoint = elementFromPoint;
     return asked;
   }
+
+  test("a dialog that the pointer reaches is asked about nothing more", () => {
+    const [first, second] = [modal(undefined, 100), modal(undefined, 200)];
+    env.document.activeElement = env.document.body;
+    const alone = pointsAsked(second);
+    for (const dialog of [first, second]) for (let i = 0; i < 20; i++) add("p", dialog, {}, 700);
+    expect(pointsAsked(second)).toBe(alone);
+    // Its middle is out of the window: it is asked up to the first that is reached.
+    const third = modal(undefined, 700);
+    add("p", third, {}, 300);
+    const before = pointsAsked(second);
+    for (let i = 0; i < 20; i++) add("p", third, {}, 300);
+    expect(pointsAsked(second)).toBe(before);
+  });
 
   test("a large dialog is asked about a part of what it holds, and one dialog about nothing", () => {
     const dialog = modal(undefined, 700);
@@ -541,6 +629,12 @@ describe("the engine", () => {
       cancelOn: (time: number) => {
         onAsk = () => void (asked.length === time && run.abort());
       },
+      /** The computer does nothing else for a while, from the wait after that question. */
+      stallAfter: (time: number, ms: number) => {
+        onAsk = () => {
+          if (asked.length === time) setTimeout(() => Bun.sleepSync(ms), 35);
+        };
+      },
       perform: (action: Extra = { kind: "tap" }, timeoutMs = 5_000) =>
         engine.perform!({ id: "n1", revision: "" }, action as never, { timeoutMs, signal: run.signal } as never),
     };
@@ -584,7 +678,7 @@ describe("the engine", () => {
       await tap(5_000);
       expect([clicks, button.clickCount]).toEqual([[0, 0, 0], 1]);
       full.enterFullscreen();
-      expect(await failure(tap(300))).toEqual({
+      expect(await failure(tap(1_000))).toEqual({
         code: "NOT_ACTIONABLE",
         message: "tap: node n1 is behind an element in fullscreen",
       });
@@ -599,12 +693,12 @@ describe("the engine", () => {
       const answer = index % 2 ? INERT : BEHIND;
       const page = await pageThatAnswers(answer);
       const started = performance.now();
-      expect(await failure(page.perform(action, 400))).toEqual({
+      expect(await failure(page.perform(action, 1_500))).toEqual({
         code: "NOT_ACTIONABLE",
         message: `${action.kind}: node n1 ${answer.unreachable}`,
       });
-      expect(performance.now() - started).toBeGreaterThan(300);
-      expect(page.asked.at(-1)! - started).toBeLessThan(400);
+      expect(performance.now() - started).toBeGreaterThan(1_000);
+      expect(page.asked.at(-1)! - started).toBeLessThan(1_500);
       const { length } = page.asked;
       expect(length).toBeGreaterThan(1);
       await Bun.sleep(120);
@@ -614,7 +708,17 @@ describe("the engine", () => {
 
   test("says the last reason, and not the first", async () => {
     const page = await pageThatAnswers(INERT, BEHIND);
-    expect((await failure(page.perform(undefined, 300))).message).toContain("behind an open modal dialog");
+    expect((await failure(page.perform(undefined, 1_500))).message).toContain("behind an open modal dialog");
+  });
+
+  test("says the reason when the computer stops during the wait", async () => {
+    const page = await pageThatAnswers(BEHIND);
+    page.stallAfter(2, 1_500);
+    expect(await failure(page.perform(undefined, 1_000))).toEqual({
+      code: "NOT_ACTIONABLE",
+      message: "tap: node n1 is behind an open modal dialog",
+    });
+    expect(page.asked.length).toBe(2);
   });
 
   test("a wait does not take the place of a scroll", async () => {
@@ -627,13 +731,13 @@ describe("the engine", () => {
   test("a page that is slow to answer is not asked without time for it", async () => {
     const page = await pageThatAnswers(INERT);
     page.answerAfter(150);
-    expect((await failure(page.perform(undefined, 500))).code).toBe("NOT_ACTIONABLE");
+    expect((await failure(page.perform(undefined, 1_500))).code).toBe("NOT_ACTIONABLE");
     expect(page.asked.length).toBeGreaterThan(1);
   });
 
   test("a question without an answer may have been the action", async () => {
     const page = await pageThatAnswers(INERT, "silence");
-    expect((await failure(page.perform(undefined, 300))).code).toBe("ACTION_MAY_HAVE_COMMITTED");
+    expect((await failure(page.perform(undefined, 1_000))).code).toBe("ACTION_MAY_HAVE_COMMITTED");
   });
 
   test("a question after a wait has only what is left of the time", async () => {

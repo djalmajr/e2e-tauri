@@ -1517,6 +1517,16 @@ describe("Tab with something in fullscreen", () => {
     staysIn(dialog);
   });
 
+  test("Tab goes into a frame that is in what is in fullscreen", () => {
+    const { parent, last } = between(env.document.body);
+    const doc = makeFakeFrameDocument(env.log);
+    attachFrameDocument(add("iframe", parent), doc);
+    const inside = add("button", doc.body);
+    parent.enterFullscreen();
+    expect(press(last, "Tab")).toEqual({ ok: true });
+    expect(doc.activeElement).toBe(inside);
+  });
+
   test("Tab does not go into a frame that is around what is in fullscreen", () => {
     const { parent, first, last } = between(env.document.body);
     const doc = makeFakeFrameDocument(env.log);
@@ -1524,6 +1534,16 @@ describe("Tab with something in fullscreen", () => {
     add("button", doc.body);
     parent.enterFullscreen();
     staysIn({ first, last });
+  });
+
+  test("with nothing in fullscreen, Tab asks for it once, and not for each element", () => {
+    let asked = 0;
+    Object.defineProperty(env.document, "fullscreenElement", { get: () => (asked++, null) });
+    const { first, last } = between(env.document.body);
+    for (let i = 0; i < 30; i++) add("button");
+    expect(press(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(last);
+    expect(asked).toBeLessThan(5);
   });
 
   test("a modal dialog over what is in fullscreen keeps Tab", () => {

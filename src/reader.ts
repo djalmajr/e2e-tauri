@@ -136,7 +136,16 @@ export const READER_SOURCE = `(function (opts) {
   var cover = null;
   // The element alone: what is over the rest can be inside it.
   function isLeftOut(el) {
-    return (hasInert && hasInertSelfOrAncestor(el)) || (!!cover && isCovered(el, cover));
+    return (hasInert && hasInertSelfOrAncestor(el)) || (!!cover && (isCovered(el, cover) || isStillHidden(el)));
+  }
+  // Whether an aria-hidden that has what is over the page in it comes before that.
+  function isStillHidden(el) {
+    var hidden = false;
+    walkSelfAndAncestors(el, function (cur) {
+      if (cover.modals.indexOf(cur) >= 0 || cur === cover.full || docOf(cur) !== docOf(el)) return true;
+      return (hidden = cur.getAttribute('aria-hidden') === 'true' && isAroundCover(cur, cover));
+    });
+    return hidden;
   }
   // Whether nothing in an element is for this read.
   function isAllLeftOut(el) {
