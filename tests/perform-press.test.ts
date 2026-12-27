@@ -1113,7 +1113,7 @@ describe("pointer position (executed in-page source)", () => {
     });
 
     test("a form is read when one of its fields has the name of a method", () => {
-      const form = env.document.body.append(el("form"));
+      const form = env.document.body.append(el("form", { "aria-label": "Search" }));
       const field = form.append(el("input", { name: "matches", "aria-label": "Matches" }, true));
       Object.assign(form, { matches: field });
       expect(isRead(field)).toEqual([true]);
