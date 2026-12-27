@@ -85,7 +85,8 @@ export const REACH_SOURCE = `
     if (el.disabled === true) return true;
     // The browser leaves the fieldset out for these two.
     if (/^(OPTION|OPTGROUP)$/.test(el.tagName)) return el.matches('optgroup[disabled] option, fieldset[disabled] > :not(legend:first-of-type) *');
-    return el.matches(':disabled');
+    // A form gives its fields as properties: one of them can be named 'matches'.
+    return el.tagName !== 'FORM' && el.matches(':disabled');
   }
   var DISABLED_ROLES = /^(application|button|composite|gridcell|group|input|link|menuitem|scrollbar|separator|tab|checkbox|columnheader|combobox|grid|listbox|menu|menubar|menuitemcheckbox|menuitemradio|option|radio|radiogroup|row|rowheader|searchbox|select|slider|spinbutton|switch|tablist|textbox|toolbar|tree|treegrid|treeitem)$/;
   // Also by the aria-disabled of what it is in, for a role that can have one.
@@ -102,11 +103,15 @@ export const REACH_SOURCE = `
     }
     return said === 'true';
   }
-  // What a tap on an element uses: the button it is drawn in, or the field of its label.
+  // What a tap on an element uses: the button it is drawn in, or the field of
+  // its label, unless something in the label can take the tap for itself.
   function usedByTap(el) {
-    for (var cur = el; cur; cur = cur.parentElement) {
-      if (/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(cur.tagName) || /^(button|checkbox|radio)$/.test(cur.getAttribute('role') || '')) return cur;
-      if (cur.tagName === 'LABEL') return cur.control || el;
+    var takesTap = false;
+    for (var cur = el; cur; cur = parentOf(cur)) {
+      var role = cur.getAttribute('role') || '';
+      if (/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(cur.tagName) || /^(button|checkbox|radio)$/.test(role)) return cur;
+      if (cur.tagName === 'LABEL') return !takesTap && cur.control || el;
+      if (role === 'link' || cur.tagName === 'SUMMARY' || cur.tagName.indexOf('-') > 0 || cur.isContentEditable || cur.hasAttribute('tabindex')) takesTap = true;
     }
     return el;
   }

@@ -1092,6 +1092,33 @@ describe("pointer position (executed in-page source)", () => {
       expect(send({ kind: "tap" })).toEqual({ ok: true });
     });
 
+    test("what can take a tap for itself takes it in the label of a disabled field", () => {
+      const label = Object.assign(env.document.body.append(el("label")), { control: env.document.body.append(el("input", {}, true)) });
+      const parts = [el("span", { role: "link" }), el("summary"), el("my-icon"), el("span", { tabindex: "0" }), new FakeEl("div", env.log, { isContentEditable: true })];
+      for (const part of parts) {
+        const text = label.append(part).append(el("span")).stamp("n1");
+        expect(send({ kind: "tap" })).toEqual({ ok: true });
+        text.stamp("gone");
+      }
+      // In a disabled button, nothing does.
+      env.document.body.append(el("button", {}, true)).append(el("span", { tabindex: "0" })).stamp("n1");
+      expect(send({ kind: "tap" })).toMatchObject({ message: "node n1 is disabled" });
+    });
+
+    test("the text that a component shows in its disabled button takes no tap", () => {
+      const component = env.document.body.append(el("my-button"));
+      const slot = component.appendToShadow(el("button", {}, true)).append(el("slot"));
+      Object.assign(component.append(el("span")).stamp("n1"), { assignedSlot: slot });
+      expect(send({ kind: "tap" })).toMatchObject({ message: "node n1 is disabled" });
+    });
+
+    test("a form is read when one of its fields has the name of a method", () => {
+      const form = env.document.body.append(el("form"));
+      const field = form.append(el("input", { name: "matches", "aria-label": "Matches" }, true));
+      Object.assign(form, { matches: field });
+      expect(isRead(field)).toEqual([true]);
+    });
+
     test("Tab goes over it, a tap at its place leaves the field, and focus says why", () => {
       const before = env.document.body.append(el("input")).stamp("n1");
       const form = env.document.body.append(el("fieldset", {}, true));
