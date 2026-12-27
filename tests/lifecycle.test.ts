@@ -9,6 +9,7 @@ import {
   SpawnLifecycle,
   type ProcessHookTarget,
 } from "../src/lifecycle.ts";
+import { freePort } from "./free-port.ts";
 
 // Fake children: tiny python3 scripts standing in for
 // The configured launch command. No app needed.
@@ -383,12 +384,6 @@ function shellWithApp(
     args: ["-c", 'python3 -c "$0" "$1" & wait', app(file, listenHost), String(port)],
     ...extra,
   });
-}
-
-async function freePort(): Promise<number> {
-  const { server, port } = await occupyPort();
-  await new Promise((resolve) => server.close(resolve));
-  return port;
 }
 
 function fakeProcess(): { emitter: EventEmitter; processRef: ProcessHookTarget } {

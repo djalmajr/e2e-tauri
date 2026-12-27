@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EngineError } from "e2e/engine";
 import { tauri, type TauriLaunchOptions } from "../src/index.ts";
+import { freePort } from "./free-port.ts";
 
 /** Spawn mode through the engine, with a tiny child instead of an app. */
 
@@ -33,13 +34,6 @@ async function listen(): Promise<number> {
   return (created.address() as { port: number }).port;
 }
 
-async function freePort(): Promise<number> {
-  const port = await listen();
-  await new Promise((resolve) => server?.close(resolve));
-  server = null;
-  return port;
-}
-
 describe("spawn mode launch options", () => {
   // Mutation captured: ignoring launch.readyMarker (start times out) or
   // leaving launch.ports out of the check after exit (finish resolves).
@@ -51,7 +45,8 @@ describe("spawn mode launch options", () => {
       bridgePort,
       expectedTitle: "Sample App (e2e)",
       ready: "true",
-      startTimeoutMs: 4_000,
+      // The first python3 of a run takes about 4 s to open on Windows in CI.
+      startTimeoutMs: 12_000,
       launch: {
         command: "python3",
         args: ["-c", CHILD],
@@ -68,7 +63,7 @@ describe("spawn mode launch options", () => {
     } as never);
     expect(logs.join("\n")).toContain("isolated instance up");
     await expect(engine.finish!({} as never)).rejects.toThrow(`127.0.0.1:${extra}`);
-  }, 15_000);
+  }, 20_000);
 });
 
 async function listensOnIpv6(): Promise<boolean> {

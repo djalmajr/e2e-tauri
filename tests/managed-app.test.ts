@@ -36,6 +36,7 @@ import { ManagedApp, type ManagedAppOptions } from "../src/managed-app.ts";
 import { listProcessGroup } from "../src/process-group.ts";
 import * as teardown from "../src/teardown.ts";
 import { isPortFree } from "../src/teardown.ts";
+import { freePort } from "./free-port.ts";
 
 /**
  * Every fake command runs in the project root by default and appends
@@ -164,12 +165,6 @@ async function listen(port = 0, host = "127.0.0.1"): Promise<number> {
     server.listen(port, host, resolve);
   });
   return (server.address() as { port: number }).port;
-}
-
-async function freePort(): Promise<number> {
-  const port = await listen();
-  await new Promise((resolve) => servers.pop()!.close(resolve));
-  return port;
 }
 
 const hasIpv6 = await listen(0, "::1").then(
