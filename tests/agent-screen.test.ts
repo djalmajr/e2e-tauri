@@ -384,7 +384,7 @@ const stateOf = (id: string, onlyReachable?: boolean): unknown => {
   return node.states?.selected;
 };
 
-test.each(["true", "page", "step", "location", "date", "time", "other", " true "])(
+test.each(["true", "page", "step", "location", "other", " true "])(
   "aria-current=%p reads as selected for an agent, and says nothing to a locator",
   (value) => {
     add("row").setAttribute("aria-current", value);
@@ -393,7 +393,8 @@ test.each(["true", "page", "step", "location", "date", "time", "other", " true "
   },
 );
 
-test.each(["false", "", " "])("aria-current=%p is not the current one", (value) => {
+// In a calendar, date is today, and the day that was chosen is another.
+test.each(["false", "", " ", "date", "time"])("aria-current=%p says nothing of what is chosen", (value) => {
   add("row").setAttribute("aria-current", value);
   expect(stateOf("row", true)).toBeUndefined();
 });
@@ -406,6 +407,16 @@ test("what an element says of its own selection wins over aria-current", () => {
   option.setAttribute("aria-current", "true");
   expect(stateOf("tab", true)).toBe(false);
   expect(stateOf("option", true)).toBe(false);
+});
+
+test("the current one is on the screen of an agent also when it only holds others", () => {
+  const step = env.document.body.append(new FakeEl("div", env.log, { attrs: { "aria-current": "step" } }));
+  add("inside", "span", step);
+  const nodes = read(true).nodes;
+  expect(nodes.map((node) => node.states?.selected)).toEqual([true]);
+  expect(idsOf(nodes[0]?.children)).toEqual(["inside"]);
+  // A locator gets the same tree as before.
+  expect(read().nodes.map((node) => node.testId)).toEqual(["inside"]);
 });
 
 test("an element without aria-current says nothing of a selection", () => {

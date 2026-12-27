@@ -946,11 +946,14 @@ test("elements have the name and the role they have in a browser", async ({ scre
 
 test("the screen of an agent says which row is the current one", async ({ screen, tauri }) => {
   await tauri.evalJs(`document.body.insertAdjacentHTML("beforeend",
-    '<button aria-current="true">First row</button><button aria-current="false">Second row</button>'), "ready"`);
+    '<button aria-current="true">First row</button><button aria-current="false">Second row</button>' +
+    '<div aria-current="step"><button>Third row</button></div>'), "ready"`);
   const line = async (name: string) =>
     (await screen.tree()).split("\n").find((text) => text.includes(`button "${name}"`)) ?? "not on the screen";
   expect(await line("First row")).toContain("[selected]");
   expect(await line("Second row")).toMatch(/button "Second row"$/);
+  // An element that only holds others is a line of its own, over what it holds.
+  expect(await screen.tree()).toMatch(/\[selected\]\n.*button "Third row"/);
   await expect(screen.getByRole("button", "First row", { selected: true })).toHaveCount(0);
 });
 
