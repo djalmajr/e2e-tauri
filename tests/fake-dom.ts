@@ -667,7 +667,7 @@ export class FakeEl {
     if (selector === ":fullscreen") return this.fullscreen;
     if (selector === "optgroup[disabled] option, fieldset[disabled] > :not(legend:first-of-type) *") return this.#isIn("optgroup") || this.#isIn("fieldset");
     if (selector !== ":disabled") throw new Error(`not modeled: ${selector}`);
-    return this.disabled || (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(this.tagName) && this.#isIn("fieldset"));
+    return this.disabled || (/^(BUTTON|FIELDSET|INPUT|SELECT|TEXTAREA)$/.test(this.tagName) && this.#isIn("fieldset"));
   }
 
   /** In one that is disabled. What is in the first legend of a fieldset is not. */

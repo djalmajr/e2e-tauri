@@ -83,7 +83,6 @@ export const REACH_SOURCE = `
   // is in it too, except in its first legend.
   function isNativelyDisabled(el) {
     if (el.disabled === true) return true;
-    if (el.tagName === 'FIELDSET') return false;
     // The browser leaves the fieldset out for these two.
     if (/^(OPTION|OPTGROUP)$/.test(el.tagName)) return el.matches('optgroup[disabled] option, fieldset[disabled] > :not(legend:first-of-type) *');
     return el.matches(':disabled');

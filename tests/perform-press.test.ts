@@ -1057,13 +1057,16 @@ describe("pointer position (executed in-page source)", () => {
       const legend = form.append(el("legend")).append(el("select"));
       legend.append(el("option", { "data-testid": "option of the legend" }));
       form.append(el("select")).append(el("option", { "data-testid": "option of a disabled form" }));
+      form.append(el("fieldset", { "data-testid": "fieldset of a disabled form" }));
+      const grid = env.document.body.append(el("table", { role: "grid", "aria-disabled": "true" }));
+      grid.append(el("tr", { "data-testid": "row" })).append(el("th", { "data-testid": "header" }));
       bar.append(el("a", { href: "#x", "data-testid": "link" }));
       bar.append(el("a", { "data-testid": "text" }));
       const said: Record<string, unknown> = {};
       const visit = (nodes: readonly SemanticNode[] = []) => nodes.forEach((node) => (node.testId && (said[node.testId] = node.states?.disabled), visit(node.children)));
       visit(evalInFakeDom<ReaderPayload>(readerScript(100)).nodes);
       expect(said).toEqual({
-        picture: undefined, button: true, link: true, text: undefined,
+        picture: undefined, button: true, link: true, text: undefined, row: true, header: true, "fieldset of a disabled form": true,
         "option of a disabled group": true, option: undefined, "option of a disabled form": true, "option of the legend": undefined,
       });
     });
