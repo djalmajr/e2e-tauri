@@ -45,7 +45,8 @@ describe("spawn mode launch options", () => {
       bridgePort,
       expectedTitle: "Sample App (e2e)",
       ready: "true",
-      startTimeoutMs: 4_000,
+      // The first python3 of a run takes about 4 s to open on Windows in CI.
+      startTimeoutMs: 12_000,
       launch: {
         command: "python3",
         args: ["-c", CHILD],
@@ -62,7 +63,7 @@ describe("spawn mode launch options", () => {
     } as never);
     expect(logs.join("\n")).toContain("isolated instance up");
     await expect(engine.finish!({} as never)).rejects.toThrow(`127.0.0.1:${extra}`);
-  }, 15_000);
+  }, 20_000);
 });
 
 async function listensOnIpv6(): Promise<boolean> {
