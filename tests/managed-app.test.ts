@@ -173,6 +173,25 @@ const hasIpv6 = await listen(0, "::1").then(
 );
 for (const server of servers.splice(0)) server.close();
 
+// Compiled inside the project, where the package's imports resolve.
+const project = join(import.meta.dir, "..");
+const dist = join(project, ".tmp", `test-dist-${process.pid}`);
+
+beforeAll(() => {
+  execFileSync(
+    process.execPath,
+    [
+      join(project, "node_modules/typescript/bin/tsc"),
+      "-p",
+      join(project, "tsconfig.build.json"),
+      "--outDir",
+      dist,
+    ],
+    { stdio: "inherit" },
+  );
+}, 60_000);
+afterAll(() => rmSync(dist, { recursive: true, force: true }));
+
 /** The engine as the runner uses it, with nothing but `app` in its config. */
 function openEngine(app: TauriAppOptions, startTimeoutMs = 10_000) {
   const engine = tauri({
@@ -377,6 +396,218 @@ ${UP}${HOLD}`,
       expect(await finish(2_000).catch((err: unknown) => err)).toBe(first);
     } finally {
       process.kill(pidOf("escaped"), "SIGKILL");
+    }
+  }, 20_000);
+});
+
+/** The address that a run holds from its first check to its end. */
+describe.skipIf(!hasIpv6)("the held port", () => {
+  const isHeld = async () => !(await isPortFree("::1", bridgePort));
+  const inUse = () =>
+    new RegExp(`port (::1|127\\.0\\.0\\.1):${bridgePort} is already in use; refusing to drive an app`);
+
+  test("of two runs that start together, one opens its app, every time", async () => {
+    for (let round = 1; round <= 5; round++) {
+      const runs = [1, 2].map(() => openEngine(python("app", UP + HOLD)));
+      const ends = await Promise.allSettled(runs.map(async ({ prepare }) => prepare()));
+      await Promise.all(runs.map(({ finish }) => finish()));
+      const refused = ends.flatMap((end) => (end.status === "rejected" ? [end.reason.message] : []));
+      expect(refused).toEqual([expect.stringMatching(inUse())]);
+      expect(startedNames()).toHaveLength(round);
+      expect(await isHeld()).toBe(false);
+      // Each has a folder of its own, in the same millisecond too.
+      expect(readdirSync(join(root, ".tmp/e2e-tauri"))).toHaveLength(2 * round);
+    }
+  }, 40_000);
+
+  /** A Node process that opens the app at "open" and ends it at "end", each time. */
+  function openRunner() {
+    const script = join(root, "racer.mjs");
+    writeFileSync(
+      script,
+      `
+import { createInterface } from "node:readline";
+import { tauri } from ${JSON.stringify(join(dist, "index.js"))};
+const log = () => {};
+let engine;
+for await (const line of createInterface({ input: process.stdin })) {
+  if (line === "end") {
+    await engine.finish({ timeoutMs: 5000, log });
+    console.log("ended");
+    continue;
+  }
+  engine = tauri({
+    bridgePort: ${bridgePort},
+    expectedTitle: "Sample App (e2e)",
+    ready: "true",
+    app: ${JSON.stringify(python("app", UP + HOLD))},
+  });
+  const signal = new AbortController().signal;
+  await engine.prepare({ projectRoot: process.argv[2], slots: 1, env: {}, signal, log }).then(
+    () => console.log("opened"),
+    (error) => console.log(error.message.split("\\n")[0]),
+  );
+}
+`,
+    );
+    const runner = Bun.spawn(["node", script, root], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+    let text = "";
+    void (async () => {
+      const decoder = new TextDecoder();
+      for await (const chunk of runner.stdout) text += decoder.decode(chunk);
+    })();
+    let read = 0;
+    const lines = () => text.split("\n").slice(0, -1);
+    return {
+      runner,
+      ask: async (what: "open" | "end") => {
+        runner.stdin.write(`${what}\n`);
+        runner.stdin.flush();
+        await waitUntil(() => lines().length > read);
+        return lines()[read++] ?? "no answer";
+      },
+    };
+  }
+
+  test("the same for two processes, and the next run can start as soon as one ends", async () => {
+    const racers = [openRunner(), openRunner()];
+    try {
+      for (let round = 1; round <= 5; round++) {
+        const said = await Promise.all(racers.map(({ ask }) => ask("open")));
+        expect(said.filter((line) => line !== "opened")).toEqual([expect.stringMatching(inUse())]);
+        expect(startedNames()).toHaveLength(round);
+        expect(await Promise.all(racers.map(({ ask }) => ask("end")))).toEqual(["ended", "ended"]);
+      }
+    } finally {
+      for (const { runner } of racers) runner.kill("SIGKILL");
+    }
+  }, 60_000);
+
+  test("is free again when the runner is killed", async () => {
+    const { runner, ask } = openRunner();
+    try {
+      expect(await ask("open")).toBe("opened");
+      expect(await isHeld()).toBe(true);
+    } finally {
+      runner.kill("SIGKILL");
+      await runner.exited;
+      if (pidOf("app") > 0) process.kill(pidOf("app"), "SIGKILL"); // Nobody is left to end it.
+    }
+    expect(await isHeld()).toBe(false);
+    expect(await waitUntil(() => !running(pidOf("app")))).toBe(true);
+    const { prepare, finish } = openEngine(python("app", UP + HOLD));
+    await prepare();
+    await finish();
+  }, 30_000);
+
+  test("lasts from the build to the end, and refuses another run meanwhile", async () => {
+    const { prepare, finish } = openEngine({
+      build: [python("build", `while not os.path.exists("go"): time.sleep(0.02)`)],
+      ...python("app", UP + HOLD),
+    });
+    const preparing = prepare();
+    expect(await waitUntil(() => pidOf("build") > 0)).toBe(true);
+    const late = openEngine({ build: [python("late", "")], command: "true" });
+    expect((await failure(late.prepare())).message).toMatch(inUse());
+    await late.finish();
+    expect(await isHeld()).toBe(true); // The refused one let go of nothing.
+    writeFileSync(join(root, "go"), "");
+    await preparing;
+    expect(await isHeld()).toBe(true);
+    await finish();
+    expect(await isHeld()).toBe(false);
+    expect(startedNames()).toEqual(["build", "app"]);
+  }, 30_000);
+
+  test("is let go by a start that fails, and by one that is cancelled", async () => {
+    await failure(openEngine({ build: [python("build", "sys.exit(3)")], command: "true" }).prepare());
+    expect(await isHeld()).toBe(false);
+    const run = new AbortController();
+    const preparing = failure(openEngine(python("app", HOLD)).prepare(run.signal));
+    expect(await waitUntil(() => pidOf("app") > 0)).toBe(true);
+    expect(await isHeld()).toBe(true);
+    run.abort();
+    expect((await preparing).code).toBe("CANCELLED");
+    expect(await isHeld()).toBe(false);
+  }, 30_000);
+
+  test("is not taken for a port of the app in use", async () => {
+    const { logs, prepare, finish } = openEngine({ ...python("app", UP + HOLD), ports: [bridgePort] });
+    await prepare();
+    await finish();
+    expect(logs).toHaveLength(1);
+  }, 20_000);
+
+  test("closes each connection at once, and keeps no process alive", async () => {
+    const module = JSON.stringify(join(dist, "teardown.js"));
+    const holder = Bun.spawn(
+      ["node", "--input-type=module", "-e", `
+import { connect } from "node:net";
+const { holdPort } = await import(${module});
+await holdPort(${bridgePort});
+await new Promise((resolve) => connect(${bridgePort}, "::1").resume().on("close", resolve));
+console.log("closed");`],
+      { stdout: "pipe", stderr: "inherit" },
+    );
+    const ended = await Promise.race([holder.exited, Bun.sleep(8_000)]);
+    holder.kill("SIGKILL");
+    expect(ended).toBe(0);
+    expect(await new Response(holder.stdout).text()).toBe("closed\n");
+  }, 20_000);
+
+  test("is left to the command of `launch`", async () => {
+    const engine = tauri({
+      bridgePort,
+      expectedTitle: "Sample App (e2e)",
+      ready: "true",
+      startTimeoutMs: 10_000,
+      launch: python(
+        "launch",
+        `
+server = socket.socket(socket.AF_INET6)
+server.bind(("::1", ${bridgePort}))
+server.listen()
+print("E2E_TAURI_READY", flush=True)
+${HOLD}`,
+      ),
+    });
+    const info = { projectRoot: root, slots: 1, env: {}, signal: new AbortController().signal, log: () => {} };
+    await engine.prepare!(info as never);
+    await engine.finish!({ timeoutMs: 5_000, log: () => {} } as never);
+  }, 20_000);
+});
+
+describe("a computer that cannot hold the port", () => {
+  const listenFails = (code: string) =>
+    spyOn(net.Server.prototype, "listen").mockImplementation(function (this: Server) {
+      queueMicrotask(() => this.emit("error", Object.assign(new Error(`listen ${code}`), { code })));
+      return this;
+    } as never);
+
+  for (const code of ["EADDRNOTAVAIL", "EAFNOSUPPORT"]) {
+    test(`opens the app without IPv6 (${code})`, async () => {
+      const listening = listenFails(code);
+      const { prepare, finish } = openEngine(python("app", UP + HOLD));
+      try {
+        await prepare();
+        expect(listening).toHaveBeenCalledTimes(1);
+      } finally {
+        listening.mockRestore();
+        await finish();
+      }
+    }, 20_000);
+  }
+
+  test("says why, for any other reason", async () => {
+    const listening = listenFails("EACCES");
+    try {
+      const { prepare } = openEngine(python("app", UP + HOLD));
+      expect((await failure(prepare())).message).toContain(
+        `cannot hold port ::1:${bridgePort}: listen EACCES`,
+      );
+      expect(startedNames()).toEqual([]);
+    } finally {
+      listening.mockRestore();
     }
   }, 20_000);
 });
@@ -600,9 +831,48 @@ describe("a start that does not complete", () => {
     expect(error.code).toBe("INVALID_STATE");
     expect(error.message).toContain(`WebDriver on 127.0.0.1:${bridgePort}`);
     expect(error.message).toContain(`listening on: 127.0.0.1:${bridgePort}`);
+    expect(error.message).toContain("; the usual cause: the plugin is not registered in the app; log: ");
     expect(startedNames()).toEqual(["app", "child"]);
     expect(startedEntries().filter(({ pid }) => running(pid))).toEqual([]);
     await finish();
+  }, 20_000);
+
+  test("an app that is open has 120 s to answer, and after 10 s the run says what it waits for", async () => {
+    const { logs, prepare } = openEngine(python("app", HOLD), 600_000);
+    const now = performance.now.bind(performance);
+    let ahead = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now() + ahead);
+    try {
+      let isOver = false;
+      const preparing = failure(prepare()).finally(() => (isOver = true));
+      expect(await waitUntil(() => pidOf("app") > 0)).toBe(true);
+      ahead = 5_000;
+      await Bun.sleep(500);
+      expect(logs).toEqual([]);
+      ahead = 11_000;
+      expect(await waitUntil(() => logs.length > 0)).toBe(true);
+      ahead = 110_000;
+      await Bun.sleep(500);
+      expect(logs).toEqual([
+        expect.stringContaining(`still waiting for the app to answer WebDriver on 127.0.0.1:${bridgePort}`),
+      ]);
+      expect(isOver).toBe(false);
+      ahead = 121_000;
+      expect(await waitUntil(() => isOver)).toBe(true);
+      const { message } = await preparing;
+      expect(message).toContain("not ready within 120000ms of opening, while waiting for the app to answer WebDriver");
+      expect(message).toContain("; the usual cause: the plugin is not registered in the app; log: ");
+      expect(message).toEndWith("(no output)"); // What the run said is not of the app.
+    } finally {
+      clock.mockRestore();
+    }
+  }, 40_000);
+
+  test("a build that takes too long does not blame the plugin", async () => {
+    const { prepare } = openEngine({ build: [python("build", HOLD)], command: "true" }, 1_500);
+    const { message } = await failure(prepare());
+    expect(message).toContain("not ready within 1500ms, while running build[0]");
+    expect(message).not.toContain("plugin");
   }, 20_000);
 
   test("builds and start share one time limit", async () => {
@@ -682,11 +952,11 @@ describe("finish", () => {
     expect(running(pidOf("app"))).toBe(false);
   }, 20_000);
 
-  test("an app that had already exited is a warning with its code", async () => {
+  test("an app that had already exited is a warning with its code and the end of its output", async () => {
     const { logs, prepare, finish } = openEngine(
       python(
         "app",
-        `${UP}while not os.path.exists("go"): time.sleep(0.02)\nsys.exit(9)`,
+        `${UP}while not os.path.exists("go"): time.sleep(0.02)\nprint("panicked at main.rs", flush=True)\nsys.exit(9)`,
       ),
     );
     await prepare();
@@ -694,7 +964,11 @@ describe("finish", () => {
     expect(await waitUntil(() => !running(pidOf("app")))).toBe(true);
     await Bun.sleep(50);
     await finish();
-    expect(logs.at(-1)).toMatch(/already exited on its own \(exit code 9\)/);
+    expect(logs.at(-1)).toMatch(
+      /already exited on its own \(exit code 9\); log: .*\n--- output tail ---\n[^]*panicked at main\.rs\n$/,
+    );
+    const log = readFileSync(join(runDirs()[0]!, "run.log"), "utf8");
+    expect(log.match(/panicked/g)).toHaveLength(1); // It was there already.
   }, 20_000);
 });
 
@@ -901,25 +1175,6 @@ ${CHILD}${UP}${HOLD}`,
 });
 
 describe("SIGHUP to the runner alone, as when its terminal closes", () => {
-  // Compiled inside the project, where the package's imports resolve.
-  const project = join(import.meta.dir, "..");
-  const dist = join(project, ".tmp", `test-dist-${process.pid}`);
-
-  beforeAll(() => {
-    execFileSync(
-      process.execPath,
-      [
-        join(project, "node_modules/typescript/bin/tsc"),
-        "-p",
-        join(project, "tsconfig.build.json"),
-        "--outDir",
-        dist,
-      ],
-      { stdio: "inherit" },
-    );
-  }, 60_000);
-  afterAll(() => rmSync(dist, { recursive: true, force: true }));
-
   /** A Node process that opens `ports.length` apps and then waits. */
   async function openRunner(ports: readonly number[], extra = "") {
     const script = join(root, "runner.mjs");

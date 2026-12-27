@@ -470,19 +470,47 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
       await engine.dispose!({} as never);
     });
 
-    test("fails at once for a syntax error in ready or in afterReady", async () => {
+    test("does not take a promise for ready, in the first page or in the next", async () => {
       const { app, port } = startPlugin(plugin);
-      const ready = engineOn(port, { ready: "true &&\n  (window.up" });
-      const first = await timed(refusal(Promise.resolve(ready.init!(info))));
-      expect(first.value).toMatchObject({ code: "INVALID_STATE" });
-      expect(first.value.message).toMatch(/ready has a syntax error in line 2 of the script: .*\n  \(window\.up$/);
-      expect(app.requests).toBe(0);
+      const never = engineOn(port, { ready: "Promise.resolve(false)", readyTimeoutMs: 600 });
+      expect((await refusal(Promise.resolve(never.init!(info)))).message).toContain(
+        "ready expression never became true within 600ms (ready expression returned a promise)",
+      );
+      app.page.window.first = true;
+      const engine = engineOn(port, { ready: "window.first || Promise.resolve(true)", readyTimeoutMs: 4_000 });
+      await engine.init!(info);
+      const restart = engine.session!.restart!({ timeoutMs: 1_500 } as never);
+      expect((await refusal(Promise.resolve(restart))).message).toContain("(ready=a promise mark=");
+      await engine.dispose!({} as never);
+    });
+
+    test("takes only the text of a script, in a test and in afterReady", async () => {
+      const { port } = startPlugin(plugin);
+      const engine = engineOn(port);
+      await engine.init!(info);
+      const { evalJs } = fixtureOf(engine, () => ({ timeoutMs: 4_000, signal: new AbortController().signal }));
+      for (const [value, type] of [[() => 1, "function"], [undefined, "undefined"], [{ a: 1 }, "object"]]) {
+        expect((await refusal(evalJs(value as never))).message).toBe(
+          `evalJs takes the text of a script, got a value of type ${type}`,
+        );
+      }
+      await engine.dispose!({} as never);
+      const hook = engineOn(port, {
+        afterReady: async (page: TauriAfterReadyContext) => void (await page.evalJs((() => 1) as never)),
+      });
+      expect((await refusal(Promise.resolve(hook.init!(info)))).message).toBe(
+        "tauri engine: afterReady failed: evalJs takes the text of a script, got a value of type function",
+      );
+    });
+
+    test("fails at once for a syntax error in afterReady", async () => {
+      const { port } = startPlugin(plugin);
       const hook = engineOn(port, {
         afterReady: async ({ evalJs }: TauriAfterReadyContext) => void (await evalJs("1 +* 2")),
       });
-      const second = await timed(refusal(Promise.resolve(hook.init!(info))));
-      expect(second.value.message).toMatch(/afterReady failed: syntax error in line 1 of the script: .*\n  1 \+\* 2$/);
-      expect(first.ms + second.ms).toBeLessThan(1_500);
+      const { value, ms } = await timed(refusal(Promise.resolve(hook.init!(info))));
+      expect(value.message).toMatch(/afterReady failed: syntax error in line 1 of the script: .*\n  1 \+\* 2$/);
+      expect(ms).toBeLessThan(1_500);
     });
   });
 }

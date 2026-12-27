@@ -8,6 +8,10 @@
  * so a stranger's process is never touched. A failed or cancelled start
  * terminates the group it had open.
  *
+ * From the first check to the end it also listens on `[::1]`, on the port of
+ * the app, which listens on IPv4. So of two runs that start together, only one
+ * goes on: neither would see the app of the other before it opens.
+ *
  * `finish` terminates the app's group and verifies that its ports are free.
  * It rejects when the group survives, when it can no longer be proved ours,
  * and when a port is still in use. A repeated call returns the first outcome.
@@ -18,6 +22,7 @@
  * a closed terminal reaches only the runner.
  */
 import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
+import type { Server } from "node:net";
 import { join, resolve } from "node:path";
 import { answersWebDriver } from "./connect.ts";
 import {
@@ -39,6 +44,7 @@ import {
   addProcessHooks,
   finishBounds,
   formatPorts,
+  holdPort,
   localPorts,
   portsInUse,
   portsStillBound,
@@ -78,6 +84,10 @@ const BUILD_LEFTOVERS = { termTimeoutMs: 5_000, killTimeoutMs: 2_000 };
 const CONFIRM_POLL_MS = 100;
 /** For an app that is still opening, and so may be slow to answer. */
 const ANSWER_MS = 1_000;
+/** For an app that is open to answer, when `startTimeoutMs` leaves as much. */
+const OPEN_MS = 120_000;
+/** Without an answer for this long, the run says what it waits for. */
+const SILENT_MS = 10_000;
 /** For WebDriver to answer in an app whose bridge is on another port. */
 const OTHER_PORT_MS = 2_000;
 const LOOPBACK = "127.0.0.1";
@@ -102,6 +112,7 @@ export class ManagedApp {
   #ready = false;
   /** What `start` is doing, for the message of a timeout. */
   #step = "checking the ports";
+  #held: Server | null = null;
   #log: number | null = null;
   #tail = "";
   #removeHooks: (() => void) | null = null;
@@ -111,8 +122,11 @@ export class ManagedApp {
   constructor(options: ManagedAppOptions) {
     this.#options = options;
     this.#ports = [
-      { host: "127.0.0.1", port: options.bridgePort },
-      ...localPorts(options.app.ports),
+      { host: LOOPBACK, port: options.bridgePort },
+      // What listens on `[::1]` there is this run.
+      ...localPorts(options.app.ports).filter(
+        ({ host, port }) => host === LOOPBACK || port !== options.bridgePort,
+      ),
     ];
     this.#startTimeoutMs = options.startTimeoutMs ?? 600_000;
     this.#limits = {
@@ -166,12 +180,7 @@ export class ManagedApp {
       stopped.reject(new SpawnError(`cancelled while ${this.#step}`));
     signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(
-      () =>
-        stopped.reject(
-          new SpawnError(
-            `not ready within ${this.#startTimeoutMs}ms, while ${this.#step}`,
-          ),
-        ),
+      () => stopped.reject(this.#outOfTime(`${this.#startTimeoutMs}ms`)),
       this.#startTimeoutMs,
     );
     try {
@@ -193,6 +202,7 @@ export class ManagedApp {
     mkdirSync(runDir, { recursive: true });
     mkdirSync(dataDir); // Not recursive: an existing one may not be empty.
     this.#log = openSync(this.logPath, "w");
+    await this.#holdPort();
     const appEnv = resolveAppEnv(app, { dataDir, bridgePort });
     const inherited = definedEntries({ ...process.env, ...this.#options.env });
     for (const name of PORT_VARIABLES) delete inherited[name]; // For the app alone.
@@ -247,7 +257,15 @@ export class ManagedApp {
       Object.assign(seen, { bridge, at: performance.now() });
       if (this.#ready && bridge.host !== LOOPBACK) this.#warn(openBridge(bridge));
     });
+    const opened = performance.now();
+    let isSaid = false;
     while (group.exited === null) {
+      const waited = performance.now() - opened;
+      if (waited > OPEN_MS) throw this.#outOfTime(`${OPEN_MS}ms of opening`);
+      if (waited > SILENT_MS && !isSaid) {
+        isSaid = true;
+        this.#warn(`tauri spawn: still ${this.#step}; log: ${this.logPath}`);
+      }
       const { bridge } = seen;
       const up =
         bridge?.port === bridgePort
@@ -275,12 +293,34 @@ export class ManagedApp {
     );
   }
 
+  #outOfTime(limit: string): SpawnError {
+    const cause =
+      this.#appPid === null ? "" : "; the usual cause: the plugin is not registered in the app";
+    return new SpawnError(`not ready within ${limit}, while ${this.#step}${cause}`);
+  }
+
+  async #holdPort(): Promise<void> {
+    const { bridgePort: port } = this.#options;
+    try {
+      this.#held = await holdPort(port);
+    } catch (err) {
+      const { code, message } = err as NodeJS.ErrnoException;
+      const held = { host: "::1", port };
+      throw code === "EADDRINUSE"
+        ? portInUse(held)
+        : new SpawnError(`cannot hold port ${formatPorts([held])}: ${message}`);
+    }
+  }
+
+  async #letGo(): Promise<void> {
+    const held = this.#held;
+    this.#held = null;
+    if (held !== null) await new Promise((resolve) => held.close(resolve));
+  }
+
   async #refuseBusyPorts(): Promise<void> {
     const [busy] = await portsInUse(this.#ports);
-    if (busy === undefined) return;
-    throw new SpawnError(
-      `port ${formatPorts([busy])} is already in use; refusing to drive an app this run did not start`,
-    );
+    if (busy !== undefined) throw portInUse(busy);
   }
 
   async #spawn(
@@ -363,9 +403,10 @@ export class ManagedApp {
       if (outcome !== "gone") reason += `; ${describeLeftover(pid, outcome)}`;
     }
     this.#write(`\ntauri spawn: ${reason}\n`, false);
+    await this.#letGo();
     this.#release();
     return new SpawnError(
-      `tauri spawn: ${reason}; log: ${this.logPath}\n--- output tail ---\n${this.#tail || "(no output)"}`,
+      `tauri spawn: ${reason}; log: ${this.logPath}${this.#outputTail()}`,
       { cause },
     );
   }
@@ -380,13 +421,17 @@ export class ManagedApp {
     const pid = this.#group?.pid;
     const ownExit = this.#group?.exited ?? null;
     if (ownExit !== null && this.#interrupted !== this.#group) {
-      const warning = `tauri spawn finish: the app (pid ${pid}) had already exited on its own (${describeExit(ownExit)}); log: ${this.logPath}`;
-      this.#warn(warning);
+      await this.#group?.exit; // The end of its output can still be on the way.
+      this.#warn(
+        `tauri spawn finish: the app (pid ${pid}) had already exited on its own (${describeExit(ownExit)}); log: ${this.logPath}`,
+        this.#outputTail(),
+      );
     }
     const outcome = await this.#terminate({
       termTimeoutMs: bounds.termMs,
       killTimeoutMs: bounds.killMs,
     });
+    await this.#letGo();
     if (outcome !== "gone") throw fail(describeLeftover(pid, outcome));
     // An app that never became ready never owned the ports.
     const bound = this.#ready
@@ -400,9 +445,14 @@ export class ManagedApp {
     this.#release();
   }
 
-  #warn(message: string): void {
-    this.#write(`\n${message}\n`);
-    this.#options.onWarning?.(message);
+  /** `detail` is what the log has already. */
+  #warn(message: string, detail = ""): void {
+    this.#write(`\n${message}\n`, false);
+    this.#options.onWarning?.(message + detail);
+  }
+
+  #outputTail(): string {
+    return `\n--- output tail ---\n${this.#tail || "(no output)"}`;
   }
 
   #write(text: string, keep = true): void {
@@ -429,6 +479,12 @@ export class ManagedApp {
     this.#removeHooks?.();
     this.#removeHooks = null;
   }
+}
+
+function portInUse(port: LifecyclePort): SpawnError {
+  return new SpawnError(
+    `port ${formatPorts([port])} is already in use; refusing to drive an app this run did not start`,
+  );
 }
 
 function openBridge(bridge: LifecyclePort): string {

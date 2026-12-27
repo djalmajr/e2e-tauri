@@ -26,11 +26,10 @@ import { ManagedApp } from "./managed-app.ts";
 import type { BridgeWindowInfo } from "./options.ts";
 import { localPorts } from "./teardown.ts";
 import type { PageClient } from "./webdriver.ts";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { HIDE_SCRIPT, SHOW_SCRIPT } from "./screenshot.ts";
-import { expressionError } from "./script.ts";
 import {
   parsePressKey,
   performScript,
@@ -192,13 +191,20 @@ const inTest = async (
   return cancellable(signal, () => run(timeoutMs > 0 ? timeoutMs : TEST_SCRIPT_MS, signal));
 };
 
-/** A directory name no earlier run took, two in one millisecond included. */
+/** A directory that no other run has, two in one millisecond included. */
 function newRunDir(projectRoot: string): string {
+  const parent = join(projectRoot, ".tmp", "e2e-tauri");
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const base = join(projectRoot, ".tmp", "e2e-tauri", stamp);
-  let dir = base;
-  for (let copy = 2; existsSync(dir); copy++) dir = `${base}-${copy}`;
-  return dir;
+  mkdirSync(parent, { recursive: true });
+  for (let copy = 1; ; copy++) {
+    const dir = join(parent, copy === 1 ? stamp : `${stamp}-${copy}`);
+    try {
+      mkdirSync(dir);
+      return dir;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
 }
 
 /** How long an aborted `afterReady` has to say what it was waiting for. */
@@ -306,7 +312,7 @@ export function tauri(
 
   // The newline keeps a trailing `//` comment from eating the parentheses;
   // the inner pair keeps a comma from splitting the expression into arguments.
-  const readyExpression = `Boolean((${resolved.ready}\n))`;
+  const readyExpression = `((value) => value && typeof value.then === "function" ? "a promise" : Boolean(value))((${resolved.ready}\n))`;
 
   /** One page read of a bounded operation, never sent once its time is up. */
   const evalWithin = (
@@ -369,6 +375,7 @@ export function tauri(
     let lastError = "";
     while (Date.now() < bounds.deadline) {
       await cancellable(bounds.signal, () => sleep(200, bounds.signal));
+      if (Date.now() >= bounds.deadline) break; // The last answer says more.
       try {
         const probe = (await evalWithin(
           `({ ready: ${readyExpression}, mark: window.__e2eTauriPageMark || null })`,
@@ -480,7 +487,7 @@ export function tauri(
       try {
         const ready = await evalWithin(readyExpression, bounds);
         if (ready === true) return;
-        lastError = `ready expression returned ${JSON.stringify(ready)}`;
+        lastError = `ready expression returned ${String(ready)}`;
       } catch (err) {
         throwIfCancelled(signal);
         lastError = (err as Error).message;
@@ -828,10 +835,6 @@ export function tauri(
     async init(info) {
       client?.close();
       client = null;
-      const problem = expressionError(resolved.ready);
-      if (problem !== undefined) {
-        throw new EngineError("INVALID_STATE", `tauri engine: ready has a ${problem}`, { retryable: false });
-      }
       const deadline = Date.now() + resolved.readyTimeoutMs;
       let lastError = "";
       let connected: PageClient | null = null;
@@ -930,6 +933,7 @@ export function tauri(
       for (const [key, value] of Object.entries(info.env)) {
         if (typeof value === "string") env[key] = value;
       }
+      throwIfCancelled(info.signal);
       const runDir = newRunDir(info.projectRoot);
       const shared = {
         env,
