@@ -148,37 +148,6 @@ import type {
  * dispatch cannot throw.
  */
 
-/** One step of the pure per-character typing plan (unit-testable). */
-export type TypingStep =
-  | { readonly type: "focus" }
-  | { readonly type: "clear" }
-  | { readonly type: "clear-input" }
-  | { readonly type: "keydown"; readonly key: string }
-  | { readonly type: "keypress"; readonly key: string }
-  | { readonly type: "beforeinput"; readonly data: string }
-  | { readonly type: "set-value-at-cursor"; readonly data: string }
-  | { readonly type: "input"; readonly data: string }
-  | { readonly type: "keyup"; readonly key: string };
-
-export function planTyping(
-  text: string,
-  options: { readonly replace: boolean },
-): TypingStep[] {
-  const steps: TypingStep[] = [{ type: "focus" }];
-  if (options.replace) steps.push({ type: "clear" }, { type: "clear-input" });
-  for (const ch of text) {
-    steps.push(
-      { type: "keydown", key: ch },
-      { type: "keypress", key: ch },
-      { type: "beforeinput", data: ch },
-      { type: "set-value-at-cursor", data: ch },
-      { type: "input", data: ch },
-      { type: "keyup", key: ch },
-    );
-  }
-  return steps;
-}
-
 export function parsePressKey(key: string): ParsedKey {
   const parsed = parseKey(key);
   if (parsed === undefined) {

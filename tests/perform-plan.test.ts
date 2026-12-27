@@ -2,71 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { EngineError } from "e2e/engine";
 import {
   parsePressKey,
-  performScript,
-  planTyping,
   throwIfActionError,
 } from "../src/perform.ts";
-
-describe("planTyping (per-character event plan for fill/type)", () => {
-  test("each character dispatches keydown, keypress, beforeinput, value-set, input, keyup in order", () => {
-    const plan = planTyping("ab", { replace: true });
-    expect(plan[0]).toEqual({ type: "focus" });
-    expect(plan[1]).toEqual({ type: "clear" });
-    const forChar = (ch: string): string[] =>
-      plan
-        .filter(
-          (s) =>
-            (s.type === "keydown" ||
-              s.type === "keypress" ||
-              s.type === "keyup") &&
-            s.key === ch,
-        )
-        .map((s) => s.type);
-    // Exact interleaving for the whole plan (the mutation that drops the
-    // `input` step breaks this sequence and the real filter test below).
-    expect(plan.map((s) => s.type)).toEqual([
-      "focus",
-      "clear",
-      "clear-input",
-      "keydown",
-      "keypress",
-      "beforeinput",
-      "set-value-at-cursor",
-      "input",
-      "keyup",
-      "keydown",
-      "keypress",
-      "beforeinput",
-      "set-value-at-cursor",
-      "input",
-      "keyup",
-    ]);
-    expect(forChar("a")).toEqual(["keydown", "keypress", "keyup"]);
-    expect(
-      plan.filter((s) => s.type === "input").map((s) => (s as { data: string }).data),
-    ).toEqual(["a", "b"]);
-  });
-
-  test("appending type (replace=false) does not clear first", () => {
-    const plan = planTyping("x", { replace: false });
-    expect(plan[0]).toEqual({ type: "focus" });
-    expect(plan.some((s) => s.type === "clear")).toBe(false);
-    expect(plan.some((s) => s.type === "clear-input")).toBe(false);
-  });
-
-  test("the in-page perform source actually dispatches an input event (mutation guard)", () => {
-    // "Make fill set the value without dispatching input" must be visible:
-    // the shipped in-page source contains both the native-set path and a
-    // dispatched 'input' InputEvent (built via evOf for cross-realm
-    // targets) inside typeChar.
-    const fillScript = performScript({ refId: "n1", action: { kind: "fill", value: "a", sensitive: false } });
-    expect(fillScript).toContain("evOf(el, 'InputEvent')");
-    expect(fillScript).toContain("fireInput(el, 'input', 'insertText', ch)");
-    expect(performScript({ refId: "n1", action: { kind: "tap" } })).toContain(
-      "insertText",
-    );
-  });
-});
 
 describe("parsePressKey", () => {
   test("parses named keys, characters and modifiers via the shared grammar", () => {

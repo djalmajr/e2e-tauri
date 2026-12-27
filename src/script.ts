@@ -36,20 +36,41 @@ function describe({ line, message }: Problem, script: string): string {
 
 const withoutEnd = (script: string) => script.trimEnd().replace(/;+$/, "");
 
+// Each comment can be read in one way only, or a line of slashes would take seconds.
+const ONLY_COMMENTS = /^(?:[\s;]|\/\/.*(?:[\n\r\u2028\u2029]|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/;
+
+/**
+ * The script as an expression, or `undefined` when it is not one. In
+ * `it; // a comment`, the expression ends at the `;`. One can also be in a text
+ * or in the comment, so each is tried.
+ */
+function expressionOf(script: string): string | undefined {
+  const whole = asExpression(withoutEnd(script));
+  if (!problemOf(whole)) return whole;
+  for (let at = script.indexOf(";"); at >= 0; at = script.indexOf(";", at + 1)) {
+    if (!ONLY_COMMENTS.test(script.slice(at + 1))) continue;
+    const start = script.slice(0, at);
+    // What the engine adds is on the same line, so a `;` in a line comment hides it.
+    if (!problemOf(`${openOf(start)} return (${start}); }`)) return asExpression(start);
+    // This one ends a statement, so no expression ends at a later one.
+    if (!problemOf(`${openOf(start)} ${start} }`)) return undefined;
+  }
+  return undefined;
+}
+
 /**
  * The script as a function: an expression gives its value, and statements what
  * they `return`. Only one that waits is `async`: the others give their value at
  * once.
  */
 export function scriptFunction(script: string): string {
-  const expression = asExpression(withoutEnd(script));
-  return problemOf(expression) ? asStatements(script) : expression;
+  return expressionOf(script) ?? asStatements(script);
 }
 
 /** Why the script cannot run, or `undefined`. */
 export function syntaxError(script: string): string | undefined {
   const statements = problemOf(asStatements(script));
-  if (!statements) return undefined;
+  if (!statements || expressionOf(script)) return undefined;
   const expression = problemOf(asExpression(withoutEnd(script)));
   if (!expression) return undefined;
   // The wrong one of the two stops early, as at the `:` of an object.
