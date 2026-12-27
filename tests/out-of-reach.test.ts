@@ -477,6 +477,15 @@ describe("in the page", () => {
     expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
   });
 
+  test("an element of the page can have a property with the name of that of a slot", () => {
+    const upper = modal(undefined, 700);
+    add("x-list", upper, { assignedElements: ["one", "two"] }, 700);
+    const panel = add("div", upper, {}, 50);
+    const lower = add("button", modal(undefined, 700), {}, 700);
+    env.document.activeElement = env.document.body;
+    expect([hover(panel), hover(lower)]).toEqual([DONE, BEHIND]);
+  });
+
   test("where the pointer reaches two dialogs, as in WebKit at times, neither is refused", () => {
     const outside = add("button");
     const upper = modal(undefined, 700);

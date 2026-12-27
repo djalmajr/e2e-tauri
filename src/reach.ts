@@ -178,7 +178,8 @@ export const REACH_SOURCE = `
   function someOf(modal, limit) {
     var out = [modal];
     for (var i = 0; i < out.length; i++) {
-      var shown = out[i].assignedElements ? out[i].assignedElements() : [];
+      // An element of the page can have a property of that name.
+      var shown = out[i].tagName === 'SLOT' && out[i].assignedElements ? out[i].assignedElements() : [];
       [shown, out[i].children, out[i].shadowRoot ? out[i].shadowRoot.children : []].forEach(function (els) {
         for (var j = 0; j < els.length && out.length <= limit; j++) out.push(els[j]);
       });
