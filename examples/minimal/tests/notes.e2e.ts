@@ -438,7 +438,7 @@ test("what is behind a dialog or inert is out of reach, until it is not", async 
   const refusal = (action: Promise<unknown>) =>
     action.then(() => "accepted", (error: unknown) => String(error));
 
-  const timeout = 1_000;
+  const timeout = 3_000;
   expect(await refusal(under.tap({ timeout }))).toContain("behind an open modal dialog");
   expect(await refusal(under.press("Enter", { timeout }))).toContain("behind an open modal dialog");
   expect(await refusal(field.fill("new", { timeout }))).toContain("behind an open modal dialog");

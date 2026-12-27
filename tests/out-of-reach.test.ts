@@ -402,6 +402,13 @@ describe("the engine", () => {
     expect((await failure(page.perform(undefined, 300))).code).toBe("ACTION_MAY_HAVE_COMMITTED");
   });
 
+  test("a question after a wait has only what is left of the time", async () => {
+    const page = await pageThatAnswers(...Array(25).fill(INERT), "silence");
+    const started = performance.now();
+    expect((await failure(page.perform(undefined, 2_000))).code).toBe("ACTION_MAY_HAVE_COMMITTED");
+    expect(performance.now() - started).toBeLessThan(2_700);
+  });
+
   test("asks nothing more once the test is cancelled", async () => {
     const page = await pageThatAnswers(INERT);
     page.cancelOn(2);
