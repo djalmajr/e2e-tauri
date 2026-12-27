@@ -16,6 +16,7 @@ surfaces:
   - action:focus
   - action:hover
   - action:scrollIntoView
+  - action:selectOption
   - action:swipe
   - action:tap at a point
   - action:doubleTap at a point

@@ -27,6 +27,10 @@ import { tauri } from "../src/index.ts";
  * `states.empty` on a password field each fail here.
  */
 
+/** Nothing was done: the engine asks again until its time is over. */
+const DISABLED = { ok: true, unreachable: "is disabled" };
+const OWNER_DISABLED = { ok: true, unreachable: "gets its keys from an element that is disabled" };
+
 let env: FakeDomEnv;
 
 beforeEach(() => {
@@ -967,13 +971,13 @@ describe("pointer position (executed in-page source)", () => {
     expect(btn.scrollIntoViewCalls).toEqual([]);
   });
 
-  test("a disabled element is refused before any scroll", () => {
+  test("a disabled element is waited for before any scroll", () => {
     const btn = new FakeEl("button", env.log, { disabled: true }).stamp("n1");
     env.document.body.append(btn);
     const result = evalInFakeDom<Record<string, unknown>>(
       performScript({ refId: "n1", action: { kind: "tap" } }),
     );
-    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(result).toEqual(DISABLED);
     expect(btn.scrollIntoViewCalls).toEqual([]);
   });
 
@@ -1038,7 +1042,7 @@ describe("pointer position (executed in-page source)", () => {
       field.stamp("n1");
       // What is only said to be disabled still takes the focus, in a browser too.
       const refused = name.startsWith("aria") ? ACTIONS.filter(({ kind }) => kind !== "focus" && kind !== "clear") : ACTIONS;
-      for (const action of refused) expect(send(action)).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
+      for (const action of refused) expect(send(action)).toEqual(DISABLED);
       expect(field.value).toBe("old");
       expect(field.dispatched).toHaveLength(0);
       expect(env.document.activeElement).not.toBe(field);
@@ -1088,7 +1092,7 @@ describe("pointer position (executed in-page source)", () => {
       const said = env.document.body.append(el("div", { role: "button", "aria-disabled": "true" }));
       for (const around of [button, label, said]) {
         const text = around.append(el("span")).stamp("n1");
-        for (const kind of ["tap", "doubleTap", "secondaryTap"]) expect(send({ kind })).toMatchObject({ __e2eError: "NOT_ACTIONABLE", message: "node n1 is disabled" });
+        for (const kind of ["tap", "doubleTap", "secondaryTap"]) expect(send({ kind })).toEqual(DISABLED);
         expect(send({ kind: "hover" })).toEqual({ ok: true });
         expect(text.dispatched.map((e) => e.type)).not.toContain("mousedown");
         text.stamp("gone");
@@ -1112,14 +1116,14 @@ describe("pointer position (executed in-page source)", () => {
       }
       // In a disabled button, nothing does.
       env.document.body.append(el("button", {}, true)).append(el("span", { tabindex: "0" })).stamp("n1");
-      expect(send({ kind: "tap" })).toMatchObject({ message: "node n1 is disabled" });
+      expect(send({ kind: "tap" })).toEqual(DISABLED);
     });
 
     test("the text that a component shows in its disabled button takes no tap", () => {
       const component = env.document.body.append(el("my-button"));
       const slot = component.appendToShadow(el("button", {}, true)).append(el("slot"));
       Object.assign(component.append(el("span")).stamp("n1"), { assignedSlot: slot });
-      expect(send({ kind: "tap" })).toMatchObject({ message: "node n1 is disabled" });
+      expect(send({ kind: "tap" })).toEqual(DISABLED);
     });
 
     test("a form is read when one of its fields has the name of a method", () => {
@@ -1148,13 +1152,13 @@ describe("pointer position (executed in-page source)", () => {
       expect(env.document.activeElement).not.toBe(after);
       before.stamp("gone");
       button.stamp("n1");
-      expect(send({ kind: "focus" })).toMatchObject({ message: "node n1 is disabled" });
+      expect(send({ kind: "focus" })).toEqual(DISABLED);
     });
 
     test("an option whose owner is in a disabled fieldset takes no key", () => {
       const owner = env.document.body.append(el("fieldset", {}, true)).append(el("input", { "aria-activedescendant": "row" }));
       env.document.body.append(el("li", { id: "row", role: "option" })).stamp("n1");
-      expect(send({ kind: "press", key: "Enter" })).toMatchObject({ message: expect.stringContaining("is disabled") });
+      expect(send({ kind: "press", key: "Enter" })).toEqual(OWNER_DISABLED);
       expect(owner.dispatched).toHaveLength(0);
     });
   });
@@ -2937,8 +2941,8 @@ describe("press on an aria-activedescendant option reaches its focusable owner",
   test("an option of a disabled owner is refused, as the owner itself is", () => {
     const { input, option } = paletteScene();
     input.setAttribute("aria-disabled", "true");
-    expect(pressOn(option, "Enter")).toMatchObject({ __e2eError: "NOT_ACTIONABLE", message: expect.stringContaining("is disabled") });
-    expect(pressOn(input.stamp("n1"), "Enter")).toMatchObject({ __e2eError: "NOT_ACTIONABLE", message: expect.stringContaining("is disabled") });
+    expect(pressOn(option, "Enter")).toEqual(OWNER_DISABLED);
+    expect(pressOn(input.stamp("n1"), "Enter")).toEqual(DISABLED);
     expect([...input.dispatched, ...option.dispatched]).toHaveLength(0);
     expect(env.document.activeElement).not.toBe(input);
 
@@ -3051,5 +3055,205 @@ describe("press on an aria-activedescendant option reaches its focusable owner",
     expect(seen).toBe(1);
     expect(input.dispatched).toHaveLength(0);
     expect(env.document.activeElement).toBe(option);
+  });
+});
+
+describe("a field with a picker", () => {
+  /** What the field of a browser makes of a text. */
+  const TAKES: Record<string, (text: string) => string> = {
+    date: (text) => (/^\d{4}-\d\d-\d\d$/.test(text) ? text : ""),
+    time: (text) => (/^[01]\d:\d\d$/.test(text) ? text : ""),
+    "datetime-local": (text) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(text) ? text : ""),
+    month: (text) => (/^\d{4}-\d\d$/.test(text) ? text : ""),
+    week: (text) => (/^\d{4}-W\d\d$/.test(text) ? text : ""),
+    color: (text) => (/^#[\da-f]{6}$/i.test(text) ? text.toLowerCase() : "#000000"),
+    range: (text) => (/^\d+$/.test(text) ? String(Math.min(100, Number(text))) : "50"),
+  };
+  function picker(type: string, value: string): FakeEl {
+    const el = env.document.body.append(new FakeEl("input", env.log, { attrs: { type } })).stamp("n1");
+    let now = value;
+    Object.defineProperty(el, "value", { get: () => now, set: (text: string) => (now = TAKES[type]!(text)) });
+    return el;
+  }
+  const send = (action: object) => evalInFakeDom<Record<string, unknown>>(performScript({ refId: "n1", action: action as never }));
+  const fill = (value: string) => send({ kind: "fill", value });
+  const type = (text: string) => send({ kind: "keyboard-type", text });
+  const heard = (el: FakeEl) => el.dispatched.map((event) => event.type);
+
+  test.each([
+    ["date", "", "2026-12-27"],
+    ["time", "", "10:30"],
+    ["datetime-local", "", "2026-12-27T10:30"],
+    ["month", "", "2026-12"],
+    ["week", "", "2026-W52"],
+    ["color", "#000000", "#FF0000"],
+    ["range", "50", "70"],
+  ])("%s takes the whole text at once, with one input and one change", (kind, before, text) => {
+    for (const how of ["fill", "type"]) {
+      const el = picker(kind, before);
+      const values: string[] = [];
+      for (const name of ["input", "change"]) el.addEventListener(name, () => values.push(el.value));
+      if (how === "type") el.focus();
+      expect(how === "type" ? type(text) : fill(text)).toEqual({ ok: true });
+      expect(values).toEqual([text.toLowerCase(), text.toLowerCase()].map((value) => (kind === "color" ? value : text)));
+      expect(heard(el)).toEqual(["input", "change"]);
+      expect(env.document.activeElement).toBe(el);
+      // Nothing more when the focus leaves.
+      env.document.body.append(new FakeEl("button", env.log)).focus();
+      expect(heard(el)).toEqual(["input", "change"]);
+      el.stamp("gone");
+    }
+  });
+
+  test.each([
+    ["date", "2026-01-02", "27/12/2026", ""],
+    ["color", "#00ff00", "nope", "#000000"],
+    ["range", "30", "700", "100"],
+  ])("%s keeps its value, in silence, when it does not take the text", (kind, before, text, taken) => {
+    const el = picker(kind, before);
+    el.focus();
+    for (const answer of [fill(text), type(text)]) {
+      expect(answer).toMatchObject({ __e2eError: "UNSUPPORTED_CAPABILITY" });
+      expect(answer.message).toMatch(/^(fill|keyboard\.type): /);
+      expect(answer.message).toContain(`does not take ${JSON.stringify(text)}: its value would be ${JSON.stringify(taken)}`);
+    }
+    expect([el.value, heard(el)]).toEqual([before, []]);
+  });
+
+  test.each([{ kind: "fill", value: "" }, { kind: "clear" }])("%p empties a date once, and is refused by a range", (action) => {
+    const date = picker("date", "2026-01-02");
+    expect([send(action), send(action), date.value, heard(date)]).toEqual([{ ok: true }, { ok: true }, "", ["input", "change"]]);
+    date.stamp("gone");
+    const range = picker("range", "30");
+    expect(send(action)).toMatchObject({ __e2eError: "UNSUPPORTED_CAPABILITY", message: expect.stringContaining('its value would be "50"') });
+    expect([range.value, heard(range)]).toEqual(["30", []]);
+  });
+});
+
+describe("ControlOrMeta", () => {
+  test.each([
+    ["MacIntel", "metaKey", "ctrlKey"],
+    ["Win32", "ctrlKey", "metaKey"],
+    ["Linux x86_64", "ctrlKey", "metaKey"],
+  ] as const)("is the key of the computer of the page (%s)", (platform, held, free) => {
+    const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform } });
+    try {
+      const input = textInput("hello", 2);
+      input.handlers = { keydown: (event) => event.key === "k" && event.preventDefault() };
+      expect(pressOn(input, "ControlOrMeta+k")).toEqual({ ok: true });
+      expect(input.dispatched[0]).toMatchObject({ key: "k", [held]: true, [free]: false });
+      expect(pressOn(input, "ControlOrMeta+a")).toEqual({ ok: true });
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5]);
+    } finally {
+      if (real) Object.defineProperty(globalThis, "navigator", real);
+    }
+  });
+});
+
+describe("selectOption", () => {
+  type Option = FakeEl & { selected: boolean; label: string };
+  function select(labels: readonly string[], chosen: readonly number[] = [0], parent = env.document.body): { el: FakeEl; options: Option[]; values: () => string[] } {
+    const el = parent.append(new FakeEl("select", env.log)).stamp("n1");
+    const options = labels.map((label, index) =>
+      Object.assign(el.append(new FakeEl("option", env.log, { value: `v${index}` })), { label, index, selected: chosen.includes(index) }));
+    Object.assign(el, { options });
+    Object.defineProperty(el, "selectedIndex", { set: (at: number) => options.forEach((option, index) => (option.selected = index === at)) });
+    return { el, options, values: () => options.filter((option) => option.selected).map((option) => option.value) };
+  }
+  const choose = (value: unknown) =>
+    evalInFakeDom<Record<string, unknown>>(performScript({ refId: "n1", action: { kind: "selectOption", value } as never }));
+  const heard = (el: FakeEl) => el.dispatched.map((event) => event.type);
+
+  test.each([["Green"], ["  Green\n"], [{ label: "Green" }], [{ value: "v1" }], [{ index: 1 }]])("chooses %j, with the focus, one input and one change", (wanted) => {
+    const { el, values } = select(["Red", " Green", "Blue"]);
+    const seen: string[][] = [];
+    for (const name of ["input", "change"]) el.addEventListener(name, () => seen.push(values()));
+    expect(choose(wanted)).toEqual({ ok: true });
+    expect([heard(el), seen]).toEqual([["input", "change"], [["v1"], ["v1"]]]);
+    expect(env.document.activeElement).toBe(el);
+  });
+
+  test("a text is a label, and not a value", () => {
+    const { el, values } = select(["Red", "Green"]);
+    expect(choose("v1")).toEqual({ ok: true, unreachable: 'has no option "v1"' });
+    expect(choose({ index: 2 })).toEqual({ ok: true, unreachable: 'has no option {"index":2}' });
+    expect([values(), heard(el), env.document.activeElement]).toEqual([["v0"], [], null]);
+  });
+
+  test("one that was chosen already is no change", () => {
+    const { el, options } = select(["Red", "Green"], [1]);
+    options[1]!.disabled = true;
+    expect(choose("Green")).toEqual({ ok: true });
+    expect([heard(el), env.document.activeElement]).toEqual([[], el]);
+  });
+
+  test("a disabled one, or in a disabled group, is waited for by its name", () => {
+    const { el, options, values } = select(["Red", "Green", "Blue"]);
+    options[1]!.disabled = true;
+    const group = new FakeEl("optgroup", env.log, { disabled: true });
+    options[2]!.parentElement = group;
+    for (const name of ["Green", "Blue"]) {
+      expect(choose(name)).toEqual({ ok: true, unreachable: `has an option "${name}" that is disabled` });
+    }
+    expect([values(), heard(el), env.document.activeElement]).toEqual([["v0"], [], null]);
+    options[1]!.disabled = false;
+    expect([choose("Green"), values()]).toEqual([{ ok: true }, ["v1"]]);
+  });
+
+  test("of two with one label, it is the one that can be chosen", () => {
+    const { options, values } = select(["Red", "Green", "Green"]);
+    options[1]!.disabled = true;
+    expect([choose("Green"), values()]).toEqual([{ ok: true }, ["v2"]]);
+  });
+
+  test("of several that are chosen, it ends as the only one", () => {
+    const { el, values } = select(["Red", "Green", "Blue"], [0, 1]);
+    expect([choose("Green"), values(), heard(el)]).toEqual([{ ok: true }, ["v1"], ["input", "change"]]);
+    expect([choose("Green"), heard(el).length]).toEqual([{ ok: true }, 2]);
+  });
+
+  test("options written again as it gets the focus are looked for again", () => {
+    const { el, values } = select(["Red", "Green"]);
+    el.addEventListener("focus", () => {
+      el.stamp("gone");
+      const again = select(["Green", "Red"], [1]);
+      Object.assign(el, { options: again.options });
+      again.el.stamp("gone");
+      el.stamp("n1");
+    });
+    expect(choose("Green")).toEqual({ ok: true, unreachable: "changed its options as it got the focus" });
+    expect([values(), heard(el)]).toEqual([["v0"], []]);
+  });
+
+  test("a disabled select is waited for, and what is no select is refused", () => {
+    const { el } = select(["Red", "Green"]);
+    el.disabled = true;
+    expect(choose("Green")).toEqual(DISABLED);
+    el.disabled = false;
+    el.inert = true;
+    expect(choose("Green")).toEqual({ ok: true, unreachable: "is inside an inert subtree" });
+    expect(heard(el)).toEqual([]);
+    el.stamp("gone");
+    env.document.body.append(new FakeEl("input", env.log)).stamp("n1");
+    expect(choose("Green")).toMatchObject({ __e2eError: "UNSUPPORTED_CAPABILITY", message: expect.stringContaining("not a <select>") });
+  });
+
+  test("a tap on an option is refused, and names selectOption", () => {
+    const { el, options, values } = select(["Red", "Green"]);
+    el.stamp("gone");
+    options[1]!.stamp("n1");
+    for (const kind of ["tap", "doubleTap"] as const) {
+      const refused = { __e2eError: "UNSUPPORTED_CAPABILITY", message: expect.stringContaining("selectOption") };
+      expect(evalInFakeDom<object>(performScript({ refId: "n1", action: { kind } }))).toMatchObject(refused);
+      expect(evalInFakeDom<object>(performScript({ refId: "root", action: { kind }, point: { x: 5, y: 5 } }))).toMatchObject(refused);
+    }
+    expect([options[1]!.dispatched, values()]).toEqual([[], ["v0"]]);
+    expect(evalInFakeDom<object>(performScript({ refId: "n1", action: { kind: "hover" } }))).toEqual({ ok: true });
+  });
+
+  test("the engine declares it", () => {
+    const engine = tauri({ mode: "attach", bridgePort: 9999, expectedTitle: "x", ready: "true" });
+    expect(engine.actions).toContain("selectOption");
   });
 });

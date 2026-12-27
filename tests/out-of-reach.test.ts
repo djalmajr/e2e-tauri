@@ -21,6 +21,8 @@ import {
 const INERT = { ok: true, unreachable: "is inside an inert subtree" };
 const BEHIND = { ok: true, unreachable: "is behind an open modal dialog" };
 const FULL = { ok: true, unreachable: "is behind an element in fullscreen" };
+const DISABLED = { ok: true, unreachable: "is disabled" };
+const READ_ONLY = { ok: true, unreachable: "is read-only" };
 const DONE = { ok: true };
 
 type Answer = Record<string, unknown>;
@@ -561,13 +563,23 @@ describe("in the page", () => {
     expect(both).toBeLessThan(120);
   });
 
-  test("a disabled element is refused at once, also behind a dialog", () => {
+  test("a disabled element says so, also behind a dialog, and gets nothing", () => {
     modal();
     const el = add("input", undefined, { disabled: true });
     for (const kind of ["tap", "doubleTap", "secondaryTap", "fill", "clear", "press", "focus"]) {
-      expect([kind, act(el, { kind, key: "x", value: "new" }).__e2eError]).toEqual([kind, "NOT_ACTIONABLE"]);
+      expect([kind, act(el, { kind, key: "x", value: "new" })]).toEqual([kind, DISABLED]);
     }
     expect(env.log).toEqual([]);
+  });
+
+  test("a read-only field says so to fill and clear, and gets nothing", () => {
+    for (const tag of ["input", "textarea"]) {
+      const el = add(tag, undefined, { readOnly: true, value: "old" });
+      for (const kind of ["fill", "clear"]) expect([kind, act(el, { kind, value: "new" })]).toEqual([kind, READ_ONLY]);
+      expect([el.value, el.dispatched, el.focusCalls]).toEqual(["old", [], []]);
+      // It takes the focus and a tap all the same.
+      expect([focus(el), act(el, { kind: "tap" })]).toEqual([DONE, DONE]);
+    }
   });
 
   test("scrolling, a tap at a point and the keys without an element do not ask", () => {
@@ -693,6 +705,52 @@ describe("the engine", () => {
         message: "tap: node n1 is behind an element in fullscreen",
       });
       expect(button.clickCount).toBe(1);
+    } finally {
+      env.restore();
+    }
+  });
+
+  test("an action waits for a control that is disabled or read-only for a moment", async () => {
+    const env = installFakeDom();
+    try {
+      const add = (tag: string, extra: Extra = {}) => env.document.body.append(Object.assign(new FakeEl(tag, env.log), extra));
+      const owner = add("input");
+      owner.setAttribute("aria-activedescendant", "row");
+      const row = add("li");
+      row.setAttribute("id", "row");
+      row.setAttribute("role", "option");
+      const [button, field, fixed] = [add("button"), add("input"), add("input", { value: "old" })];
+      let asked = 0;
+      let free = () => {};
+      const server = serveFakePage((script) => {
+        if (script.includes('"refId":"n1"') && ++asked === 3) free();
+        return undefined;
+      });
+      opened.push(() => server.stop(true));
+      const engine = tauri({ mode: "attach", bridgePort: server.port!, expectedTitle: "Sample App (e2e)", ready: "true" });
+      const signal = new AbortController().signal;
+      await engine.init!({ signal, log: () => {} } as never);
+      const act = (action: Extra, timeoutMs: number) =>
+        failure(Promise.resolve(engine.perform!({ id: "n1", revision: "" }, action as never, { timeoutMs, signal } as never)));
+      for (const [el, locked, how, action, why, isDone] of [
+        [button, button, "disabled", { kind: "tap" }, "is disabled", () => button.clickCount === 1],
+        [field, field, "disabled", { kind: "fill", value: "new" }, "is disabled", () => field.value === "new"],
+        [fixed, fixed, "readOnly", { kind: "fill", value: "new" }, "is read-only", () => fixed.value === "new"],
+        [fixed, fixed, "readOnly", { kind: "clear" }, "is read-only", () => fixed.value === ""],
+        [row, owner, "disabled", { kind: "press", key: "x" }, "gets its keys from an element that is disabled", () => owner.value === "x"],
+      ] as const) {
+        el.stamp("n1");
+        const lock = (isLocked: boolean) => Object.assign(locked, { [how]: isLocked });
+        lock(true);
+        free = () => {};
+        expect(await act(action, 400)).toEqual({ code: "NOT_ACTIONABLE", message: `${action.kind}: node n1 ${why}` });
+        expect([action.kind, isDone()]).toEqual([action.kind, false]);
+        asked = 0;
+        free = () => lock(false);
+        expect(await act(action, 5_000)).toMatchObject({ code: "no failure" });
+        expect([action.kind, asked, isDone()]).toEqual([action.kind, 3, true]);
+        el.stamp("gone");
+      }
     } finally {
       env.restore();
     }

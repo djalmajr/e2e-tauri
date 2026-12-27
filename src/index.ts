@@ -1057,6 +1057,7 @@ export function tauri(
       "focus",
       "hover",
       "scrollIntoView",
+      "selectOption",
       "swipe",
     ],
     async perform(ref, action: LocatorAction, context) {
