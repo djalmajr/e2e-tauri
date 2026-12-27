@@ -731,14 +731,15 @@ export function tauri(
         // one that is cut short could not say that nothing was done.
         const answerMs = Date.now() - asked;
         const left = reach.deadline - Date.now() - Math.max(REACH_MS, 2 * answerMs);
-        if (left <= 0) {
+        if (left > 0) await cancellable(bounds.signal, () => sleep(Math.min(REACH_MS, left)));
+        // The sleep of a busy computer can end when the time is over.
+        if (left <= 0 || reach.deadline - Date.now() <= answerMs) {
           throw new EngineError(
             "NOT_ACTIONABLE",
             `${payload.action.kind}: node ${ref.id} ${unreachable}`,
             { retryable: false },
           );
         }
-        await cancellable(bounds.signal, () => sleep(Math.min(REACH_MS, left)));
         budget = leftOf(bounds);
         continue;
       }

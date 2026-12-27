@@ -19,8 +19,9 @@ import { REACH_SOURCE } from "./reach.ts";
  * so a pane holding only a frame never reads as an empty success.
  *
  * With `onlyReachable`, for the screen of an agent, it leaves out what is
- * `inert` or behind the modal dialog on top of its document, and still looks
- * inside for that dialog. A name keeps the text of what is left out.
+ * `inert`, or behind the modal dialog on top of its document or what is in
+ * fullscreen there, and still looks inside for these, also in what is
+ * `aria-hidden`. A name keeps the text of what is left out.
  *
  * The reader is a self-contained string: no imports, no template literals
  * or `${}` inside (it lives in a template literal here).
@@ -131,15 +132,24 @@ export const READER_SOURCE = `(function (opts) {
   var everything = opts.onlyReachable ? collectAll() : [];
   var modals = everything.filter(isModal);
   var hasInert = everything.some(function (el) { return el.inert === true; });
-  // The dialog on top of the document being read.
-  var modalOnTop = null;
-  // The element alone: the dialog on top can be inside it.
+  // What is over the document being read: the dialog on top, or fullscreen.
+  var cover = null;
+  // The element alone: what is over the rest can be inside it.
   function isLeftOut(el) {
-    return (hasInert && hasInertSelfOrAncestor(el)) || (!!modalOnTop && isBehind(el, modalOnTop));
+    return (hasInert && hasInertSelfOrAncestor(el)) || (!!cover && (isCovered(el, cover) || isStillHidden(el)));
+  }
+  // Whether an aria-hidden that has what is over the page in it comes before that.
+  function isStillHidden(el) {
+    var hidden = false;
+    walkSelfAndAncestors(el, function (cur) {
+      if (cover.modals.indexOf(cur) >= 0 || cur === cover.full || docOf(cur) !== docOf(el)) return true;
+      return (hidden = cur.getAttribute('aria-hidden') === 'true' && isAroundCover(cur, cover));
+    });
+    return hidden;
   }
   // Whether nothing in an element is for this read.
   function isAllLeftOut(el) {
-    return isLeftOut(el) && !(modalOnTop && walkSelfAndAncestors(modalOnTop, function (around) { return around === el; }));
+    return isLeftOut(el) && !(cover && isAroundCover(el, cover));
   }
   // What this read found, for the text of the nodes a locator matches. The
   // root of the tree is the window, which shows the page.
@@ -159,6 +169,10 @@ export const READER_SOURCE = `(function (opts) {
       return view && typeof view.getComputedStyle === 'function' ? view.getComputedStyle(el) : getComputedStyle(el);
     } catch (e) { return null; }
   }
+  // An aria-hidden around what is over the page, or on it, does not hide that.
+  function isHiddenHere(el, doc) {
+    return isHidden(el, doc) && (isNotDrawn(el, doc) || !cover || !isAroundCover(el, cover));
+  }
   // The element alone: a child can be visible inside it.
   function isInvisible(el, doc) {
     var st = styleOf(el, doc);
@@ -166,8 +180,11 @@ export const READER_SOURCE = `(function (opts) {
   }
   // The element and everything in it.
   function isHidden(el, doc) {
-    if (el.hidden) return true;
     if (el.getAttribute('aria-hidden') === 'true') return true;
+    return isNotDrawn(el, doc);
+  }
+  function isNotDrawn(el, doc) {
+    if (el.hidden) return true;
     var st = styleOf(el, doc);
     return !!st && st.display === 'none';
   }
@@ -465,7 +482,7 @@ export const READER_SOURCE = `(function (opts) {
     var tag = child.tagName;
     if (!tag || SKIP[tag]) return;
     if (tag === 'INPUT' && (child.getAttribute('type') || '').toLowerCase() === 'hidden') return;
-    if (isHidden(child, doc)) return;
+    if (isHiddenHere(child, doc)) return;
     var around = faded;
     faded = isTransparent(child, doc) || (around && !isInTopLayer(child));
     visitShown(child, into, depth, doc, box, frameDepth);
@@ -563,12 +580,14 @@ export const READER_SOURCE = `(function (opts) {
   // of what the body holds.
   function visitPage(doc, into, depth, box, frameDepth) {
     var html = doc.documentElement;
-    if (!html || isHidden(html, doc)) return;
-    faded = isTransparent(html, doc);
-    var outside = modalOnTop;
-    modalOnTop = topModalOf(doc, modals);
-    visit(doc.body || html, into, depth - 1, doc, box, frameDepth);
-    modalOnTop = outside;
+    if (!html) return;
+    var outside = cover;
+    cover = opts.onlyReachable ? coverOf(doc, modals) : null;
+    if (!isHiddenHere(html, doc)) {
+      faded = isTransparent(html, doc);
+      visit(doc.body || html, into, depth - 1, doc, box, frameDepth);
+    }
+    cover = outside;
   }
   var roots = [];
   visitPage(document, roots, 0, { x: 0, y: 0, scaleX: 1, scaleY: 1 }, 0);
@@ -639,7 +658,7 @@ export function renderedTextScript(ids: readonly string[]): string {
 })(${JSON.stringify(ids)})`;
 }
 
-/** `onlyReachable` leaves out what is `inert` or behind a modal dialog. */
+/** `onlyReachable` leaves out what is `inert`, or behind a modal dialog or fullscreen. */
 export function readerScript(nodeCap: number, onlyReachable = false): string {
   return `${READER_SOURCE}(${JSON.stringify({ nodeCap, onlyReachable })})`;
 }

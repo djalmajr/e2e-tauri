@@ -304,6 +304,7 @@ interface FakeShadowRoot {
   readonly host: FakeEl;
   readonly children: FakeEl[];
   activeElement: FakeEl | null;
+  fullscreenElement?: FakeEl | null;
 }
 
 const INPUT_TYPES = new Set(
@@ -351,6 +352,10 @@ export class FakeEl {
   padding = 0;
   /** A dialog opened with `showModal()`. */
   modal = false;
+  /** In fullscreen: see `enterFullscreen`. */
+  fullscreen = false;
+  /** Whether the pointer can touch it, also for what is in it that says nothing. */
+  pointerEvents: "auto" | "none" | undefined;
   /** An element opened with `showPopover()`. */
   popoverOpen = false;
   /** The boxes of an element broken over several lines; one box by default. */
@@ -659,6 +664,7 @@ export class FakeEl {
   matches(selector: string): boolean {
     if (selector === ":modal") return this.modal;
     if (selector === ":popover-open") return this.popoverOpen;
+    if (selector === ":fullscreen") return this.fullscreen;
     if (selector !== ":disabled") throw new Error(`not modeled: ${selector}`);
     return this.disabled || this.closest("fieldset")?.disabled === true;
   }
@@ -730,6 +736,19 @@ export class FakeEl {
     return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
   }
 
+  /** Each root names what is in fullscreen, or the host around it, and so does the page of a frame. */
+  enterFullscreen(): void {
+    this.fullscreen = true;
+    let holder: FakeEl = this;
+    for (let root = this.#root(); root; root = holder.#root()) {
+      root.fullscreenElement = holder;
+      holder = root.host;
+    }
+    Object.assign(this.ownerDocument!, { fullscreenElement: holder });
+    const frame = (this.ownerDocument!.defaultView as FakeWindowLike).frameElement as FakeEl | null;
+    frame?.enterFullscreen();
+  }
+
   #root(): FakeShadowRoot | null {
     let top: FakeEl = this;
     while (top.parentElement) top = top.parentElement;
@@ -790,15 +809,16 @@ function elementFromPoint(doc: FakeDocumentLike, x: number, y: number): FakeEl |
   const { innerWidth, innerHeight } = doc.defaultView as FakeWindowLike;
   if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
   let hit: FakeEl | null = null;
-  const visit = (el: FakeEl) => {
-    const inside = el
+  const visit = (el: FakeEl, around: string) => {
+    const pointer = el.pointerEvents ?? around;
+    const inside = pointer !== "none" && el
       .getClientRects()
       .some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
     if (inside) hit = el;
-    el.children.forEach(visit);
-    el.shadowRoot?.children.forEach(visit);
+    el.children.forEach((child) => visit(child, pointer));
+    el.shadowRoot?.children.forEach((child) => visit(child, pointer));
   };
-  visit(doc.documentElement);
+  visit(doc.documentElement, "auto");
   return hit;
 }
 
