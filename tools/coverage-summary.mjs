@@ -3,7 +3,7 @@
 //
 //   node tools/coverage-summary.mjs <file>
 import { spawnSync } from "node:child_process";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const file = process.argv[2];
@@ -22,8 +22,9 @@ if (!whole && status !== 3) {
   process.exit(status ?? 1);
 }
 
+const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8"));
 const day = new Date().toISOString().slice(0, 10);
-const page = `# What the tests use
+const page = `# What the tests use in ${version}
 
 Written by \`node tools/coverage-summary.mjs\` on ${day}. [How to read it](https://github.com/djalmajr/e2e-tauri/blob/main/docs/ux/coverage/README.md).
 ${whole ? "" : "\n**Not complete:** the report below says what is not measured. Do not compare it with another one.\n"}
