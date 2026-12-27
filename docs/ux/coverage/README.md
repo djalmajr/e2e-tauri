@@ -39,4 +39,4 @@ node tools/coverage/coverage.mjs run
 node tools/coverage/coverage.mjs report --missing
 ```
 
-`tools/coverage` comes from the `ux-flows` skill of [djalmajr/skills](https://github.com/djalmajr/skills), at the commit in `tools/coverage/SKILL_VERSION`. To update it, copy the scripts and the template `report-surface.mjs` again, and change the commit. Do not edit them here.
+`tools/coverage` comes from the `qa-workflow` skill of [djalmajr/skills](https://github.com/djalmajr/skills), at the commit in `tools/coverage/SKILL_VERSION`. To update it, copy the scripts and the template `report-surface.mjs` again, and change the commit. Do not edit them here.
