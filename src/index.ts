@@ -616,9 +616,10 @@ export function tauri(
     }
   };
 
-  const readSnapshot = async (bounds: Bounds): Promise<SnapshotInternal> => {
+  /** `onlyReachable` is for an agent. A test also finds what is behind a dialog. */
+  const readSnapshot = async (bounds: Bounds, onlyReachable = false): Promise<SnapshotInternal> => {
     await settleEntryTransitions(bounds);
-    const data = await readPage(readerScript(resolved.nodeCap), bounds);
+    const data = await readPage(readerScript(resolved.nodeCap, onlyReachable), bounds);
     const payload = parseReaderPayload(data);
     const root: SemanticNode = {
       ref: { id: "root", revision: "" },
@@ -976,13 +977,13 @@ export function tauri(
     },
     async observe(context, observeOptions) {
       const bounds = boundsOf(context);
-      let snapshot = toSnapshot(await readSnapshot(bounds));
+      let snapshot = toSnapshot(await readSnapshot(bounds, true));
       if (observeOptions?.pixels !== true) return snapshot;
       let taken = await takeScreenshot(bounds);
       // The CLI takes fewer hidden fields than the tree has for a picture that
       // may show one. A field can also have left between the two.
       for (let tries = 1; tries < SAFE_TRIES && taken.hidden < secureNodes(snapshot.root); tries++) {
-        snapshot = toSnapshot(await readSnapshot(bounds));
+        snapshot = toSnapshot(await readSnapshot(bounds, true));
         taken = await takeScreenshot(bounds);
       }
       const { hidden, png } = taken;

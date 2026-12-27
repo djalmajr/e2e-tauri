@@ -1,5 +1,6 @@
 import type { SemanticNode } from "e2e/engine";
 import { FRAME_BOX_SOURCE } from "./frame-box.ts";
+import { REACH_SOURCE } from "./reach.ts";
 
 /**
  * Minimal in-page semantic reader. Runs inside the Tauri webview through one `execute_js`:
@@ -16,6 +17,10 @@ import { FRAME_BOX_SOURCE } from "./frame-box.ts";
  * while a cross-origin or sandboxed frame whose document is not
  * accessible carries the text marker `(frame content not readable)`
  * so a pane holding only a frame never reads as an empty success.
+ *
+ * With `onlyReachable`, for the screen of an agent, it leaves out what is
+ * `inert` or behind the modal dialog on top of its document, and still looks
+ * inside for that dialog. A name keeps the text of what is left out.
  *
  * The reader is a self-contained string: no imports, no template literals
  * or `${}` inside (it lives in a template literal here).
@@ -120,7 +125,22 @@ export const READER_SOURCE = `(function (opts) {
   var SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, HEAD: 1, NOSCRIPT: 1, SVG: 1, MATH: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1, OBJECT: 1, EMBED: 1, LINK: 1, META: 1, TITLE: 1, BR: 1, WBR: 1 };
   function norm(s) { return String(s == null ? '' : s).replace(/[ \\t\\r\\n\\u00a0]+/g, ' ').trim(); }
   function cut(s, n) { return s.length > n ? s.slice(0, n) : s; }
-  ${ENTRY_ANIM_HELPER}${FRAME_BOX_SOURCE}
+  ${ENTRY_ANIM_HELPER}${FRAME_BOX_SOURCE}${REACH_SOURCE}
+  // One look at the page, so that one with no modal dialog and nothing inert
+  // asks nothing of each element.
+  var everything = opts.onlyReachable ? collectAll() : [];
+  var modals = everything.filter(isModal);
+  var hasInert = everything.some(function (el) { return el.inert === true; });
+  // The dialog on top of the document being read.
+  var modalOnTop = null;
+  // The element alone: the dialog on top can be inside it.
+  function isLeftOut(el) {
+    return (hasInert && hasInertSelfOrAncestor(el)) || (!!modalOnTop && isBehind(el, modalOnTop));
+  }
+  // Whether nothing in an element is for this read.
+  function isAllLeftOut(el) {
+    return isLeftOut(el) && !(modalOnTop && walkSelfAndAncestors(modalOnTop, function (around) { return around === el; }));
+  }
   // What this read found, for the text of the nodes a locator matches. The
   // root of the tree is the window, which shows the page.
   var found = g.__e2eTauriFound = { root: document.documentElement };
@@ -431,8 +451,8 @@ export const READER_SOURCE = `(function (opts) {
     return out;
   }
   function buildInto(el, into, depth, doc, box, frameDepth) {
-    // Leaving out what nobody sees does not make the read incomplete.
-    if (depth > 48) { truncated = truncated || !faded; return; }
+    // Leaving out what nobody sees or reaches does not make the read incomplete.
+    if (depth > 48) { truncated = truncated || !(faded || isAllLeftOut(el)); return; }
     var kids = childElements(el);
     for (var i = 0; i < kids.length; i++) {
       if (truncated && count >= cap) return;
@@ -453,8 +473,8 @@ export const READER_SOURCE = `(function (opts) {
   }
   function visitShown(child, into, depth, doc, box, frameDepth) {
     var tag = child.tagName;
-    if (faded || isInvisible(child, doc)) {
-      // Its children, not the document of a frame: nothing there can be seen.
+    if (faded || isInvisible(child, doc) || isLeftOut(child)) {
+      // Its children, not the document of a frame: nothing there can be seen or reached.
       buildInto(child, into, depth + 1, doc, box, frameDepth);
       return;
     }
@@ -545,7 +565,10 @@ export const READER_SOURCE = `(function (opts) {
     var html = doc.documentElement;
     if (!html || isHidden(html, doc)) return;
     faded = isTransparent(html, doc);
+    var outside = modalOnTop;
+    modalOnTop = topModalOf(doc, modals);
     visit(doc.body || html, into, depth - 1, doc, box, frameDepth);
+    modalOnTop = outside;
   }
   var roots = [];
   visitPage(document, roots, 0, { x: 0, y: 0, scaleX: 1, scaleY: 1 }, 0);
@@ -616,8 +639,9 @@ export function renderedTextScript(ids: readonly string[]): string {
 })(${JSON.stringify(ids)})`;
 }
 
-export function readerScript(nodeCap: number): string {
-  return `${READER_SOURCE}(${JSON.stringify({ nodeCap })})`;
+/** `onlyReachable` leaves out what is `inert` or behind a modal dialog. */
+export function readerScript(nodeCap: number, onlyReachable = false): string {
+  return `${READER_SOURCE}(${JSON.stringify({ nodeCap, onlyReachable })})`;
 }
 
 export function parseReaderPayload(data: unknown): ReaderPayload {

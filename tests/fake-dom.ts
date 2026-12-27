@@ -148,12 +148,41 @@ function styleIn(window: unknown, el: FakeEl | undefined): ReturnType<FakeWindow
   return {
     display: of(el?.display ?? "block"),
     visibility: of(visibilityOf(el)),
-    opacity: of(el?.opacity ?? "1"),
+    opacity: of(el?.style.getPropertyValue("opacity") || (el?.opacity ?? "1")),
     overflowX: of(overflowX),
     overflowY: of(overflowY),
     paddingLeft: of(`${el?.padding ?? 0}px`),
     paddingTop: of(`${el?.padding ?? 0}px`),
   };
+}
+
+/** The inline style of an element: what it is given, one property at a time. */
+class FakeStyle {
+  readonly #given = new Map<string, { value: string; priority: string }>();
+  get cssText(): string {
+    return [...this.#given].map(([name, { value, priority }]) => `${name}: ${value}${priority && ` !${priority}`};`).join(" ");
+  }
+  set cssText(css: string) {
+    this.#given.clear();
+    for (const [, name, value, priority = ""] of css.matchAll(/([\w-]+): ([^;!]+?)(?: !(\w+))?;/g)) {
+      this.setProperty(name!, value!, priority);
+    }
+  }
+  setProperty(name: string, value: string, priority = ""): void {
+    this.#given.set(name, { value, priority });
+  }
+  removeProperty(name: string): void {
+    this.#given.delete(name);
+  }
+  getPropertyValue(name: string): string {
+    return this.#given.get(name)?.value ?? "";
+  }
+  getPropertyPriority(name: string): string {
+    return this.#given.get(name)?.priority ?? "";
+  }
+  [Symbol.iterator](): Iterator<string> {
+    return this.#given.keys();
+  }
 }
 
 /** Minimal stand-in for a `Document` (host or a same-origin frame's). */
@@ -287,6 +316,7 @@ export const FOCUS_EVENTS = ["focus", "focusin", "blur", "focusout"] as const;
 export class FakeEl {
   readonly nodeType = 1;
   readonly tagName: string;
+  readonly style = new FakeStyle();
   children: FakeEl[] = [];
   readonly childNodes: Array<FakeEl | { nodeType: 3; textContent: string }> =
     [];
@@ -427,6 +457,10 @@ export class FakeEl {
     if (this.tagName === "BUTTON") return /^(reset|button)$/.test(type) ? type : "submit";
     if (this.tagName !== "INPUT") return undefined;
     return INPUT_TYPES.has(type) ? type : "text";
+  }
+
+  get localName(): string {
+    return this.tagName.toLowerCase();
   }
 
   get id(): string {
@@ -820,6 +854,8 @@ export function installFakeDom(): FakeDomEnv {
       return this.fakeSelection ?? { rangeCount: 0 };
     },
     createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
+    createElement: (tag: string) => new FakeEl(tag, log),
+    querySelectorAll: () => [documentElement, ...documentElement.querySelectorAll()],
   };
   const fakeGetComputedStyle = (el?: FakeEl) => styleIn(window, el);
   const window = {
@@ -849,6 +885,11 @@ export function installFakeDom(): FakeDomEnv {
     location: { href: "http://127.0.0.1:9323/" },
     getComputedStyle: fakeGetComputedStyle,
     requestAnimationFrame: (callback: () => void) => frames.push(callback),
+    // It hears nothing: no page changes by itself here.
+    MutationObserver: class {
+      observe(): void {}
+      disconnect(): void {}
+    },
     KeyboardEvent: FakeEvent,
     MouseEvent: FakeEvent,
     PointerEvent: FakeEvent,
@@ -883,4 +924,24 @@ export function installFakeDom(): FakeDomEnv {
 export function evalInFakeDom<T>(script: string): T {
   // Indirect eval: runs in global scope where the fake DOM is installed.
   return (0, eval)(script) as T;
+}
+
+/** A bridge to the fake page, for an engine. `answer` can speak for the page. */
+export function serveFakePage(answer: (script: string) => unknown = () => undefined) {
+  const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA8AAAAUACAYAAAA=";
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request, self) => (self.upgrade(request) ? undefined : new Response("no")),
+    websocket: {
+      async message(ws, raw) {
+        const { id, command, args } = JSON.parse(String(raw));
+        const reply = (data: unknown) => ws.send(JSON.stringify({ id, success: true, data }));
+        if (command === "list_windows") return void reply([{ label: "main", title: "Sample App (e2e)" }]);
+        if (command !== "execute_js") return void reply({ dataUrl: picture, imageWidth: 960 });
+        const said = answer(args.script);
+        reply(said === undefined ? await evalInFakeDom(args.script) : { json: JSON.stringify(said) });
+      },
+    },
+  });
 }
