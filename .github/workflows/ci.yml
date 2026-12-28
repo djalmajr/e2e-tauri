@@ -18,7 +18,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # GitHub keeps no log of a job that runs out of time. The steps that run tests
+    # have limits of their own, which come first and leave the log.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,10 +34,12 @@ jobs:
       - run: node tools/coverage/coverage.mjs criteria
       # Three files start processes in ways that only Unix has.
       - if: runner.os != 'Linux'
+        timeout-minutes: 10
         run: bun run ${{ runner.os == 'Windows' && 'test:windows' || 'test' }}
       # The same tests, which also say what of the engine they ran. It fails when
       # one of them does, or when it collected nothing.
       - if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: node tools/coverage/coverage.mjs run --only unit
       - if: runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -48,6 +52,7 @@ jobs:
       # Orders of opening, cancelling and ending an app, and of losing answers of
       # its page, new ones in each run. A failure prints the command that replays it.
       - if: runner.os != 'Windows'
+        timeout-minutes: 5
         run: bun run test:sequences --seed ${{ github.run_number }}
       - run: bun run build
 
@@ -66,8 +71,7 @@ jobs:
           - os: windows-11-arm
             display: ""
     runs-on: ${{ matrix.os }}
-    # GitHub keeps no log of a job that runs out of time. Each step that opens the
-    # app has a limit of its own, which comes first and leaves the log.
+    # As in `check`, each step that opens the app has a limit that comes first.
     timeout-minutes: 60
     env:
       # On Linux, four of the runs also say which actions of the engine they use.
