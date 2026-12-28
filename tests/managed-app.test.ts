@@ -1074,7 +1074,7 @@ describe("ManagedApp", () => {
 
   test("a build leftover that cannot be ended fails the start", async () => {
     let listing = 0;
-    const { instance } = managed(
+    const { instance, warnings } = managed(
       { build: [python("build", CHILD)], ...python("app", UP + HOLD) },
       {
         // Once the command is gone, its child is never the same one twice.
@@ -1086,9 +1086,11 @@ describe("ManagedApp", () => {
     );
     try {
       await expect(instance.start()).rejects.toThrow(
-        /build\[0\] "python3" left processes running.*could not be proved/,
+        /build\[0\] "python3" may have left processes running.*could not be proved/,
       );
       expect(startedNames()).toEqual(["build", "child"]);
+      await expect(instance.finish({ timeoutMs: 300 })).rejects.toThrow("could not be proved");
+      expect(warnings).toEqual([]); // The build that ended is not "the app".
     } finally {
       process.kill(pidOf("child"), "SIGKILL");
     }
