@@ -470,20 +470,25 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
       await engine.dispose!({} as never);
     });
 
-    // Only a question that had all its time says more than the answer before it.
-    for (const [readyTimeoutMs, reason] of [
-      [600, /\(ready expression returned false\)$/],
-      [4_000, /\((bridge timeout after 2000ms|no answer to \/wdio\/eval within 2500ms)/],
+    // With less than 2 s in all, every question is cut short by the end.
+    const noAnswer = /\((bridge timeout after \d+ms|no answer to \/wdio\/eval within \d+ms)/;
+    for (const [what, ready, readyTimeoutMs, silentFrom, reason] of [
+      ["its last answer, when it is silent after it", "window.isUp", 1_900, 2, /\(ready expression returned false\)$/],
+      ["the silence, when it had time to answer", "window.isUp", 5_000, 2, noAnswer],
+      ["the silence, when it never answered", "window.isUp", 1_900, 1, noAnswer],
+      ["its last error, however late", "window.isUp = window.isUp === undefined ? false : nowhere.isUp", 1_900, Infinity, /\(script failed: .*nowhere/],
     ] as const) {
-      test(`says why the page was not ready within ${readyTimeoutMs}ms, when it stops answering`, async () => {
+      test(`says of a page that never is ready ${what}`, async () => {
         let asked = 0;
-        const { port } = startPlugin(plugin, (_request, text) => (text.includes("isUp") && ++asked > 1 ? "silence" : undefined));
-        const engine = engineOn(port, { ready: "window.isUp", readyTimeoutMs });
+        const { port } = startPlugin(plugin, (_request, text) =>
+          text.includes("isUp") && ++asked >= silentFrom ? "silence" : undefined,
+        );
+        const engine = engineOn(port, { ready, readyTimeoutMs });
         expect((await refusal(Promise.resolve(engine.init!(info)))).message).toMatch(reason);
       });
     }
 
-    test("says why the next page was not ready, when it stops answering", async () => {
+    test("says of the page after a restart its last answer, when it is silent after it", async () => {
       let asked = 0;
       const { app, port } = startPlugin(plugin, (_request, text) =>
         text.includes("mark: window.") && ++asked > 1 ? "silence" : undefined,
@@ -491,7 +496,7 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
       app.page.window.isUp = true;
       const engine = engineOn(port, { ready: "window.isUp", readyTimeoutMs: 4_000 });
       await engine.init!(info);
-      const restart = engine.session!.restart!({ timeoutMs: 1_500 } as never);
+      const restart = engine.session!.restart!({ timeoutMs: 1_900 } as never);
       expect((await refusal(Promise.resolve(restart))).message).toMatch(/\(ready=false mark=null\)$/);
     });
 
