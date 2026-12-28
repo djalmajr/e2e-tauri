@@ -33,7 +33,7 @@ import {
   type TauriCommand,
 } from "../src/index.ts";
 import { ManagedApp, type ManagedAppOptions } from "../src/managed-app.ts";
-import { listProcessGroup } from "../src/process-group.ts";
+import { listProcessGroup, ProcessGroup } from "../src/process-group.ts";
 import * as teardown from "../src/teardown.ts";
 import { isPortFree } from "../src/teardown.ts";
 import { freePort } from "./free-port.ts";
@@ -953,24 +953,35 @@ describe("finish", () => {
   }, 20_000);
 
   test("an app that had already exited is a warning with its code and the end of its output", async () => {
+    const spawned = spyOn(ProcessGroup, "spawn");
     const { logs, prepare, finish } = openEngine(
       python(
         "app",
         // Its last words come after it ends, from a process that it opened.
-        `${UP}while not os.path.exists("go"): time.sleep(0.02)
-subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.12); print('panicked at main.rs', flush=True)"])
+        `import subprocess
+subprocess.Popen([sys.executable, "-c", """import os, time
+while not os.path.exists("say"): time.sleep(0.01)
+print("panicked at main.rs", flush=True)"""])
+${UP}while not os.path.exists("go"): time.sleep(0.02)
 sys.exit(9)`,
       ),
     );
     await prepare();
+    const group = (await spawned.mock.results.at(-1)!.value) as ProcessGroup;
+    spawned.mockRestore();
     writeFileSync(join(root, "go"), "");
-    expect(await waitUntil(() => !running(pidOf("app")))).toBe(true);
-    await finish();
+    expect(await waitUntil(() => group.exited !== null)).toBe(true);
+    const log = () => readFileSync(join(runDirs()[0]!, "run.log"), "utf8");
+    // However slow this computer is, `exit` comes after them.
+    const exit = group.exit.then(async (info) => (await waitUntil(() => log().includes("panicked")), info));
+    Object.defineProperty(group, "exit", { value: exit });
+    const finished = finish();
+    writeFileSync(join(root, "say"), "");
+    await finished;
     expect(logs.at(-1)).toMatch(
       /already exited on its own \(exit code 9\); log: .*\n--- output tail ---\n[^]*panicked at main\.rs\n$/,
     );
-    const log = readFileSync(join(runDirs()[0]!, "run.log"), "utf8");
-    expect(log.match(/panicked/g)).toHaveLength(1); // It was there already.
+    expect(log().match(/panicked/g)).toHaveLength(1); // It was there already.
   }, 20_000);
 });
 
