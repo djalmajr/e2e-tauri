@@ -136,7 +136,7 @@ describe("a script sent to the page", () => {
   test("that takes too long is a timeout", async () => {
     const said = startServer((what) =>
       what === "POST /wdio/eval"
-        ? Response.json({ error: "script timeout: Async script timed out" }, { status: 500 })
+        ? Response.json({ error: "script timeout: Script execution timed out" }, { status: 500 })
         : undefined,
     );
     const mute = startServer((what) =>

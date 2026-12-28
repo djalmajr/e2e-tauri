@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { createServer } from "node:net";
 import { isPortFree } from "../src/teardown.ts";
 
@@ -11,7 +12,8 @@ const given = new Set<number>();
 export async function freePort(): Promise<number> {
   let why: unknown;
   for (let tries = 0; tries < 100; tries++) {
-    const port = 20_000 + Math.floor(Math.random() * 12_000);
+    // Under Tear, `Math.random` gives the same numbers in each run, and two runs would meet.
+    const port = randomInt(20_000, 32_000);
     if (given.has(port)) continue;
     given.add(port);
     const server = createServer();
