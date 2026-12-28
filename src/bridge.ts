@@ -125,7 +125,10 @@ export class ScriptRunner {
     for (;;) {
       signal?.throwIfAborted();
       const left = Math.ceil(deadline - performance.now());
-      if (left <= 0) throw unknown(` within ${timeoutMs}ms${failing ? `: ${failing.why}` : ""}`);
+      if (left <= 0) {
+        const late = ` within ${timeoutMs}ms`;
+        throw failing ? unknown(`${late}: ${failing.why}`, LostOutcomeError) : unknown(late);
+      }
       // The bridge takes one script at a time: many that wait share the time.
       const waitMs = Math.min(left, Math.ceil(OUTCOME_WAIT_MS / this.#waiting));
       let outcome: Outcome | null;
