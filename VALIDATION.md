@@ -14,7 +14,7 @@ Every change to the package, the example or the CI. It adds to the review of the
 ## Test layers
 
 - unit: `bun run test`
-- integration: covered: unit — `tests/managed-app.test.ts`, `tests/process-group.test.ts` and `tests/lifecycle.test.ts` start real processes, and `bun run test:sequences` opens, cancels and ends apps in random orders (macOS and Linux)
+- integration: covered: unit — `tests/managed-app.test.ts`, `tests/process-group.test.ts` and `tests/lifecycle.test.ts` start real processes, and `bun run test:sequences` opens, cancels and ends apps, and loses the answers of a page, in random orders (macOS and Linux)
 - contract: `bun run typecheck`
 - e2e: `bun run build && bun run test:example`
 - mutation: manual: for each rule the change adds, remove the rule in a copy and see a named test fail
@@ -29,7 +29,7 @@ Every change to the package, the example or the CI. It adds to the review of the
 4. (required) `bun run test:example` passes on macOS, Linux and Windows, and port 9423 is free afterwards. CI runs it over WebDriver in the `app` and `launch` modes and in the second window of an app with two (`E2E_TAURI_WINDOW=second`, in the `app` mode), on an app that is already open (`bun run test:attach`, over both), and over the bridge (`E2E_TAURI_PLUGIN=bridge`) in the `app` mode, in each of the two windows. What a change adds works over both.
 5. (required) Each rule the change adds has a test that fails without it.
 6. When `resetOnStart` or the connection changes: `bun run test:attach` passes. It opens the app that `test:example` built, turns its dark theme on by its button, runs the tests on it, and sees that the app stays open. Only this mode proves `resetOnStart`: the others open an incognito window that has nothing to clear.
-7. When opening or closing the app changes: `bun run test:sequences` passes with four seeds (`--seed 1` to `4`; `./node_modules/.bin/tear test` takes the `--replay` of a failure). Then interrupt a run with Ctrl-C, and close the terminal of another. The app closes and port 9423 is free both times.
+7. When opening or closing the app changes, or the connection over WebDriver: `bun run test:sequences` passes with four seeds (`--seed 1` to `4`; `./node_modules/.bin/tear test` takes the `--replay` of a failure). For opening and closing, then interrupt a run with Ctrl-C, and close the terminal of another. The app closes and port 9423 is free both times.
 8. (required) `node tools/coverage/coverage.mjs criteria` exits 0: each criterion of [`docs/ux/flows`](docs/ux/flows) has a test in [the map](docs/ux/coverage/journeys.md), or a note of what is missing. When what a journey promises changes, so do its criteria.
 9. (required) `bun run test:cli` passes: the package installs in an empty folder, the doctor accepts the example, and a failure says where to look.
 10. When the README changes: every command and snippet in it was run as written.

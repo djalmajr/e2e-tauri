@@ -24,6 +24,18 @@ node tools/coverage/coverage.mjs criteria --missing   # what no test checks
 
 A failure prints the smallest input that shows it, and a `PBT_REPLAY=…` that runs it again.
 
+`tests/connection.tear.ts`, in `sequences`, loses, delays and repeats the answers of a page that loads again while scripts are on their way. Each of these defects was planted in a copy, and the assertion on its right failed, with `--seed 1`:
+
+| Planted defect | Assertion that fails |
+| --- | --- |
+| After a lost answer, the script is sent again instead of asked for; or the page does not remember which scripts ran | `script-runs-once` |
+| A lost answer, a silence or a timeout that the plugin reports is taken as a refusal; or a script still running, as one that ended | `refusal-means-nothing-ran` |
+| An outcome lost with its page is given as `null`; or an outcome is given as text | `answer-is-its-own` |
+| The wait for an outcome ignores the limit of the script | `settles-in-time` |
+| A closed client still makes requests | `nothing-after-close` |
+
+It does not reach a connection that fails before it opens: `tests/webdriver.test.ts` does.
+
 The command compares names. That a test checks its criterion is for a person to confirm, in the review.
 
 ## What the tests use
