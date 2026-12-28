@@ -33,6 +33,15 @@
           "commits": {"app":"77d80bc95788d6c569bbad14e4f9f3e4d7089fc0"},
           "ended": "finished",
           "build": "unknown"
+        },
+        {
+          "id": "20261228T211745Z-BQoKu4",
+          "date": "2026-12-28T21:17:45.796Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"77b858d72142ff918ec6d9b91c139d438fe778e4"},
+          "ended": "finished",
+          "build": "unknown"
         }
       ],
       "basis": {
@@ -41,9 +50,9 @@
         "app:src/connect.ts": "d8d6646b4b6a19274365efdcf72b392f6cb15739",
         "app:src/index.ts": "32a90f4faadd6711b5ceb769888638a01f3a10ac",
         "app:src/lifecycle.ts": "defda3bbe6aa83c6cf5fc950a552c2db4bce3400",
-        "app:src/managed-app.ts": "a904c18486efb8c25db1ac6b13878d533db152a1",
+        "app:src/managed-app.ts": "0a2ea82abf67c5028d53e21086da43437e7df061",
         "app:src/options.ts": "1296ebaa0d4284410dfa43c38fe087cd5971f7a0",
-        "app:src/process-group.ts": "732647d4811e625ae0bd07be1c92a0e42485f4c5",
+        "app:src/process-group.ts": "6bee9190902c3f8f4d7084020ae13890b55bc203",
         "app:src/screenshot.ts": "55fe4cf58a33901e5983de55ce90ac331c5f501b",
         "app:src/script.ts": "7e784fd7d8d1e63cb414c9ab5400222826916237",
         "app:src/teardown.ts": "7f0a3ccac52e15d3223e70589e473dc9e12753f8",
@@ -67,9 +76,9 @@
           }
         },
         "opening": {
-          "app": {"outcomes":["ok"],"basis":"49e13f336fcf929ef23575f95136066a88eafd6b70ffb220f8933693e5b6066a"},
-          "attach": {"outcomes":["refused"],"basis":"49e13f336fcf929ef23575f95136066a88eafd6b70ffb220f8933693e5b6066a"},
-          "launch": {"outcomes":["ok"],"basis":"49e13f336fcf929ef23575f95136066a88eafd6b70ffb220f8933693e5b6066a"}
+          "app": {"outcomes":["ok"],"basis":"09a6509f360b7146ccaadd67b2382c0128d3403e9b360679b2667085bbad56de"},
+          "attach": {"outcomes":["refused"],"basis":"09a6509f360b7146ccaadd67b2382c0128d3403e9b360679b2667085bbad56de"},
+          "launch": {"outcomes":["ok"],"basis":"09a6509f360b7146ccaadd67b2382c0128d3403e9b360679b2667085bbad56de"}
         }
       },
       "files": {}
