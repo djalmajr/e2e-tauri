@@ -67,6 +67,8 @@
 | C1 | test | example | `examples/minimal/tests/notes.e2e.ts` | `the text of an element is all it shows, and queries find where it is` |  |
 | C2 | test | example | `examples/minimal/tests/notes.e2e.ts` | `adds a note to the list and to the app's data` |  |
 | C2 | test | example | `examples/minimal/tests/notes.e2e.ts` | `focus, typing and clear reach a field as a person's keys do` |  |
+| C2 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a field with a picker takes the whole value, or refuses it` |  |
+| C2 | test | example | `examples/minimal/tests/notes.e2e.ts` | `selectOption chooses in a list, and a tap on an option is refused` |  |
 | C3 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a tap below the fold carries its position in the page` |  |
 | C4 | test | example | `examples/minimal/tests/notes.e2e.ts` | `fill and clear act on one line of an editor, and on the whole of it` |  |
 | C4 | test | example | `examples/minimal/tests/notes.e2e.ts` | `an editor that writes the page by itself gets the whole text` |  |
@@ -80,6 +82,7 @@
 | C8 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a reset ends at the first address, also from a page that goes elsewhere` | Reset |
 | C8 | test | example | `examples/minimal/tests/notes.e2e.ts` | `${kind} opens the page at its first address` | Restart and reset |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a disabled field takes no action` |  |
+| C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a control that is locked for a moment is waited for` |  |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `what is behind a dialog or inert is out of reach, until it is not` |  |
 | C9 | test | unit | `tests/agent-screen.test.ts` | `observe leaves out what locate finds` | The screen of an agent |
 | C9 | test | unit | `tests/out-of-reach.test.ts` | `an action waits until fullscreen ends` | Fullscreen |

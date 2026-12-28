@@ -32,6 +32,10 @@ import type {
  * when a `focusin` came without it: the page may have moved the focus
  * again, and the webview announced that too.
  *
+ * A field with a picker (`date`, `color`, `range`…) corrects each part of
+ * a text, so the whole of it goes in at once, with one `input` and one
+ * `change`, or none when it was there already (`setWhole`). What the field does not take is refused.
+ *
  * On a contenteditable, insertion is `execCommand('insertText')`
  * only: when the editor refuses it, the action fails with
  * UNSUPPORTED_CAPABILITY and nothing is mutated or announced. There
@@ -129,7 +133,7 @@ import type {
  * receive global shortcuts or scrolling keys, e.g. the tree's
  * `navigation` landmark, are addressed this way by suites).
  *
- * An action on an element that no person could reach, inside an `inert`
+ * An action on an element that no person could use, disabled, inside an `inert`
  * subtree or behind an open modal dialog or fullscreen, sends nothing (`outOfReach`): the
  * engine asks again until its time is over. For `press` on an active
  * descendant, it is the owner that has to be in reach.
@@ -148,12 +152,30 @@ import type {
  * dispatch cannot throw.
  */
 
+/** How other tools and keyboards call a key, in small letters, and its name here. */
+const KEY_ALIASES = new Map([
+  ["cmd", "Meta"],
+  ["command", "Meta"],
+  ["mod", "ControlOrMeta"],
+  ["cmdorctrl", "ControlOrMeta"],
+  ["ctrl", "Control"],
+  ["esc", "Escape"],
+  ["option", "Alt"],
+  ["return", "Enter"],
+  ["del", "Delete"],
+  ["space", "Space"],
+]);
+
 export function parsePressKey(key: string): ParsedKey {
   const parsed = parseKey(key);
   if (parsed === undefined) {
+    const fixes = key.split("+").flatMap((part) => {
+      const name = KEY_ALIASES.get(part.toLowerCase());
+      return name === undefined || name === part ? [] : [`${name} for ${part}`];
+    });
     throw new EngineError(
       "UNSUPPORTED_CAPABILITY",
-      `tauri engine: key ${JSON.stringify(key)} is not in the press-key grammar`,
+      `tauri engine: key ${JSON.stringify(key)} is not in the press-key grammar${fixes.length ? `: write ${fixes.join(", ")}` : ""}`,
       { retryable: false },
     );
   }
@@ -181,7 +203,8 @@ export interface PerformPayload {
  * sentinel to an `EngineError`. `{ok:true, scrolled:true}` is a pointer action
  * that only scrolled: once `SCROLL_HEARD_SOURCE` is true, it is sent again.
  * `{ok:true, unreachable}` did nothing, and has the reason: the element is
- * `inert`, or behind a modal dialog or fullscreen. It is sent again until it can be reached.
+ * disabled, read-only, `inert`, or behind a modal dialog or fullscreen. It is
+ * sent again until it can be used.
  * `{ok:true, left}` is a typing that the page stopped by locking the field: what
  * is left can be sent again as a `keyboard-type` with `isRest`.
  */
@@ -476,7 +499,6 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   function typeText(el, text, replace) {
     var part = el;
     if (isCEEl(el)) focusEditor(el = editorOf(el));
-    else moveFocus(el);
     var isFocused = focusedEl() === el;
     if (replace) {
       if (!clearValue(part)) return false;
@@ -520,17 +542,64 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     }
     return replace && isCEEl(el) ? afterEditor(typeNext) : typeNext();
   }
+  // Where a browser has no such field, as WebKit for a month, its type is text.
+  function hasPicker(el) { return /^(date|time|datetime-local|month|week|color|range)$/.test(inputTypeOf(el)) && el.type !== 'text'; }
+  function sendInputAndChange(el) {
+    el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true }));
+  }
+  function setWhole(el, text) {
+    var type = inputTypeOf(el);
+    var before = String(el.value);
+    nativeSet(el, text);
+    var taken = String(el.value);
+    // A date can be written in another way, and is empty when it is not one.
+    var isTaken = type === 'color' ? taken === text.toLowerCase() : type === 'range' ? Number(taken) === parseFloat(text) : !!taken === !!text;
+    if (!isTaken) {
+      nativeSet(el, before);
+      return err('UNSUPPORTED_CAPABILITY', kind.replace('-', '.') + ': <' + describeEl(el) + '> does not take ' + JSON.stringify(text) + ': its value would be ' + JSON.stringify(taken));
+    }
+    if (taken !== before) sendInputAndChange(el);
+    return { ok: true };
+  }
+  // By its label, or by the one of 'label', 'value' and 'index' that was given.
+  function optionOf(el, wanted) {
+    function clean(text) { return String(text).replace(/\\s+/g, ' ').trim(); }
+    var options = Array.from(el.options);
+    if (wanted.index !== undefined) return options[wanted.index];
+    var label = typeof wanted === 'string' ? wanted : wanted.label;
+    var found = options.filter(function (option) {
+      return label === undefined ? option.value === wanted.value : clean(option.label) === clean(label);
+    });
+    return found.find(function (option) { return option.selected; }) || found.find(function (option) { return !isDisabled(option); }) || found[0];
+  }
+  function selectOption(el, wanted) {
+    var name = JSON.stringify(wanted);
+    var option = optionOf(el, wanted);
+    if (!option) return { ok: true, unreachable: 'has no option ' + name };
+    // With 'multiple' it ends as the only one, as with a click.
+    var isChosen = Array.from(el.options).every(function (other) { return other.selected === (other === option); });
+    if (!isChosen && isDisabled(option)) return { ok: true, unreachable: 'has an option ' + name + ' that is disabled' };
+    moveFocus(el);
+    if (isChosen) return { ok: true };
+    // The page can write the options again, or lock the list, when it hears of the focus.
+    if (optionOf(el, wanted) !== option || isDisabled(el)) return { ok: true, unreachable: 'changed as it got the focus' };
+    el.selectedIndex = option.index;
+    sendInputAndChange(el);
+    return { ok: true };
+  }
   // An editor can write what it was told only when the script that told it ends.
   function afterEditor(next) { return Promise.resolve().then(next); }
   function whenDone(result, next) { return result && result.then ? result.then(next) : next(result); }
   function pressModsOf(parsed) {
     var mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
     var list = (parsed && parsed.modifiers) || [];
+    var isMac = /^Mac/.test(navigator.platform || '');
     for (var i = 0; i < list.length; i++) {
       if (list[i] === 'Shift') mods.shiftKey = true;
-      else if (list[i] === 'Control' || list[i] === 'ControlOrMeta') mods.ctrlKey = true;
       else if (list[i] === 'Alt') mods.altKey = true;
-      else if (list[i] === 'Meta') mods.metaKey = true;
+      else if (list[i] === 'Meta' || (list[i] === 'ControlOrMeta' && isMac)) mods.metaKey = true;
+      else mods.ctrlKey = true;
     }
     return mods;
   }
@@ -1045,6 +1114,7 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     try { id = el && el.id ? String(el.id) : (el && el.getAttribute ? el.getAttribute('id') : null); } catch (e) { id = null; }
     if (!id) return null;
     var elDoc = docOf(el);
+    var locked = null;
     var all = collectAll();
     for (var i = 0; i < all.length; i++) {
       var cand = all[i];
@@ -1053,10 +1123,11 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
       try { claimed = cand.getAttribute ? cand.getAttribute('aria-activedescendant') : null; } catch (e) { claimed = null; }
       if (!claimed || String(claimed).trim() !== id) continue;
       try { if (docOf(cand) !== elDoc) continue; } catch (e) {}
-      if (!isFocusableEl(cand)) continue;
-      return cand;
+      if (isFocusableEl(cand)) return cand;
+      // It can take the keys again in a moment.
+      if (!locked && isNativelyDisabled(cand)) locked = cand;
     }
-    return null;
+    return locked;
   }
   function isFocusableForTap(el) {
     if (!el || isNativelyDisabled(el)) return false;
@@ -1410,6 +1481,8 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
       if (!takesText(target)) return { ok: true, left: action.text };
     }
     if (!isEditable(target)) return err('NOT_ACTIONABLE', 'keyboard.type: no editable element has focus (activeElement is ' + (target ? target.tagName : 'none') + ')');
+    if (hasPicker(target)) return setWhole(target, String(action.text || ''));
+    if (!isCEEl(target)) moveFocus(target);
     return whenDone(typeText(target, String(action.text || ''), !!action.replace), function (isTyped) {
       return isTyped ? typed() : err('UNSUPPORTED_CAPABILITY', 'keyboard.type: text insertion into this contenteditable was refused by the editor (insertText failed)');
     });
@@ -1418,20 +1491,36 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
     var kt = focusedEl() || document.body;
     return execPress(kt, payload.parsedKey);
   }
+  function isChoice(el) { return (kind === 'tap' || kind === 'doubleTap') && el.tagName === 'OPTION'; }
+  function refuseChoice() { return err('UNSUPPORTED_CAPABILITY', kind + ': a tap cannot choose an <option>; use selectOption on its <select>'); }
   var point = payload.point;
   if (point) {
     var where = kind + ' at (' + point.x + ', ' + point.y + '): ';
     var touched = elementAt(point);
     if (!touched) return err('NOT_ACTIONABLE', where + 'the point is outside the page');
     if (touched.tagName === 'IFRAME' && !frameDocOf(touched)) return err('UNSUPPORTED_CAPABILITY', where + 'the content of an iframe from another origin is out of reach');
+    if (isChoice(touched)) return refuseChoice();
     return actWithPointer(touched);
   }
   var el = findById(payload.refId);
   if (!el) return err('NODE_STALE', 'node ' + payload.refId + ' is gone');
+  if (isChoice(el)) return refuseChoice();
+  // What no wait can change.
+  if (kind === 'selectOption' && el.tagName !== 'SELECT') return err('UNSUPPORTED_CAPABILITY', 'selectOption: node ' + payload.refId + ' is not a <select>');
+  if ((kind === 'fill' || kind === 'clear') && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !isCEEl(el)) {
+    return err('NOT_ACTIONABLE', kind + ': node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
+  }
   var isTap = kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap';
-  if (((isTap || kind === 'fill' || kind === 'press') && isDisabled(el)) || (isTap && isDisabled(usedByTap(el))) ||
-    (kind === 'focus' && isNativelyDisabled(el))) {
-    return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
+  if (((isTap || kind === 'fill' || kind === 'press' || kind === 'selectOption') && isDisabled(el)) || (isTap && isDisabled(usedByTap(el))) ||
+    ((kind === 'focus' || kind === 'clear') && isNativelyDisabled(el))) {
+    return { ok: true, unreachable: 'is disabled' };
+  }
+  if ((kind === 'fill' || kind === 'clear') && isFixed(el)) return { ok: true, unreachable: 'is read-only' };
+  // A field can become one with a picker, or lock itself, as it gets the focus.
+  function setPicker(text) {
+    if (!isCEEl(el)) moveFocus(el);
+    if (!hasPicker(el)) return null;
+    return isEditable(el) ? setWhole(el, text) : { ok: true, unreachable: 'is locked as it gets the focus' };
   }
   var waiting = null;
   switch (kind) {
@@ -1452,26 +1541,26 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       return { ok: true };
     case 'fill':
-      if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
-      if ((waiting = outOfReach(el))) return waiting;
+      if ((waiting = outOfReach(el) || setPicker(String(action.value == null ? '' : action.value)))) return waiting;
       // Its text would go to the line after it, in Chromium, once it is empty.
       if (isCEEl(el) && editorOf(el) !== el && !el.getBoundingClientRect().height) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' has no height of its own, so its text could go to the line after it');
       return whenDone(typeText(el, String(action.value == null ? '' : action.value), true), function (isTyped) {
         return isTyped ? typed() : err('UNSUPPORTED_CAPABILITY', 'fill: text insertion into this contenteditable was refused by the editor (insertText failed)');
       });
     case 'clear':
-      if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
-      if ((waiting = outOfReach(el))) return waiting;
+      if ((waiting = outOfReach(el) || setPicker(''))) return waiting;
       if (isCEEl(el)) focusEditor(editorOf(el));
-      else moveFocus(el);
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
       if (isCEEl(el)) announceClear(editorOf(el));
       return { ok: true };
+    case 'selectOption':
+      if ((waiting = outOfReach(el))) return waiting;
+      return selectOption(el, action.value);
     case 'press': {
       var pressTarget = el;
       if (!isFocusableEl(el)) {
         var owner = activeDescendantOwnerOf(el);
-        if (owner && isDisabled(owner)) return err('NOT_ACTIONABLE', 'press: the element that has the keyboard focus for node ' + payload.refId + ' is disabled');
+        if (owner && isDisabled(owner)) return { ok: true, unreachable: 'gets its keys from an element that is disabled' };
         if (owner) pressTarget = owner;
         else if (isActiveDescendantItemEl(el)) return err('NOT_ACTIONABLE', 'press: node ' + payload.refId + ' is not focusable, has a composite item role relying on aria-activedescendant, and no focusable owner claims it; refusing to dispatch keys to an element that cannot receive keyboard focus');
         // Any other non-focusable target dispatches to itself as
