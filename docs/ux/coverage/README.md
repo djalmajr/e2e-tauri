@@ -37,6 +37,8 @@ The map above compares names. The measured coverage says what ran, by journey: w
 - The report cannot know the build that the example used. CI builds it in the same job, from the same commit.
 - CI fails when nothing was collected, or when the data, the configuration or the map is wrong. A percentage never fails it.
 
+An exploration is recorded with the content of the files of its journey, and expires when one of them changes. `package.json` is one of `prepare-project`: walk that journey after the version is changed there.
+
 After each version, run CI on its tag, and commit the page of `coverage-summary` in this folder, as `summary.md`:
 
 ```sh

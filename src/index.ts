@@ -26,7 +26,7 @@ import { ManagedApp } from "./managed-app.ts";
 import type { BridgeWindowInfo } from "./options.ts";
 import { localPorts } from "./teardown.ts";
 import type { PageClient } from "./webdriver.ts";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { HIDE_SCRIPT, SHOW_SCRIPT } from "./screenshot.ts";
@@ -45,6 +45,8 @@ import {
   renderedTextScript,
   stripEmptyForObservation,
 } from "./reader.ts";
+
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 
 /** The address the page was opened at, before the app changed it. */
 const OPENED_AT_SCRIPT =
@@ -822,7 +824,7 @@ export function tauri(
 
   return defineEngine<TauriFixtures, "tauri">({
     name: "tauri",
-    version: "0.10.0",
+    version,
     spiVersion: 1,
     platform: "tauri",
     workers: 1,

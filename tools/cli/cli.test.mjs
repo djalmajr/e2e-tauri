@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const root = join(import.meta.dirname, "../..");
-const { peerDependencies } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const { peerDependencies, version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
 function run(command, args, options = {}) {
   // On Windows, npm is a script: it goes through a shell, where no argument here needs quotes.
@@ -48,9 +48,12 @@ test("the packed package installs in an empty folder, and can be imported", () =
     // The peer dependency comes by itself, in the version that the package asks for.
     const cli = JSON.parse(readFileSync(join(folder, "node_modules/e2e/package.json"), "utf8"));
     assert.equal(cli.version, peerDependencies.e2e);
-    const script = 'import { tauri } from "e2e-tauri"; console.log(import.meta.resolve("e2e-tauri"), typeof tauri);';
+    const script = `import { tauri } from "e2e-tauri";
+      const engine = tauri({ expectedTitle: "Any", ready: "true", app: { command: "any" } });
+      console.log(import.meta.resolve("e2e-tauri"), engine.version);`;
     const imported = run(process.execPath, ["--input-type=module", "--eval", script], cwd);
-    assert.match(imported.stdout, /install-[^/]+\/node_modules\/e2e-tauri\/dist\/\S+ function\n$/);
+    assert.match(imported.stdout, /install-[^/]+\/node_modules\/e2e-tauri\/dist\/\S+ \S+\n$/, imported.output);
+    assert.equal(imported.stdout.trim().split(" ").at(-1), version);
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
