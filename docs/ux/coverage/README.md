@@ -46,6 +46,18 @@ It does not reach a connection that fails before it opens: `tests/webdriver.test
 | The listeners for signals stay | `hooks-removed` |
 | A port that is free counts as busy at the end | `finish-succeeds` |
 
+`tests/reset.tear.ts`, in `sequences` too, restarts and resets the app while scripts still run, and the page saves its state or goes elsewhere by itself. With `--seed 1`:
+
+| Planted defect | Assertion that fails |
+| --- | --- |
+| A reset does what a restart does; clears the storage only at once, and not as the page leaves; tries one time only; says that it cleared, whatever page it reached; or does not mark the page again as it asks for the load | `storage-is-clear` |
+| A reset clears the storage of whatever site the page is at | `another-site-keeps-its-own` |
+| A restart clears the storage too | `restart-keeps-the-storage` |
+| The page that was asked to load again, or one that is not ready, is taken for the fresh one | `page-is-fresh` |
+| A page that went elsewhere is not asked again | `page-is-where-it-opened` |
+
+The mark is also read back before the load. Without that the model passes, for the mark that comes with the load makes up for it: `tests/engine-reads.test.ts` has the test.
+
 When a model changes, plant them again.
 
 The command compares names. That a test checks its criterion is for a person to confirm, in the review.

@@ -7,10 +7,10 @@
  * A `run` does not wait, so the rest comes while it is on its way.
  */
 import http from "node:http";
-import { type AddressInfo, createServer, type Socket } from "node:net";
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { BridgeTimeoutError } from "../src/bridge.ts";
 import { WebDriverClient } from "../src/webdriver.ts";
+import { type PluginAnswer, PluginServer } from "./plugin-server.ts";
 
 type Fault =
   /** The connection drops before the page hears of the request. */
@@ -41,8 +41,6 @@ interface Outcome {
   value?: unknown;
   error?: Error;
 }
-type Answer = { status: number; body: unknown } | "drop" | "silence";
-
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /** Until the plugin runs a script again. It is 750 ms there, longer than most of the limits here. */
 const LOST_MS = 50;
@@ -79,17 +77,17 @@ class App {
   fault: { next: Fault; times: number } | null = null;
   lateMs = 0;
   #page = this.#newPage();
-  readonly #server = createServer((socket) => this.#hear(socket));
+  readonly #server = new PluginServer((request) => this.#eval(request));
   readonly #request = http.request;
 
   static async open(): Promise<App> {
     const app = new App();
-    await new Promise<void>((resolve) => app.#server.listen(0, "127.0.0.1", resolve));
+    const port = await app.#server.listen();
     http.request = ((...args: Parameters<typeof http.request>) => {
       if (app.client?.closed) app.afterClose++;
       return app.#request(...args);
     }) as typeof http.request;
-    app.client = await WebDriverClient.connect("127.0.0.1", (app.#server.address() as AddressInfo).port, 2_000);
+    app.client = await WebDriverClient.connect("127.0.0.1", port, 2_000);
     return app;
   }
 
@@ -103,24 +101,7 @@ class App {
     before.leave(waiting);
   }
 
-  #hear(socket: Socket): void {
-    let text = "";
-    socket.on("error", () => {});
-    socket.on("data", async (part) => {
-      text += part;
-      const [head, body] = text.split("\r\n\r\n");
-      if (body === undefined || body.length < Number(/content-length: (\d+)/i.exec(head!)?.[1] ?? 0)) return;
-      const answer = head!.startsWith("GET /status")
-        ? { status: 200, body: { value: { ready: true } } }
-        : await this.#eval(JSON.parse(body));
-      if (answer === "silence") return;
-      if (answer === "drop") return void socket.destroy();
-      const json = JSON.stringify(answer.body);
-      socket.end(`HTTP/1.1 ${answer.status} -\r\ncontent-length: ${json.length}\r\nconnection: close\r\n\r\n${json}`);
-    });
-  }
-
-  async #eval({ script, timeout_ms }: { script: string; timeout_ms: number }): Promise<Answer> {
+  async #eval({ script, timeout_ms }: { script: string; timeout_ms: number }): Promise<PluginAnswer> {
     const fault = this.fault?.next;
     if (this.fault !== null && --this.fault.times === 0) this.fault = null;
     if (fault === "unheard") return "drop";
@@ -146,7 +127,7 @@ class App {
     return answer;
   }
 
-  async #ask(script: string): Promise<Answer> {
+  async #ask(script: string): Promise<PluginAnswer> {
     const said = await this.#page.ask(script);
     if (typeof said === "object") return { status: 200, body: { value: said.value } };
     if (said === "fails") return { status: 500, body: { error: "javascript error: cancelled" } };

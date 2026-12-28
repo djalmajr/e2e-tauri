@@ -23,6 +23,8 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   busy: { questions: number };
   /** Where the page is; loading the first address brings it back. */
   site: { current: string };
+  /** Where the next reloads bring it instead. */
+  otherSites: string[];
   /** Where the pages of the next reloads are opened, instead of at the first address. */
   elsewhere: string[];
   /** The window each script was sent to. */
@@ -35,6 +37,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
   const busy = { questions: 0 };
   let greeted = false;
   const site = { current: "app://localhost" };
+  const otherSites: string[] = [];
   const elsewhere: string[] = [];
   let openedAt = firstAddress;
   let pageMark: string | null = null;
@@ -86,12 +89,12 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
           return;
         }
         const reloads = script.includes("location.reload");
-        if (script.includes("localStorage.clear()") && !reloads) events.push("clear");
+        if (script.includes("localStorage.clear()") && !reloads && site.current === "app://localhost") events.push("clear");
         const mark = /__e2eTauriPageMark = "([^"]+)"/.exec(script);
         if (mark) {
           pageMark = mark[1] ?? null;
           if (!reloads) {
-            reply("marked");
+            reply(site.current);
             return;
           }
         }
@@ -106,7 +109,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
         if (reloads) {
           events.push("reload");
           pageMark = null;
-          site.current = "app://localhost";
+          site.current = otherSites.shift() ?? "app://localhost";
           openedAt = elsewhere.shift() ?? firstAddress;
           reply("reloading");
           return;
@@ -123,7 +126,7 @@ function startFakeBridge(firstAddress = FIRST_ADDRESS): {
       },
     },
   });
-  return { port: server.port as number, events, scripts, silence, busy, site, elsewhere, labels };
+  return { port: server.port as number, events, scripts, silence, busy, site, otherSites, elsewhere, labels };
 }
 
 afterEach(() => {
@@ -420,6 +423,25 @@ describe("the address of restart and reset", () => {
     site.current = "https://example.com";
     await engine.session!.reset!({} as never);
     expect(events).toEqual(["open", "reload", "clear", "reload", "open"]);
+  });
+
+  // Mutations captured: taking the storage for cleared, and asking for ever.
+  test("one that goes there again is cleared the next time, up to the third", async () => {
+    const { port, events, site, otherSites, elsewhere } = startFakeBridge();
+    const engine = engineWith(port, open);
+    await engine.init!(info());
+    events.length = 0;
+    site.current = "https://example.com";
+    otherSites.push("https://example.com");
+    await engine.session!.reset!({} as never);
+    expect(events).toEqual(["reload", "reload", "clear", "reload", "open"]);
+    events.length = 0;
+    site.current = "https://example.com";
+    otherSites.push(...Array(9).fill("https://example.com"));
+    elsewhere.push(...Array(9).fill("https://example.com/"));
+    await engine.session!.reset!({} as never);
+    // The last one is for the address.
+    expect(events).toEqual(["reload", "reload", "reload", "reload", "open"]);
   });
 });
 

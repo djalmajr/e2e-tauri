@@ -4,6 +4,7 @@
  */
 import { spawn } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 import { dial, serveTestsOn } from "@anomaly/tear/host";
@@ -29,12 +30,17 @@ for (const file of readdirSync(`${ROOT}tests`).filter((name) => name.endsWith(".
         });
       }
     });
-    const { lines, write, close } = await dial(place[0]!, "main", place[1]);
-    await serveTestsOn([model], lines, write);
-    close();
-    const code = await over;
-    // So that the replay it prints can be run as it is.
-    console.log(said.replaceAll(`--listen ${place[0]}`, `tests/${file}`));
-    expect(code).toBe(0);
+    try {
+      const { lines, write, close } = await dial(place[0]!, "main", place[1]);
+      await serveTestsOn([model], lines, write);
+      close();
+      expect(await over).toBe(0);
+    } finally {
+      // When the connection fails, `tear` says why as it ends.
+      await Promise.race([over, sleep(2_000)]);
+      tear.kill();
+      // So that the replay it prints can be run as it is.
+      console.log(said.replaceAll(`--listen ${place[0]}`, `tests/${file}`));
+    }
   }, 240_000);
 }
