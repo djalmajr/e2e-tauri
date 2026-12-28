@@ -36,6 +36,18 @@ A failure prints the smallest input that shows it, and a `PBT_REPLAY=…` that r
 
 It does not reach a connection that fails before it opens: `tests/webdriver.test.ts` does.
 
+`tests/lifecycle.tear.ts`, in `sequences` too, opens, cancels, interrupts and ends apps. With `--seed 1`:
+
+| Planted defect | Assertion that fails |
+| --- | --- |
+| A signal reaches the command, and not what it started; an app, or a launch command, that failed to open is not ended; or an app that ignores `SIGTERM` gets no `SIGKILL` | `failed-start-leaves-nothing` |
+| A launch command that ignores `SIGTERM` gets no `SIGKILL` | `nothing-left-running` |
+| The port that the run held is not let go | `port-free` |
+| The listeners for signals stay | `hooks-removed` |
+| A port that is free counts as busy at the end | `finish-succeeds` |
+
+When a model changes, plant them again.
+
 The command compares names. That a test checks its criterion is for a person to confirm, in the review.
 
 ## What the tests use
