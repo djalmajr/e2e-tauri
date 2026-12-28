@@ -108,18 +108,22 @@ export async function isPortFree(
  * the computer has no IPv6. It does not keep the process alive.
  */
 export async function holdPort(port: number): Promise<Server | null> {
-  const server = createServer((socket) => socket.destroy());
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.on("error", reject);
-      server.listen(port, "::1", resolve);
-    });
-  } catch (err) {
-    const { code } = err as NodeJS.ErrnoException;
-    if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") return null;
-    throw err;
+  for (let tries = 3; ; tries--) {
+    const server = createServer((socket) => socket.destroy());
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.on("error", reject);
+        server.listen(port, "::1", resolve);
+      });
+      return server.unref();
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") return null;
+      if (code !== "EADDRINUSE" || tries === 1) throw err;
+      // Linux can refuse two that ask at the same instant, and then nobody has it.
+      await sleep(Math.random() * 50);
+    }
   }
-  return server.unref();
 }
 
 /** A server on `localhost` may listen on either family alone. */
