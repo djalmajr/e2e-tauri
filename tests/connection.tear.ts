@@ -44,7 +44,7 @@ interface Outcome {
 type Answer = { status: number; body: unknown } | "drop" | "silence";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** The plugin waits 750 ms for an answer that WebKit lost. */
+/** Until the plugin runs a script again. It is 750 ms there, longer than most of the limits here. */
 const LOST_MS = 50;
 /** How long after its limit a script can settle. */
 const SLACK_MS = 2_000;
@@ -126,7 +126,7 @@ class App {
     if (fault === "unheard") return "drop";
     const timedOut = sleep(timeout_ms).then(() => ({
       status: 500,
-      body: { error: "script timeout: Async script timed out" },
+      body: { error: "script timeout: Script execution timed out" },
     }));
     const page = this.#page;
     let answer = Promise.race([this.#ask(script), timedOut]);
@@ -234,11 +234,15 @@ export default test<Act, Record<string, never>, { app: typeof app }>({
     w.hosts.app.send(action);
   },
   check(w) {
+    // Before the end, a replay would not find the same scripts settled.
+    if (!w.snapshots.app.ended) return;
     const { ran, settled, afterClose } = w.apps.app;
     for (const [id, times] of ran) assert(times === 1, "script-runs-once", `${id} ran ${times} times`);
     assert(afterClose === 0, "nothing-after-close", `${afterClose} request(s) after close`);
     for (const { id, limit, ms, value, error } of settled) {
       assert(ms <= limit + SLACK_MS, "settles-in-time", `${id} took ${Math.round(ms)}ms, its limit is ${limit}ms`);
+      const gaveUp = / within \d+ms/.test(error?.message ?? "");
+      assert(!gaveUp || ms >= limit - 10, "settles-in-time", `${id} gave up after ${Math.round(ms)}ms, its limit is ${limit}ms`);
       if (error === undefined) {
         assert(value === id && ran.has(id), "answer-is-its-own", `${id} gave ${JSON.stringify(value)}`);
       } else if (!(error instanceof BridgeTimeoutError) && !error.message.endsWith("the client was closed")) {

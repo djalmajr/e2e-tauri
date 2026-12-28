@@ -30,8 +30,8 @@ A failure prints the smallest input that shows it, and a `PBT_REPLAY=…` that r
 | --- | --- |
 | After a lost answer, the script is sent again instead of asked for; or the page does not remember which scripts ran | `script-runs-once` |
 | A lost answer, a silence or a timeout that the plugin reports is taken as a refusal; or a script still running, as one that ended | `refusal-means-nothing-ran` |
-| An outcome lost with its page is given as `null`; or an outcome is given as text | `answer-is-its-own` |
-| The wait for an outcome ignores the limit of the script | `settles-in-time` |
+| An outcome lost with its page is given as `null`; or an outcome is given as text, or changed | `answer-is-its-own` |
+| The wait for an outcome ignores the limit of the script, or ends long before it | `settles-in-time` |
 | A closed client still makes requests | `nothing-after-close` |
 
 It does not reach a connection that fails before it opens: `tests/webdriver.test.ts` does.
