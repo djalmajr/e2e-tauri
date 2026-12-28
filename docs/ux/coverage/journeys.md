@@ -82,6 +82,7 @@
 | C8 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a reset clears the theme and keeps the notes` |  |
 | C8 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a reset ends at the first address, also from a page that goes elsewhere` | Reset |
 | C8 | test | example | `examples/minimal/tests/notes.e2e.ts` | `${kind} opens the page at its first address` | Restart and reset |
+| C8 | test | sequences | `tests/reset.tear.ts` | `reset` | macOS and Linux |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a disabled field takes no action` |  |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a control that is locked for a moment is waited for` |  |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `what is behind a dialog or inert is out of reach, until it is not` |  |
