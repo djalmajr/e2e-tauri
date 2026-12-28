@@ -197,6 +197,8 @@ class App {
       (command) => this.ran.push({ command, page: number }),
       (to) => page === this.#page && this.#load(to, "engine"),
     );
+    // As apps do once they are open, so that each reset has something to clear.
+    for (const store of page.stores) store.setItem(`page ${number}`, number);
     return page;
   }
 
