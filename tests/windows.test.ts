@@ -29,8 +29,10 @@ test("a port is held by one run at a time, on each system", async () => {
   const held = await holdPort(port);
   if (held === null) return; // No IPv6 here.
   expect(await holdPort(port).then(() => "held twice", (err: NodeJS.ErrnoException) => err.code)).toBe("EADDRINUSE");
+  // Refused at first, and asked for again: on Linux, two at once can both be refused.
+  const waiting = holdPort(port);
   await new Promise((resolve) => held.close(resolve));
-  const again = await holdPort(port);
+  const again = await waiting;
   await new Promise((resolve) => again!.close(resolve));
 });
 
