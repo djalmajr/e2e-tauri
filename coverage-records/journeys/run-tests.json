@@ -24,37 +24,55 @@
           "commits": {"app":"1dbacb907dd3e6a8affce8c563af0a0306cc2651"},
           "ended": "finished",
           "build": "unknown"
+        },
+        {
+          "id": "20261228T202921Z-bangcs",
+          "date": "2026-12-28T20:29:21.875Z",
+          "os": "darwin",
+          "status": 1,
+          "commits": {"app":"77d80bc95788d6c569bbad14e4f9f3e4d7089fc0"},
+          "ended": "partial",
+          "build": "unknown"
+        },
+        {
+          "id": "20261228T203403Z-CRKvgb",
+          "date": "2026-12-28T20:34:03.367Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"77d80bc95788d6c569bbad14e4f9f3e4d7089fc0"},
+          "ended": "finished",
+          "build": "unknown"
         }
       ],
       "basis": {
-        "app:src/bridge.ts": "0bbd492ee66d65eca70b053fded0c456d4e31dfa",
+        "app:src/bridge.ts": "00b2e9a52216faa8937750f1f023f7e86dc876f7",
         "app:src/connect.ts": "d8d6646b4b6a19274365efdcf72b392f6cb15739",
-        "app:src/index.ts": "bda2e8583bad74cff79a1060c8f40e7cc2010651",
+        "app:src/index.ts": "32a90f4faadd6711b5ceb769888638a01f3a10ac",
         "app:src/lifecycle.ts": "defda3bbe6aa83c6cf5fc950a552c2db4bce3400",
         "app:src/managed-app.ts": "a904c18486efb8c25db1ac6b13878d533db152a1",
         "app:src/options.ts": "1296ebaa0d4284410dfa43c38fe087cd5971f7a0",
         "app:src/process-group.ts": "732647d4811e625ae0bd07be1c92a0e42485f4c5",
         "app:src/script.ts": "7e784fd7d8d1e63cb414c9ab5400222826916237",
-        "app:src/teardown.ts": "4b0df0c02e94f850ecd8a97c618f80f1ef72e27f",
+        "app:src/teardown.ts": "7f0a3ccac52e15d3223e70589e473dc9e12753f8",
         "app:src/webdriver.ts": "5360e5af6d240c41b5a33a247a4dd055f31aceca",
         "project:docs/ux/flows/run-tests.md": "88968918585942e47dba5168470486001c0da8ea"
       },
       "surfaces": {
         "action": {
-          "fill": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
-          "tap": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"}
+          "fill": {"outcomes":["ok"],"basis":"799c3aed48e15055eb9e0d25a0adad5134a8b0aa2444992d3f903f08fb0a9869"},
+          "tap": {"outcomes":["ok"],"basis":"799c3aed48e15055eb9e0d25a0adad5134a8b0aa2444992d3f903f08fb0a9869"}
         },
         "fixture": {
-          "evalJs": {"outcomes":["ok"],"basis":"520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"},
-          "invoke": {"outcomes":["ok"],"basis":"520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"}
+          "evalJs": {"outcomes":["ok"],"basis":"c446211faf22a36952f7a0a95035dffa189e6458ab640de5fd861bc951c59f15"},
+          "invoke": {"outcomes":["ok"],"basis":"c446211faf22a36952f7a0a95035dffa189e6458ab640de5fd861bc951c59f15"}
         },
         "opening": {
           "app": {
             "outcomes": ["ok","refused"],
-            "basis": "69c05b8276dfecc57405af12c6ca213db0b8116419ed72fe99d6bac0dd96863f"
+            "basis": "49e13f336fcf929ef23575f95136066a88eafd6b70ffb220f8933693e5b6066a"
           },
-          "attach": {"outcomes":["ok"],"basis":"69c05b8276dfecc57405af12c6ca213db0b8116419ed72fe99d6bac0dd96863f"},
-          "launch": {"outcomes":["ok"],"basis":"69c05b8276dfecc57405af12c6ca213db0b8116419ed72fe99d6bac0dd96863f"}
+          "attach": {"outcomes":["ok"],"basis":"49e13f336fcf929ef23575f95136066a88eafd6b70ffb220f8933693e5b6066a"},
+          "launch": {"outcomes":["ok"],"basis":"49e13f336fcf929ef23575f95136066a88eafd6b70ffb220f8933693e5b6066a"}
         }
       },
       "files": {}
