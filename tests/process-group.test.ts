@@ -596,6 +596,8 @@ describe("listProcessGroup", () => {
   interface Fixture {
     /** One table, or one per reading; the last one stays. */
     readonly proc?: ProcTable | readonly ProcTable[];
+    /** What signal 0 to the group fails with; without it, somebody is there. */
+    readonly signal0?: string;
     /** Shell source of the `ps` on the PATH; without it there is none. */
     readonly ps?: string;
   }
@@ -634,8 +636,15 @@ mock.module("node:fs", () => ({
 }));
 test("list", async () => {
   const { listProcessGroup } = await import(${JSON.stringify(MODULE)});
+  let signal0;
+  process.kill = (pid, signal) => {
+    if (pid !== -50 || signal !== 0) throw new Error("unexpected signal " + signal + " to " + pid);
+    if (signal0) throw Object.assign(new Error(signal0), { code: signal0 });
+    return true;
+  };
   const results = ${JSON.stringify(fixtures)}.map((fixture) => {
     proc = fixture.proc;
+    signal0 = fixture.signal0;
     tables = [fixture.proc].flat();
     process.env.PS_FIXTURE = fixture.ps ?? "";
     process.env.PATH = fixture.ps === undefined ? ${JSON.stringify(dir)} : ${JSON.stringify(bin)};
@@ -693,6 +702,18 @@ test("list", async () => {
         expect(listFixtures({ proc })).toEqual([expected]);
       }, FIXTURE_TIMEOUT_MS);
     }
+
+    // Mutations captured: not asking, taking EPERM for nobody, and asking before a child is seen.
+    test("when each reading loses a process, the kernel says whether the group is empty", () => {
+      expect(
+        listFixtures(
+          { proc: lost, signal0: "ESRCH" },
+          { proc: lost, signal0: "EPERM" },
+          { proc: lost },
+          { proc: found, signal0: "ESRCH" },
+        ),
+      ).toEqual([[], null, null, child]);
+    }, FIXTURE_TIMEOUT_MS);
 
     test("a main thread that ended before the others is alive", () => {
       expect(

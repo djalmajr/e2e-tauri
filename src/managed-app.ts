@@ -219,7 +219,7 @@ export class ManagedApp {
         throw new SpawnError(`${name} failed (${describeExit(exit)})`);
       }
       if (outcome !== "gone") {
-        throw new SpawnError(`${name} left processes running`);
+        throw new SpawnError(`${name} ${outcome === "survived" ? "left" : "may have left"} processes running`);
       }
     }
 
@@ -420,7 +420,8 @@ export class ManagedApp {
     };
     const pid = this.#group?.pid;
     const ownExit = this.#group?.exited ?? null;
-    if (ownExit !== null && this.#interrupted !== this.#group) {
+    // A build is not the app, and its own failure already spoke of it.
+    if (ownExit !== null && pid === this.#appPid && this.#interrupted !== this.#group) {
       await this.#group?.exit; // The end of its output can still be on the way.
       this.#warn(
         `tauri spawn finish: the app (pid ${pid}) had already exited on its own (${describeExit(ownExit)}); log: ${this.logPath}`,

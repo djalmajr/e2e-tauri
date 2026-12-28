@@ -33,6 +33,15 @@
           "commits": {"app":"77d80bc95788d6c569bbad14e4f9f3e4d7089fc0"},
           "ended": "finished",
           "build": "unknown"
+        },
+        {
+          "id": "20261228T211638Z-4FCbuj",
+          "date": "2026-12-28T21:16:38.161Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"77b858d72142ff918ec6d9b91c139d438fe778e4"},
+          "ended": "finished",
+          "build": "unknown"
         }
       ],
       "basis": {
@@ -87,7 +96,7 @@
           "resize": {"outcomes":["ok"],"basis":"c446211faf22a36952f7a0a95035dffa189e6458ab640de5fd861bc951c59f15"}
         },
         "opening": {
-          "app": {"outcomes":["ok"],"basis":"49e13f336fcf929ef23575f95136066a88eafd6b70ffb220f8933693e5b6066a"}
+          "app": {"outcomes":["ok"],"basis":"09a6509f360b7146ccaadd67b2382c0128d3403e9b360679b2667085bbad56de"}
         }
       },
       "files": {}

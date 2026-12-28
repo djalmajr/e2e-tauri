@@ -291,14 +291,26 @@ export function listProcessGroup(pgid: number): readonly GroupMember[] | null {
 /**
  * /proc is not read at once: a member can fork after the names are listed and
  * exit before its turn, which hides both. So a reading that found nobody alive
- * proves nothing if a process vanished meanwhile, and is taken again.
+ * proves nothing if a process vanished meanwhile. On a busy computer one always
+ * does, of whatever program, so the kernel is asked before it is taken again.
  */
 function listFromProc(pgid: number): GroupMember[] | null {
   for (let reading = 0; reading < PROC_READINGS; reading++) {
     const { members, vanished } = readProc(pgid);
     if (!vanished || members.some((member) => !member.zombie)) return members;
+    if (hasNobody(pgid)) return [];
   }
   return null;
+}
+
+/** Signal 0 looks at the whole group at once, zombies too, and sends nothing. */
+function hasNobody(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
 }
 
 function readProc(pgid: number): { members: GroupMember[]; vanished: boolean } {
