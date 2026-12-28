@@ -63,6 +63,9 @@ export class ScriptRunner {
 
   async run(script: string, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
     signal?.throwIfAborted();
+    if (typeof script !== "string") {
+      throw new BridgeError(`evalJs takes the text of a script, got a value of type ${typeof script}`);
+    }
     const problem = syntaxError(script);
     if (problem !== undefined) throw new BridgeError(problem);
     const from = performance.now();

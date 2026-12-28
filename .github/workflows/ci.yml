@@ -66,7 +66,9 @@ jobs:
           - os: windows-11-arm
             display: ""
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # GitHub keeps no log of a job that runs out of time. Each step that opens the
+    # app has a limit of its own, which comes first and leaves the log.
+    timeout-minutes: 60
     env:
       # On Linux, four of the runs also say which actions of the engine they use.
       EXAMPLE: ${{ startsWith(matrix.os, 'ubuntu') && 'test:example:measured' || 'test:example' }}
@@ -100,15 +102,18 @@ jobs:
           mkdir "$RUNNER_TEMP/uses"
           echo "COVERAGE_DIR=$RUNNER_TEMP/uses" >> "$GITHUB_ENV"
       - name: Test the app the engine builds and opens
+        timeout-minutes: 25
         run: ${{ matrix.display }} bun run ${{ env.EXAMPLE }}
       # Opens the binary the previous step built.
       - name: Test the app a command opens
+        timeout-minutes: 10
         run: ${{ matrix.display }} bun run ${{ env.EXAMPLE }}
         env:
           E2E_TAURI_MODE: launch
       # The same binary, open before the tests and left open by them, with each
       # plugin.
       - name: Test an app that is already open
+        timeout-minutes: 10
         shell: bash
         run: |
           config=${{ runner.os == 'Linux' && 'examples/minimal/e2e.coverage.config.mjs' || '' }}
@@ -129,15 +134,18 @@ jobs:
           retention-days: 30
       # The packed package in an empty folder, the doctor, and what a failure says.
       - name: Test what a person sees at the terminal
+        timeout-minutes: 10
         run: ${{ matrix.display }} bun run test:cli
       # On Linux, with a D-Bus session: without one, as above, each window takes
       # many seconds to open.
       - name: Test the second window of an app with two
+        timeout-minutes: 10
         run: ${{ matrix.session }} ${{ matrix.display }} bun run test:example
         env:
           E2E_TAURI_WINDOW: second
       # The same, in an app that has the other plugin.
       - name: Test both windows over the bridge
+        timeout-minutes: 15
         shell: bash
         run: |
           for window in main second; do

@@ -183,7 +183,8 @@ class Run {
       finished,
       abandoned,
       alive: await this.#left(),
-      portFree: await isPortFree("127.0.0.1", this.#port),
+      // `ManagedApp` holds the second one until it ends.
+      portFree: (await isPortFree("127.0.0.1", this.#port)) && (await isPortFree("::1", this.#port)),
       listeners: this.hooks.eventNames().length,
     };
   }
