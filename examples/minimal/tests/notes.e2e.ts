@@ -437,7 +437,7 @@ test("a control that is locked for a moment is waited for", async ({ screen, tau
   await expect(code).toHaveValue("new");
 });
 
-test("a field that the page locks as it gets the focus keeps its text, and one it unlocks takes a tap first", async ({ screen, tauri }) => {
+test("a field that the page locks as it gets the focus keeps its text, and one it unlocks is filled after a tap", async ({ screen, tauri }) => {
   await tauri.evalJs(`(() => {
     document.body.insertAdjacentHTML("beforeend",
       '<input id="locks" aria-label="Locks" value="old"><input id="unlocks" aria-label="Unlocks" value="old" readonly>');
@@ -451,6 +451,7 @@ test("a field that the page locks as it gets the focus keeps its text, and one i
   expect(await locks.fill("new", { timeout: 1_000 }).then(() => "typed", String)).toContain("is read-only");
   await expect(locks).toHaveValue("old");
   const unlocks = screen.getByRole("textbox", "Unlocks");
+  expect(await unlocks.fill("new", { timeout: 1_000 }).then(() => "typed", String)).toContain("is read-only");
   await unlocks.tap();
   await unlocks.fill("new");
   await expect(unlocks).toHaveValue("new");
