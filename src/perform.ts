@@ -1518,9 +1518,10 @@ export const PERFORM_SOURCE = `(function (payload) {${FRAME_BOX_SOURCE}${REACH_S
   if ((kind === 'fill' || kind === 'clear') && isFixed(el)) return { ok: true, unreachable: 'is read-only' };
   // A field can become one with a picker, or lock itself, as it gets the focus.
   function setPicker(text) {
-    if (!isCEEl(el)) moveFocus(el);
-    if (!hasPicker(el)) return null;
-    return isEditable(el) ? setWhole(el, text) : { ok: true, unreachable: 'is locked as it gets the focus' };
+    if (isCEEl(el)) return null;
+    moveFocus(el);
+    if (!isEditable(el)) return { ok: true, unreachable: 'is locked as it gets the focus' };
+    return hasPicker(el) ? setWhole(el, text) : null;
   }
   var waiting = null;
   switch (kind) {

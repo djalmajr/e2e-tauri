@@ -85,6 +85,7 @@
 | C8 | test | sequences | `tests/reset.tear.ts` | `reset` | macOS and Linux |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a disabled field takes no action` |  |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a control that is locked for a moment is waited for` |  |
+| C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `a field that the page locks as it gets the focus keeps its text, and one it unlocks takes a tap first` |  |
 | C9 | test | example | `examples/minimal/tests/notes.e2e.ts` | `what is behind a dialog or inert is out of reach, until it is not` |  |
 | C9 | test | unit | `tests/agent-screen.test.ts` | `observe leaves out what locate finds` | The screen of an agent |
 | C9 | test | unit | `tests/out-of-reach.test.ts` | `an action waits until fullscreen ends` | Fullscreen |

@@ -3168,6 +3168,33 @@ describe("a field with a picker", () => {
     expect([el.value, heard(el)]).toEqual(["2026-01-02", []]);
   });
 
+  // Mutation captured: looking at the lock only in a field with a picker.
+  test.each(["input", "textarea"])("a text %s that is locked as it gets the focus keeps its text", (tag) => {
+    for (const lock of ["readOnly", "disabled"]) {
+      for (const action of [{ kind: "fill", value: "new" }, { kind: "clear" }]) {
+        env.document.body.children.length = 0;
+        const el = env.document.body.append(new FakeEl(tag, env.log, { value: "old" })).stamp("n1");
+        el.addEventListener("focus", () => Object.assign(el, { [lock]: true }));
+        expect(send(action)).toEqual({ ok: true, unreachable: "is locked as it gets the focus" });
+        expect([el.value, heard(el)]).toEqual(["old", []]);
+        // It was only for a moment.
+        Object.assign(el, { [lock]: false });
+        expect(send(action)).toEqual({ ok: true });
+        expect(el.value).toBe(action.value ?? "");
+      }
+    }
+  });
+
+  test("a field that is unlocked as it gets the focus is filled after a tap", () => {
+    const el = env.document.body.append(new FakeEl("input", env.log, { value: "old" })).stamp("n1");
+    Object.assign(el, { readOnly: true });
+    el.addEventListener("focus", () => Object.assign(el, { readOnly: false }));
+    expect(fill("new")).toEqual({ ok: true, unreachable: "is read-only" });
+    expect(send({ kind: "tap" })).toEqual({ ok: true });
+    expect(fill("new")).toEqual({ ok: true });
+    expect(el.value).toBe("new");
+  });
+
   test("an element of another kind is refused at once, and not waited for", () => {
     env.document.body.append(new FakeEl("button", env.log, { disabled: true })).stamp("n1");
     expect(fill("x")).toMatchObject({ __e2eError: "NOT_ACTIONABLE" });
