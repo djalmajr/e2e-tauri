@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 import { connect as connectTo, createServer, type Socket } from "node:net";
-import { BridgeError, BridgeTimeoutError, LostAnswerError, ScriptRunner, TauriBridgeClient } from "../src/bridge.ts";
+import { BridgeError, BridgeTimeoutError, LostAnswerError, LostOutcomeError, ScriptRunner, TauriBridgeClient } from "../src/bridge.ts";
 import { connectPage } from "../src/connect.ts";
 import { tauri } from "../src/index.ts";
 import * as script from "../src/script.ts";
@@ -662,6 +662,23 @@ describe("a script the plugin sends twice", () => {
     expect(error).toBeInstanceOf(BridgeTimeoutError);
     expect(error.message).toContain("the script started, and gave no answer: javascript error: cancelled");
   });
+
+  // `ready` keeps what the page said before, unless it is known why this one gives nothing.
+  for (const [what, outcome, isKnown, why] of [
+    ["is only late", () => ({ pending: true }), false, /gave no answer within 200ms$/],
+    ["is late, and the connection fails", () => { throw new LostAnswerError("dropped"); }, true, /within 200ms: dropped$/],
+    ["cannot be asked for", () => { throw new BridgeError("refused"); }, true, /gave no answer: refused$/],
+    ["went with its page", () => ({ lost: true }), true, /: another page loaded$/],
+  ] as const) {
+    test(`that started says whether it is known why, when its outcome ${what}`, async () => {
+      let asked = 0;
+      const runner = new ScriptRunner(async () => (++asked === 1 ? { pending: true } : (await Bun.sleep(10), outcome())));
+      const error = await refusal(runner.run("1", 200));
+      expect(error).toBeInstanceOf(BridgeTimeoutError);
+      expect(error instanceof LostOutcomeError).toBe(isKnown);
+      expect(error.message).toMatch(why);
+    });
+  }
 
   test("has one time limit, for its start and for its outcome", async () => {
     const { port, asked } = startServer(async (what, body) => {
