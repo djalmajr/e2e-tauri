@@ -414,14 +414,15 @@ export function tauri(
    * its own load wins. From there, it is asked once more. An app that always
    * goes from its first address to another stays where it goes.
    *
-   * Says if a page of the app's site ran `afterMark`.
+   * Before that, it loads up to `times`, until a page of the app's site ran
+   * `afterMark`.
    */
-  const reloadAndWait = async (afterMark: string, bounds: Bounds): Promise<boolean> => {
-    const ran = await reloadOnce(afterMark, bounds);
-    if ((await whereabouts(OPENED_AT_SCRIPT, bounds)) === openedAt) return ran;
-    return (await reloadOnce(afterMark, bounds)) || ran;
+  const reloadAndWait = async (afterMark: string, bounds: Bounds, times = 1): Promise<void> => {
+    for (let time = 1; !(await reloadOnce(afterMark, bounds)) && time < times; time++);
+    if ((await whereabouts(OPENED_AT_SCRIPT, bounds)) !== openedAt) await reloadOnce(afterMark, bounds);
   };
 
+  /** Says if a page of the app's site ran `afterMark`. */
   const reloadOnce = async (afterMark: string, bounds: Bounds): Promise<boolean> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const mark = `window.__e2eTauriPageMark = ${JSON.stringify(token)}; ${afterMark}`;
@@ -492,12 +493,8 @@ export function tauri(
    * it is asked again. It can go there once more before that, so it is asked
    * three times, and no more: an app can always open at another site.
    */
-  const clearAndReload = async (bounds: Bounds): Promise<void> => {
-    const clear = `if (${SITE_SCRIPT} === ${JSON.stringify(site)}) ${CLEAR_STORAGE_SCRIPT}`;
-    for (let time = 1; time <= 3; time++) {
-      if (await reloadAndWait(clear, bounds)) return;
-    }
-  };
+  const clearAndReload = (bounds: Bounds): Promise<void> =>
+    reloadAndWait(`if (${SITE_SCRIPT} === ${JSON.stringify(site)}) ${CLEAR_STORAGE_SCRIPT}`, bounds, 3);
 
   const waitForReady = async (
     timeoutMs: number,

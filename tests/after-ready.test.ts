@@ -427,7 +427,7 @@ describe("the address of restart and reset", () => {
 
   // Mutations captured: taking the storage for cleared, and asking for ever.
   test("one that goes there again is cleared the next time, up to the third", async () => {
-    const { port, events, site, otherSites } = startFakeBridge();
+    const { port, events, site, otherSites, elsewhere } = startFakeBridge();
     const engine = engineWith(port, open);
     await engine.init!(info());
     events.length = 0;
@@ -437,9 +437,11 @@ describe("the address of restart and reset", () => {
     expect(events).toEqual(["reload", "reload", "clear", "reload", "open"]);
     events.length = 0;
     site.current = "https://example.com";
-    otherSites.push(...Array(3).fill("https://example.com"));
+    otherSites.push(...Array(9).fill("https://example.com"));
+    elsewhere.push(...Array(9).fill("https://example.com/"));
     await engine.session!.reset!({} as never);
-    expect(events).toEqual(["reload", "reload", "reload", "open"]);
+    // The last one is for the address.
+    expect(events).toEqual(["reload", "reload", "reload", "reload", "open"]);
   });
 });
 
