@@ -470,6 +470,31 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
       await engine.dispose!({} as never);
     });
 
+    // Only a question that had all its time says more than the answer before it.
+    for (const [readyTimeoutMs, reason] of [
+      [600, /\(ready expression returned false\)$/],
+      [4_000, /\((bridge timeout after 2000ms|no answer to \/wdio\/eval within 2500ms)/],
+    ] as const) {
+      test(`says why the page was not ready within ${readyTimeoutMs}ms, when it stops answering`, async () => {
+        let asked = 0;
+        const { port } = startPlugin(plugin, (_request, text) => (text.includes("isUp") && ++asked > 1 ? "silence" : undefined));
+        const engine = engineOn(port, { ready: "window.isUp", readyTimeoutMs });
+        expect((await refusal(Promise.resolve(engine.init!(info)))).message).toMatch(reason);
+      });
+    }
+
+    test("says why the next page was not ready, when it stops answering", async () => {
+      let asked = 0;
+      const { app, port } = startPlugin(plugin, (_request, text) =>
+        text.includes("mark: window.") && ++asked > 1 ? "silence" : undefined,
+      );
+      app.page.window.isUp = true;
+      const engine = engineOn(port, { ready: "window.isUp", readyTimeoutMs: 4_000 });
+      await engine.init!(info);
+      const restart = engine.session!.restart!({ timeoutMs: 1_500 } as never);
+      expect((await refusal(Promise.resolve(restart))).message).toMatch(/\(ready=false mark=null\)$/);
+    });
+
     test("does not take a promise for ready, in the first page or in the next", async () => {
       const { app, port } = startPlugin(plugin);
       const never = engineOn(port, { ready: "Promise.resolve(false)", readyTimeoutMs: 600 });

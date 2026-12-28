@@ -222,6 +222,8 @@ const HIDDEN_PAGE_MS = 500;
 const MAX_SCROLLS = 3;
 /** How long pages can take each other's place before one keeps its mark. */
 const MARK_MS = 2_000;
+/** How long the page has to answer whether it is ready, each time it is asked. */
+const READY_ASK_MS = 2_000;
 /** How long a field that the page locked in the middle of the typing can stay so. */
 const UNLOCKED_MS = 250;
 /** How often an element that cannot be reached is asked for again. */
@@ -362,6 +364,10 @@ export function tauri(
     }
   };
 
+  /** Why the page is not ready. With no time to answer, a question says less than the answer before it. */
+  const reasonOf = (err: unknown, isCutShort: boolean, before: string): string =>
+    isCutShort && before !== "" && err instanceof BridgeTimeoutError ? before : (err as Error).message;
+
   /**
    * After a reload, the old page can still answer until navigation commits.
    * Mark it first; a fresh page has no mark and must also satisfy `ready`.
@@ -376,16 +382,18 @@ export function tauri(
     while (Date.now() < bounds.deadline) {
       await cancellable(bounds.signal, () => sleep(200, bounds.signal));
       if (Date.now() >= bounds.deadline) break; // The last answer says more.
+      const isCutShort = bounds.deadline - Date.now() < READY_ASK_MS;
       try {
         const probe = (await evalWithin(
           `({ ready: ${readyExpression}, mark: window.__e2eTauriPageMark || null })`,
           bounds,
+          READY_ASK_MS,
         )) as { ready?: unknown; mark?: unknown } | null;
         if (probe?.ready === true && probe.mark !== token) return;
         lastError = `ready=${String(probe?.ready)} mark=${String(probe?.mark)}`;
       } catch (err) {
         throwIfCancelled(bounds.signal);
-        lastError = (err as Error).message;
+        lastError = reasonOf(err, isCutShort, lastError);
       }
     }
     throw new EngineError(
@@ -484,13 +492,14 @@ export function tauri(
     const bounds = within({ signal, deadline: Infinity }, timeoutMs);
     let lastError = "";
     while (Date.now() < bounds.deadline) {
+      const isCutShort = bounds.deadline - Date.now() < READY_ASK_MS;
       try {
-        const ready = await evalWithin(readyExpression, bounds);
+        const ready = await evalWithin(readyExpression, bounds, READY_ASK_MS);
         if (ready === true) return;
         lastError = `ready expression returned ${String(ready)}`;
       } catch (err) {
         throwIfCancelled(signal);
-        lastError = (err as Error).message;
+        lastError = reasonOf(err, isCutShort, lastError);
       }
       await cancellable(signal, () => sleep(250, signal));
     }
