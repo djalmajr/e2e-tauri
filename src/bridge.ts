@@ -32,6 +32,9 @@ export class BridgeError extends Error {}
  */
 export class BridgeTimeoutError extends BridgeError {}
 
+/** The outcome will not come, and it is known why: another page loaded, or the connection failed. */
+export class LostOutcomeError extends BridgeTimeoutError {}
+
 /**
  * The connection failed after the request was sent, and the app may still be
  * there. Nobody knows if the request arrived.
@@ -115,8 +118,8 @@ export class ScriptRunner {
     signal: AbortSignal | undefined,
     doubt: string | undefined,
   ): Promise<Outcome> {
-    const unknown = (reason: string) =>
-      new BridgeTimeoutError(`the script ${doubt === undefined ? "started" : "may have started"}, and gave no answer${reason}`);
+    const unknown = (reason: string, Kind = BridgeTimeoutError) =>
+      new Kind(`the script ${doubt === undefined ? "started" : "may have started"}, and gave no answer${reason}`);
     /** The connection fails since then, and why. */
     let failing = doubt === undefined ? undefined : { since: performance.now(), why: doubt };
     for (;;) {
@@ -137,7 +140,7 @@ export class ScriptRunner {
         const { message } = err as Error;
         failing = { since: failing?.since ?? performance.now(), why: message };
         if (!(err instanceof LostAnswerError) || performance.now() - failing.since > FAILING_MS) {
-          throw unknown(`: ${message}`);
+          throw unknown(`: ${message}`, LostOutcomeError);
         }
         await sleep(RETRY_PAUSE_MS);
         continue;
@@ -149,7 +152,7 @@ export class ScriptRunner {
       }
       if (outcome === null || "lost" in outcome) {
         // Not in this page. It did not arrive, or it did in the page before.
-        throw unknown(doubt === undefined ? ": another page loaded" : `: ${doubt}`);
+        throw unknown(doubt === undefined ? ": another page loaded" : `: ${doubt}`, LostOutcomeError);
       }
       return outcome;
     }

@@ -472,16 +472,17 @@ for (const plugin of ["WebDriver", "bridge"] as const) {
 
     // With less than 2 s in all, every question is cut short by the end.
     const noAnswer = /\((bridge timeout after \d+ms|no answer to \/wdio\/eval within \d+ms)/;
-    for (const [what, ready, readyTimeoutMs, silentFrom, reason] of [
-      ["its last answer, when it is silent after it", "window.isUp", 1_900, 2, /\(ready expression returned false\)$/],
-      ["the silence, when it had time to answer", "window.isUp", 5_000, 2, noAnswer],
-      ["the silence, when it never answered", "window.isUp", 1_900, 1, noAnswer],
-      ["its last error, however late", "window.isUp = window.isUp === undefined ? false : nowhere.isUp", 1_900, Infinity, /\(script failed: .*nowhere/],
+    for (const [what, ready, readyTimeoutMs, from, instead, reason] of [
+      ["its last answer, when it is silent after it", "window.isUp", 1_900, 2, "silence", /\(ready expression returned false\)$/],
+      ["the silence, when it had time to answer", "window.isUp", 5_000, 2, "silence", noAnswer],
+      ["the silence, when it never answered", "window.isUp", 1_900, 1, "silence", noAnswer],
+      ["that another loaded, however late", "window.isUp", 1_900, 2, { pending: true }, /: another page loaded\)$/],
+      ["its last error, however late", "window.isUp = window.isUp === undefined ? false : nowhere.isUp", 1_900, 1, undefined, /\(script failed: .*nowhere/],
     ] as const) {
       test(`says of a page that never is ready ${what}`, async () => {
         let asked = 0;
         const { port } = startPlugin(plugin, (_request, text) =>
-          text.includes("isUp") && ++asked >= silentFrom ? "silence" : undefined,
+          text.includes("isUp") && ++asked >= from ? instead : undefined,
         );
         const engine = engineOn(port, { ready, readyTimeoutMs });
         expect((await refusal(Promise.resolve(engine.init!(info)))).message).toMatch(reason);

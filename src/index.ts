@@ -14,7 +14,7 @@ import type {
   OperationContext,
   SemanticNode,
 } from "e2e/engine";
-import { BridgeTimeoutError } from "./bridge.ts";
+import { BridgeTimeoutError, LostOutcomeError } from "./bridge.ts";
 import { connectPage } from "./connect.ts";
 import {
   assertE2eWindow,
@@ -364,9 +364,11 @@ export function tauri(
     }
   };
 
-  /** Why the page is not ready. With no time to answer, a question says less than the answer before it. */
-  const reasonOf = (err: unknown, isCutShort: boolean, before: string): string =>
-    isCutShort && before !== "" && err instanceof BridgeTimeoutError ? before : (err as Error).message;
+  /** Why the page is not ready. A question that only ran out of time says less than the answer before it. */
+  const reasonOf = (err: unknown, isCutShort: boolean, before: string): string => {
+    const isOnlyLate = err instanceof BridgeTimeoutError && !(err instanceof LostOutcomeError);
+    return isCutShort && before !== "" && isOnlyLate ? before : (err as Error).message;
+  };
 
   /**
    * After a reload, the old page can still answer until navigation commits.
