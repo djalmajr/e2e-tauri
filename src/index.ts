@@ -413,20 +413,25 @@ export function tauri(
    * The old page can send itself elsewhere after it was asked to load again, and
    * its own load wins. From there, it is asked once more. An app that always
    * goes from its first address to another stays where it goes.
+   *
+   * Says if a page of the app's site ran `afterMark`.
    */
-  const reloadAndWait = async (afterMark: string, bounds: Bounds): Promise<void> => {
-    await reloadOnce(afterMark, bounds);
-    if ((await whereabouts(OPENED_AT_SCRIPT, bounds)) !== openedAt) await reloadOnce(afterMark, bounds);
+  const reloadAndWait = async (afterMark: string, bounds: Bounds): Promise<boolean> => {
+    const ran = await reloadOnce(afterMark, bounds);
+    if ((await whereabouts(OPENED_AT_SCRIPT, bounds)) === openedAt) return ran;
+    return (await reloadOnce(afterMark, bounds)) || ran;
   };
 
-  const reloadOnce = async (afterMark: string, bounds: Bounds): Promise<void> => {
+  const reloadOnce = async (afterMark: string, bounds: Bounds): Promise<boolean> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const mark = `window.__e2eTauriPageMark = ${JSON.stringify(token)}; ${afterMark}`;
     const marking = within(bounds, MARK_MS);
+    let ran = false;
     // A page that was loading by itself can take the place of the one that was
     // marked, so confirm the mark by reading it back.
     for (;;) {
-      const readBack = await markAndReadBack(mark, bounds);
+      const { markedAt, readBack } = await markAndReadBack(mark, bounds);
+      ran ||= markedAt === site;
       if (readBack === token) break;
       if (Date.now() >= marking.deadline) {
         throw new EngineError(
@@ -446,14 +451,18 @@ export function tauri(
       throwIfCancelled(bounds.signal);
     }
     await waitForFreshPage(token, bounds);
+    return ran;
   };
 
-  const markAndReadBack = async (mark: string, bounds: Bounds): Promise<unknown> => {
+  const markAndReadBack = async (
+    mark: string,
+    bounds: Bounds,
+  ): Promise<{ markedAt: unknown; readBack: unknown }> => {
     let doing = "write";
     try {
-      await askPage(`${mark} 'marked'`, bounds);
+      const markedAt = await askPage(`${mark} return ${SITE_SCRIPT};`, bounds);
       doing = "read-back";
-      return await askPage("window.__e2eTauriPageMark || null", bounds);
+      return { markedAt, readBack: await askPage("window.__e2eTauriPageMark || null", bounds) };
     } catch (err) {
       throwIfCancelled(bounds.signal);
       throw new EngineError(
@@ -478,14 +487,16 @@ export function tauri(
   };
 
   /**
-   * Storage belongs to a site, so a page of another one goes back first. One
-   * that goes there meanwhile, as to sign in, keeps what is not of the app.
+   * Storage belongs to a site, and only a page of the app's can clear the app's.
+   * The page can be at another site, as to sign in: the load brings it back, and
+   * it is asked again. It can go there once more before that, so it is asked
+   * three times, and no more: an app can always open at another site.
    */
   const clearAndReload = async (bounds: Bounds): Promise<void> => {
-    if ((await whereabouts(SITE_SCRIPT, bounds)) !== site) {
-      await reloadAndWait("", bounds);
+    const clear = `if (${SITE_SCRIPT} === ${JSON.stringify(site)}) ${CLEAR_STORAGE_SCRIPT}`;
+    for (let time = 1; time <= 3; time++) {
+      if (await reloadAndWait(clear, bounds)) return;
     }
-    await reloadAndWait(`if (${SITE_SCRIPT} === ${JSON.stringify(site)}) ${CLEAR_STORAGE_SCRIPT}`, bounds);
   };
 
   const waitForReady = async (

@@ -180,7 +180,7 @@ function startFakeBridge(mode: Mode): {
             const lost =
               mode === "mark-not-written" || (mode === "page-comes-by-itself" && state.marks < 3);
             pageMark = lost ? null : (match?.[1] ?? null);
-            reply("marked");
+            reply("app://localhost/");
             return;
           }
           if (script.includes("location.reload")) {
