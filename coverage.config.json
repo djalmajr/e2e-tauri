@@ -43,6 +43,12 @@
       "inputs": [{ "platform": "engine", "files": "lcov.info" }],
       "built": false
     },
+    "sequences": {
+      "title": "sequences of Tear",
+      "command": ["bun", "test", "./tools/sequences.test.ts", "--coverage", "--coverage-reporter=lcov", "--coverage-dir={dir}"],
+      "inputs": [{ "platform": "engine", "files": "lcov.info" }],
+      "built": false
+    },
     "example": {
       "title": "example app",
       "command": [

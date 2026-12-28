@@ -41,19 +41,25 @@ jobs:
       - if: runner.os == 'Linux'
         timeout-minutes: 10
         run: node tools/coverage/coverage.mjs run --only unit
+      # Orders of opening, cancelling and ending an app, and of losing answers of
+      # its page, new ones in each run. A failure prints the command that replays it.
+      - if: runner.os == 'macOS'
+        timeout-minutes: 5
+        run: bun run test:sequences --seed ${{ github.run_number }}
+      # The same, measured as the tests above.
+      - if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: node tools/coverage/coverage.mjs run --only sequences
+        env:
+          SEQUENCES_SEED: ${{ github.run_number }}
       - if: runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-data-unit
+          name: coverage-data-check
           path: .coverage-runs
           include-hidden-files: true # The folder itself is one.
           overwrite: true
           retention-days: 30
-      # Orders of opening, cancelling and ending an app, and of losing answers of
-      # its page, new ones in each run. A failure prints the command that replays it.
-      - if: runner.os != 'Windows'
-        timeout-minutes: 5
-        run: bun run test:sequences --seed ${{ github.run_number }}
       - run: bun run build
 
   example:
