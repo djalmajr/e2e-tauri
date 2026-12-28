@@ -876,15 +876,25 @@ describe("a start that does not complete", () => {
   }, 20_000);
 
   test("builds and start share one time limit", async () => {
-    const { prepare } = openEngine(
-      {
-        build: [python("build", "time.sleep(1)")],
-        ...python("app", `time.sleep(1.2)\n${UP}${HOLD}`),
-      },
-      2_000,
-    );
-    expect((await failure(prepare())).message).toContain("not ready within 2000ms");
-    expect(startedNames()).toEqual(["build", "app"]);
+    const LIMIT = 60_000;
+    const { prepare } = openEngine({ build: [python("build", "pass")], ...python("app", HOLD) }, LIMIT);
+    const real = setTimeout;
+    const ends: (() => void)[] = [];
+    // The test says when the time is over, so that no computer is too slow for it.
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((what: () => void, ms?: number, ...args: []) => {
+      if (ms === LIMIT) ends.push(what);
+      return real(what, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      const preparing = failure(prepare());
+      expect(await waitUntil(() => startedNames().includes("app"))).toBe(true);
+      expect(ends).toHaveLength(1);
+      ends[0]!();
+      expect((await preparing).message).toContain(`not ready within ${LIMIT}ms`);
+      expect(startedNames()).toEqual(["build", "app"]);
+    } finally {
+      timers.mockRestore();
+    }
   }, 20_000);
 
   for (const [when, app] of [
