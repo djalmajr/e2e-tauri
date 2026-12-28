@@ -45,6 +45,7 @@ import {
   renderedTextScript,
   stripEmptyForObservation,
 } from "./reader.ts";
+import { version } from "./version.ts";
 
 /** The address the page was opened at, before the app changed it. */
 const OPENED_AT_SCRIPT =
@@ -822,7 +823,7 @@ export function tauri(
 
   return defineEngine<TauriFixtures, "tauri">({
     name: "tauri",
-    version: "0.10.0",
+    version,
     spiVersion: 1,
     platform: "tauri",
     workers: 1,
