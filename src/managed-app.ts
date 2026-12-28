@@ -295,7 +295,7 @@ export class ManagedApp {
 
   #outOfTime(limit: string): SpawnError {
     const cause =
-      this.#appPid === null ? "" : "; the usual cause: the plugin is not registered in the app";
+      this.#appPid === null ? "" : "; the usual causes: the plugin is not registered in the app, or the command still compiles, which goes in `build`";
     return new SpawnError(`not ready within ${limit}, while ${this.#step}${cause}`);
   }
 

@@ -1,0 +1,63 @@
+{
+  "version": 2,
+  "journey": "run-tests",
+  "explorations": [
+    {
+      "persona": null,
+      "source": "explore",
+      "ended": "finished",
+      "runs": [
+        {
+          "id": "20261227T225350Z-DTdZps",
+          "date": "2026-12-27T22:53:50.653Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"d6d5646467c8f2c77bfe71e5bab03ff82454969d"},
+          "ended": "finished",
+          "build": "unknown"
+        },
+        {
+          "id": "20261227T234450Z-EhbwCO",
+          "date": "2026-12-27T23:44:50.967Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"1dbacb907dd3e6a8affce8c563af0a0306cc2651"},
+          "ended": "finished",
+          "build": "unknown"
+        }
+      ],
+      "basis": {
+        "app:src/bridge.ts": "0bbd492ee66d65eca70b053fded0c456d4e31dfa",
+        "app:src/connect.ts": "d8d6646b4b6a19274365efdcf72b392f6cb15739",
+        "app:src/index.ts": "bda2e8583bad74cff79a1060c8f40e7cc2010651",
+        "app:src/lifecycle.ts": "defda3bbe6aa83c6cf5fc950a552c2db4bce3400",
+        "app:src/managed-app.ts": "a904c18486efb8c25db1ac6b13878d533db152a1",
+        "app:src/options.ts": "1296ebaa0d4284410dfa43c38fe087cd5971f7a0",
+        "app:src/process-group.ts": "732647d4811e625ae0bd07be1c92a0e42485f4c5",
+        "app:src/script.ts": "7e784fd7d8d1e63cb414c9ab5400222826916237",
+        "app:src/teardown.ts": "4b0df0c02e94f850ecd8a97c618f80f1ef72e27f",
+        "app:src/webdriver.ts": "5360e5af6d240c41b5a33a247a4dd055f31aceca",
+        "project:docs/ux/flows/run-tests.md": "88968918585942e47dba5168470486001c0da8ea"
+      },
+      "surfaces": {
+        "action": {
+          "fill": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"},
+          "tap": {"outcomes":["ok"],"basis":"35fdba8c40badd481341c237948d39f309145d3162321ea57c16ae0e4a4e869b"}
+        },
+        "fixture": {
+          "evalJs": {"outcomes":["ok"],"basis":"520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"},
+          "invoke": {"outcomes":["ok"],"basis":"520ea317db84138fdea00890159d82cfaf241246790531e3572837422684a486"}
+        },
+        "opening": {
+          "app": {
+            "outcomes": ["ok","refused"],
+            "basis": "69c05b8276dfecc57405af12c6ca213db0b8116419ed72fe99d6bac0dd96863f"
+          },
+          "attach": {"outcomes":["ok"],"basis":"69c05b8276dfecc57405af12c6ca213db0b8116419ed72fe99d6bac0dd96863f"},
+          "launch": {"outcomes":["ok"],"basis":"69c05b8276dfecc57405af12c6ca213db0b8116419ed72fe99d6bac0dd96863f"}
+        }
+      },
+      "files": {}
+    }
+  ]
+}

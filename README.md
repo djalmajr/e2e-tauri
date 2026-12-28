@@ -4,7 +4,7 @@ Test your real Tauri 2 app with the [`e2e`](https://e2e.com) CLI.
 
 This is an independent project. It is not made or endorsed by the authors of `e2e`, Tauri, WebdriverIO or `tauri-plugin-mcp-bridge`.
 
-The engine drives the page inside your app's own window, through the WebDriver server that [`tauri-plugin-wdio-webdriver`](https://crates.io/crates/tauri-plugin-wdio-webdriver), from the WebdriverIO project, opens in debug builds. Your tests use the same locators and assertions as any other `e2e` target, and can also call your Rust commands.
+The engine drives the page inside your app's own window, through the WebDriver server that [`tauri-plugin-wdio-webdriver`](https://crates.io/crates/tauri-plugin-wdio-webdriver), from the WebdriverIO project, opens in debug builds. Your tests use the locators and assertions of any other `e2e` target, but for [a few](#limits), and can also call your Rust commands.
 
 ## Requirements
 
@@ -187,6 +187,8 @@ export default defineConfig({
 });
 ```
 
+To check the types of this file, `package.json` needs `"type": "module"`, for `import.meta`.
+
 If your page has a build of its own, run it first: add `{ command: "npm", args: ["run", "build"] }` before `cargo`.
 
 ```ts
@@ -293,7 +295,8 @@ afterReady: async ({ invoke }) => {
 ## Limits
 
 - One window per target, and one worker: tests share the app and run one after another.
-- Actions are events sent to the page, not system input. Keys whose effect cannot be reproduced faithfully are refused with `UNSUPPORTED_CAPABILITY` instead of doing something else.
+- These are refused with `UNSUPPORTED_CAPABILITY`: `check` and `uncheck` (`tap` the checkbox, and see `toBeChecked`), `longPress`, `dragTo`, `setInputFiles`, `app.back()` and `toBeInViewport()`.
+- Actions are events sent to the page, not system input. Keys whose effect cannot be reproduced faithfully are refused with `UNSUPPORTED_CAPABILITY` instead of doing something else. So a shortcut with Control or Meta needs a handler that calls `preventDefault()` on the `keydown`, also when it did its work, and `Space` on the page, which scrolls, is refused.
 - `hover` and taps send pointer events but do not turn on CSS `:hover`, so what only a `:hover` rule shows stays hidden.
 - On macOS and Linux, and on Windows over the bridge, while the test window is not in front, `document.hasFocus()` is `false` and `:focus` and `:focus-visible` match nothing, so a focus ring cannot be checked. `toBeFocused()` works. After `fill` or `clear` in an editor, `document.hasFocus()` is `true` for as long as the editor keeps the focus.
 - On Linux with WebKitGTK 2.54, while the test window is not the active one, a page that moves the focus by itself, with `element.focus()`, hears `focusin` and `focusout` but no `focus` and no `blur`. An action of a test sends the two that are missing.
@@ -311,7 +314,7 @@ afterReady: async ({ invoke }) => {
 - **"port … is already in use":** a test app is still open, another run is going on, or another program uses the port. Close it, or set another `bridgePort`.
 - **"title is … expected …":** the app was built without `tauri.e2e.conf.json`, or your code changes the title when it starts.
 - **"no window labelled …", with "got none":** the page of the window did not load. Set `"devUrl": null` in `tauri.e2e.conf.json`, and give that file to the build in `TAURI_CONFIG`.
-- **`ECONNREFUSED` in each test:** the app has ended. The line "had already exited on its own" has its exit code and the end of its output.
+- **`ECONNREFUSED` in each test:** the app has ended. With `app`, the line "had already exited on its own" has its exit code and the end of its output. With `launch`, read `run.log`.
 - **"window.… not allowed":** the window has no `"core:default"` in the permissions of its capability file.
 - **"the bridge listens on 0.0.0.0":** set `.bind_address("127.0.0.1")`.
 - **"not ready within …":** a build or the app's start took too long, and the message says which. Read `run.log`. If it was waiting for an app that is open, the plugin is not registered or uses another port.

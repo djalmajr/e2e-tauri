@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "journey": "prepare-project",
+  "explorations": [
+    {
+      "persona": null,
+      "source": "explore",
+      "ended": "finished",
+      "runs": [
+        {
+          "id": "20261227T224814Z-LZFIeY",
+          "date": "2026-12-27T22:48:14.864Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"d6d5646467c8f2c77bfe71e5bab03ff82454969d"},
+          "ended": "finished",
+          "build": "unknown"
+        },
+        {
+          "id": "20261227T234746Z-vB6yyz",
+          "date": "2026-12-27T23:47:46.582Z",
+          "os": "darwin",
+          "status": 0,
+          "commits": {"app":"1dbacb907dd3e6a8affce8c563af0a0306cc2651"},
+          "ended": "finished",
+          "build": "unknown"
+        }
+      ],
+      "basis": {
+        "app:README.md": "654ac9696ce7544cbcea4d6391913a034812c8dc",
+        "app:package.json": "7f17550505eaa050d6e5b7b3a2d3dabac4d6acd3",
+        "app:src/options.ts": "1296ebaa0d4284410dfa43c38fe087cd5971f7a0",
+        "project:docs/ux/flows/prepare-project.md": "086c6affdd0fb69d3cd805dc86b6d37d793500b6"
+      },
+      "surfaces": {"action":{},"fixture":{},"opening":{}},
+      "files": {}
+    }
+  ]
+}
