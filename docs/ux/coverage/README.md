@@ -50,13 +50,13 @@ It does not reach a connection that fails before it opens: `tests/webdriver.test
 
 | Planted defect | Assertion that fails |
 | --- | --- |
-| A reset does what a restart does; clears the storage only at once, and not as the page leaves; tries one time only; or says that it cleared, whatever page it reached | `storage-is-clear` |
+| A reset does what a restart does; clears the storage only at once, and not as the page leaves; tries one time only; says that it cleared, whatever page it reached; or does not mark the page again as it asks for the load | `storage-is-clear` |
 | A reset clears the storage of whatever site the page is at | `another-site-keeps-its-own` |
 | A restart clears the storage too | `restart-keeps-the-storage` |
 | The page that was asked to load again, or one that is not ready, is taken for the fresh one | `page-is-fresh` |
 | A page that went elsewhere is not asked again | `page-is-where-it-opened` |
 
-The mark is read back, and written again with the load. Without one of the two, the model passes: each makes up for the other, and `tests/engine-reads.test.ts` has a test for each. Without both, `storage-is-clear` fails.
+The mark is also read back before the load. Without that the model passes, for the mark that comes with the load makes up for it: `tests/engine-reads.test.ts` has the test.
 
 When a model changes, plant them again.
 
