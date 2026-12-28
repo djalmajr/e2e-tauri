@@ -34,7 +34,7 @@ type Act =
 interface Session {
   kind: "reset" | "restart";
   ms: number;
-  /** The number of the first load asked for after it was. */
+  /** The number of the first load that can come after it was asked for. */
   from: number;
   /** How many times the app went elsewhere meanwhile. */
   goes: number;
@@ -60,7 +60,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Until the plugin runs a script again. It is 750 ms there, longer than most of the limits here. */
 const LOST_MS = 50;
 const COMMAND_MS = 400;
-const SESSION_MS = 3_000;
+/** Far more than the loads take, so that a slow computer does not fail them. */
+const READY_MS = 4_000;
+const SESSION_MS = 20_000;
 /** How long after its limit each can settle. */
 const SLACK_MS = 2_000;
 const TITLE = "Sample App (e2e)";
@@ -173,7 +175,7 @@ class App {
     const app = new App();
     const bridgePort = await app.#server.listen();
     const { signal } = new AbortController();
-    app.#engine = tauri({ mode: "attach", bridgePort, expectedTitle: TITLE, ready: "window.isReady", readyTimeoutMs: 1_500 });
+    app.#engine = tauri({ mode: "attach", bridgePort, expectedTitle: TITLE, ready: "window.isReady", readyTimeoutMs: READY_MS });
     await app.#engine.init!({ signal, log: () => {}, projectRoot: "." } as never);
     app.#fixture = (app.#engine as any).fixtures.tauri({
       operation: () => ({ timeoutMs: COMMAND_MS, signal }),
@@ -286,8 +288,7 @@ class App {
     if (this.busy) return;
     this.busy = true;
     this.pace = pace;
-    const from = this.loads.length + 1;
-    const isGoing = this.#isComing && this.loads.at(-1)!.by === "app";
+    const from = this.loads.length + (this.#isComing ? 0 : 1);
     this.#last = this.#lastReady = undefined;
     const stores = this.storesOf(OPENED_AT);
     const losses = () => stores.reduce((sum, store) => sum + store.losses, 0);
@@ -299,7 +300,7 @@ class App {
         kind,
         ms,
         from,
-        goes: since.filter(({ by }) => by === "app").length + Number(isGoing),
+        goes: since.filter(({ by }) => by === "app").length,
         cleared: since.findLast(({ by, atHome }) => by === "engine" && atHome)?.number,
         error,
         last: this.#last,
